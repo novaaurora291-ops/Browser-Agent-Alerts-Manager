@@ -2,7 +2,7 @@
 import threading
 import os
 import time
-EXT_VERSION = "1.0.18"   # must equal extension/manifest.json "version"
+EXT_VERSION = "1.0.19"   # must equal extension/manifest.json "version"
 ALERT_GRACE = 15  # an alert Hark no longer shows as waiting (live DOM) is cleared after this many seconds
 
 from PySide6.QtCore import QObject, QTimer, Signal
@@ -10,6 +10,8 @@ from PySide6.QtCore import QObject, QTimer, Signal
 from . import chrome, notify, config, repo_team
 from .alerts import AlertStore
 from .bridge import Bridge
+from .get_note import NoteRequests
+from .project_notes import ProjectNotes, chat_url, project_of
 from .config import Settings, get_bot_token, log
 
 STALE = 20  # seconds without a report = bridge not live for that profile
@@ -84,6 +86,9 @@ class Controller(QObject):
         self.sent_keys = {}   # (tag, url, sha256(prompt)) -> dispatch id: the same prompt is never sent twice
         self.worktrees_ok = {}  # alias -> (ok, reason) from the last git check
         self._load_dispatches()  # Sent / Unconfirmed survive a restart: the same prompt is never sent twice
+        self.notes = ProjectNotes()          # Get Note: per profile + chat, survives browser close and restart
+        self.getnote = NoteRequests(self)
+        self.getnote.changed.connect(lambda _tag: self.changed.emit())
         self.cent_error = ""
         self.fr = {}          # last Profiles-page Refresh: {"t0", "end", "running", "res": {dir: {check: value}}}
         self.profiles = []
@@ -515,6 +520,13 @@ class Controller(QObject):
                 log(f"state {p.name} {conv_key(h.get('url',''))} working={h.get('working')} why={h.get('workWhy')} "
                     f"pending={h.get('pending')} optional={h.get('optional')} q={(h.get('question') or '')[:60]!r}")
             self.process_hark_state(p, h)
+            self.getnote.on_hark_state(p, h)
+        # Get Note: the chat this profile's ACTIVE Hark tab is on (a background tab never changes it)
+        act = [t for t in st["tabs"] if t.get("active") and chat_url(t.get("url"))]
+        if act:
+            t = act[0]
+            if self.notes.set_current(p.tag, t["url"], self.chat_title(p, t["url"], st["hark"].get(t.get("id")) or {})):
+                changed = True
         # alerts follow the state of THEIR OWN conversation (matched by profile + conversation)
         tabs = list(st["hark"].values())
         running = set()
@@ -1000,16 +1012,29 @@ class Controller(QObject):
         did = self.sent_keys.get(self.prompt_key(tag, url, text))
         return self.dispatches.get(did) if did else None
 
-    def send_prompt(self, tag, tab_id, url, text, alias=""):
+    def chat_title(self, p, url, h=None):
+        """Project name of a Hark chat: the page's own title (bridge convTitle), else the profile's sidebar entry for
+        that project id (bridge projects list), else 'Chat' for the main chat. '' when unknown."""
+        t = ((h or {}).get("convTitle") or "").strip()
+        pid = project_of(url)
+        if t and not (pid and t.startswith("Project ")) and not (pid and t == "Chat"):
+            return t
+        for x in (self.state.get(p.directory) or {}).get("projects") or []:
+            if pid and (x.get("id") or "").lower() == pid and x.get("title"):
+                return x["title"]
+        return "" if pid else "Chat"
+
+    def send_prompt(self, tag, tab_id, url, text, alias="", key_extra="", allow_chat=False):
         """Queue ONE send of `text` to the verified tab. Returns the dispatch record (or None if refused).
         The same (profile, project, prompt) is never queued twice in a session; a dispatch ID expires."""
         import uuid
-        key = self.prompt_key(tag, url, text)
+        # key_extra (Get Note request id): the same fixed prompt may be asked again by a NEW request, never twice by one
+        key = self.prompt_key(tag, url, text) + (f"|{key_extra}" if key_extra else "")
         prev = self.sent_keys.get(key)
         if prev and self.dispatches.get(prev, {}).get("status") not in self.RETRYABLE:
             log(f"dispatch {alias}: refused, same prompt already dispatched ({prev[:8]})")
             return None
-        if not repo_team.PROJECT_URL_RE.match(url or "") or tab_id is None:
+        if not (repo_team.PROJECT_URL_RE.match(url or "") or (allow_chat and chat_url(url))) or tab_id is None:
             return None
         did = uuid.uuid4().hex
         now = time.time()
@@ -1043,6 +1068,8 @@ class Controller(QObject):
             return                        # only a late confirmation may still turn Unconfirmed into Sent
         if st not in ("sent", "unconfirmed", "blocked", "expired", "duplicate"):
             st = "unconfirmed"
+        if st == "sent":
+            rec["msg_id"] = dr.get("msgId") or ""     # the user message the page confirmed (Get Note matches its reply)
         self._set_dispatch(rec, st, dr.get("reason") or "")
 
     def _dispatch_tick(self):

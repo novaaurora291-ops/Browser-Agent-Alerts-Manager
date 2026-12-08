@@ -102,6 +102,23 @@
       if (seenUser) { const id = entries[i].getAttribute("data-message-id"); if (id) answered.push(id); }
     }
     base.answered = answered;
+    // Get Note: Hark's reply to the user's LATEST message (id + text), and which user message it answers, so the
+    // Manager saves only the fresh reply to its own prompt (never an older answer)
+    try {
+      let ui = -1;
+      for (let i = entries.length - 1; i >= 0; i--) if (isUser(entries[i])) { ui = i; break; }
+      if (ui >= 0) {
+        const u = entries[ui];
+        const after = entries.slice(ui + 1).filter(x => !isBrief(x));
+        const r = after.length ? after[after.length - 1] : null;
+        base.lastReply = {
+          afterUser: u.getAttribute("data-message-id") || u.getAttribute("data-entry-id") || "",
+          afterUserText: txt(u).slice(0, 300),
+          id: r ? (r.getAttribute("data-message-id") || r.getAttribute("data-entry-id") || "") : "",
+          text: r ? txt(r.querySelector("[data-testid=message-text]") || r).slice(0, 400) : ""
+        };
+      }
+    } catch (e) {}
     const last = entries[entries.length - 1];
     base.lastId = last.getAttribute("data-message-id") || "";
     if (isUser(last)) return Object.assign(base, { working: true, workWhy: why.concat("user-last") });

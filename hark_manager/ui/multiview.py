@@ -13,7 +13,8 @@ import time
 from PySide6.QtCore import Qt, QTimer, QSettings, QPoint, QRect
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QFrame, QLabel, QComboBox, QSlider, QSplitter,
-                               QScrollArea, QScrollBar, QPushButton, QApplication)
+                               QScrollArea, QScrollBar, QPushButton, QApplication, QDialog, QCheckBox,
+                               QDialogButtonBox, QSizePolicy)
 
 from .browser_view import Host, EmbedFocus
 from .widgets import label, button, Dot, VpnBadge
@@ -196,7 +197,25 @@ class Pane(QFrame):
         h.setSpacing(10)
         self.name = label("", size=20, bold=True)
         self.name.setAttribute(Qt.WA_TransparentForMouseEvents, True)
-        h.addWidget(self.name, 1)
+        h.addWidget(self.name)
+        # Get Note: '|  Clipro · Downloads videos in batches and generates AI captions automatically.'
+        self.proj = ElideLabel()
+        self.proj.setObjectName("paneNote")
+        self.proj.setStyleSheet("QLabel#paneNote{color:#4A5058;font-size:15px;}")
+        self.proj.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+        self.proj.setMinimumWidth(0)
+        self.proj.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        h.addWidget(self.proj, 1)
+        self.b_note = button("Get Note", "plain")
+        self.b_note.setObjectName("noteBtn")
+        self.b_note.setStyleSheet("QPushButton#noteBtn{font-size:13px;padding:3px 10px;border:1px solid #CDD1D6;"
+                                  "border-radius:9px;background:white;}QPushButton#noteBtn:hover{background:#EAF8D2;"
+                                  "border-color:#7BD21A;}QPushButton#noteBtn:disabled{color:#9AA0A8;}")
+        self.b_note.setFixedHeight(30)
+        self.b_note.setMinimumWidth(84)
+        self.b_note.setToolTip("Is profile ki active Hark chat se project ka maqsad lo")
+        self.b_note.clicked.connect(self.get_note)
+        h.addWidget(self.b_note)
         self.vpn = VpnBadge(14)
         h.addWidget(self.vpn)
         self.b_exp = button("", "link", "expand", 20)
@@ -232,10 +251,25 @@ class Pane(QFrame):
         if not p:
             return
         self.name.setText(p.name)
+        busy = ctl.getnote.active_for(p.tag)
+        title, purpose = ctl.notes.live_parts(p.tag)
+        line = " \u00b7 ".join(x for x in (title, purpose) if x)
+        status = ctl.getnote.status_text(p.tag)
+        shown = status if (busy or (status and not purpose)) else line
+        self.proj.setText(("|  " + shown) if shown else "")
+        self.proj.setToolTip(ctl.notes.line(p.name, p.tag) + (f"\n{status}" if status else ""))
+        self.b_note.setEnabled(not busy)
+        self.b_note.setText("Getting\u2026" if busy else "Get Note")
         self.vpn.set_state(*ctl.vpn(p), who=p.name)
         self.setAccessibleName(f"Pane {p.name}")
         self.head.setAccessibleName(f"Pane header {p.name}")
         self.set_expanded(self.mv.expanded is self)
+
+    def get_note(self):
+        p = self.mv.ctl.profile(self.dir)
+        if p:
+            self.mv.ctl.getnote.request(p)
+            self.refresh()
 
     # ---------- embedding ----------
     def host_size(self):
@@ -384,6 +418,73 @@ class Pane(QFrame):
         chrome.clip_popups(popups, self.visible_rect())
 
 
+class ElideLabel(QLabel):
+    """One line that ends in '…' when the tile is too narrow (the full text stays in the tooltip)."""
+    def __init__(self):
+        super().__init__("")
+        self._full = ""
+
+    def setText(self, t):
+        self._full = t or ""
+        self._elide()
+
+    def text(self):
+        return self._full
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        self._elide()
+
+    def _elide(self):
+        w = max(0, self.width() - 2)
+        QLabel.setText(self, self.fontMetrics().elidedText(self._full, Qt.ElideRight, w) if w else self._full)
+
+
+class GetNotesDialog(QDialog):
+    """Checklist of the open profiles (Multi-View panes): Get Note runs only for the ones the user ticks."""
+
+    def __init__(self, mv):
+        super().__init__(mv)
+        self.setWindowTitle("Get Notes")
+        self.setMinimumWidth(460)
+        v = QVBoxLayout(self)
+        v.setContentsMargins(18, 16, 18, 14)
+        v.setSpacing(8)
+        v.addWidget(label("Kin profiles ka note lena hai?", size=17, bold=True))
+        self.boxes = []
+        for pane in mv.panes:
+            p = mv.ctl.profile(pane.dir)
+            if not p:
+                continue
+            title, _ = mv.ctl.notes.live_parts(p.tag)
+            cb = QCheckBox(p.name + (f"  \u00b7  {title}" if title else ""))
+            cb.setStyleSheet("font-size:15px;")
+            busy = mv.ctl.getnote.active_for(p.tag)
+            cb.setEnabled(not busy)
+            if busy:
+                cb.setText(cb.text() + "  (note aa raha hai)")
+            cb.setProperty("dir", p.directory)
+            v.addWidget(cb)
+            self.boxes.append(cb)
+        row = QHBoxLayout()
+        b_all = button("Select all", "link")
+        b_all.clicked.connect(lambda: [c.setChecked(True) for c in self.boxes if c.isEnabled()])
+        b_none = button("Clear", "link")
+        b_none.clicked.connect(lambda: [c.setChecked(False) for c in self.boxes])
+        row.addWidget(b_all)
+        row.addWidget(b_none)
+        row.addStretch(1)
+        v.addLayout(row)
+        bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        bb.button(QDialogButtonBox.Ok).setText("Get Notes")
+        bb.accepted.connect(self.accept)
+        bb.rejected.connect(self.reject)
+        v.addWidget(bb)
+
+    def selected(self):
+        return [c.property("dir") for c in self.boxes if c.isChecked() and c.isEnabled()]
+
+
 class MultiView(QWidget):
     def __init__(self, ctl, release_main=None, dock=None):
         super().__init__(None, Qt.Window)
@@ -464,6 +565,11 @@ class MultiView(QWidget):
         self.b_tile.setMinimumSize(110, 40)
         self.b_tile.clicked.connect(self.tile_all)
         b.addWidget(self.b_tile)
+        self.b_notes = button("Get Notes\u2026", "plain")
+        self.b_notes.setMinimumSize(120, 40)
+        self.b_notes.setToolTip("Chune hue open profiles ki Hark chats se project ka maqsad lo")
+        self.b_notes.clicked.connect(self.get_notes)
+        b.addWidget(self.b_notes)
         self.b_ref = button("Refresh", "plain")
         self.b_ref.setMinimumSize(110, 40)
         self.b_ref.clicked.connect(self.refresh_all)
@@ -510,6 +616,7 @@ class MultiView(QWidget):
         self.tick = QTimer(self, interval=700, timeout=self.poll)
         self.t_status = QTimer(self, interval=3000, timeout=self.refresh_status)
         ctl.changed.connect(self.refresh_status)
+        ctl.getnote.changed.connect(lambda _tag: self.refresh_status())
         self._save_t = QTimer(self, singleShot=True, interval=400, timeout=self.save_splits)
         self._clip_t = QTimer(self, singleShot=True, interval=150, timeout=self.clip_popups)
         # keyboard focus: a click in a pane's browser gives that browser the keys (EmbedFocus); the pane that had
@@ -767,6 +874,13 @@ class MultiView(QWidget):
             self.build(new)
         self.refresh_status()
         log(f"multiview refresh: {len(new)} panes")
+
+    def get_notes(self):
+        dlg = GetNotesDialog(self)
+        if dlg.exec() == QDialog.Accepted:
+            ps = [self.ctl.profile(d) for d in dlg.selected()]
+            self.ctl.getnote.request_many([p for p in ps if p])
+            self.refresh_status()
 
     def update_title(self):
         n = len(self.panes)

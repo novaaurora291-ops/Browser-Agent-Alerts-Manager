@@ -299,15 +299,38 @@ class ClosedRow(QFrame):
         av.setAlignment(Qt.AlignCenter)
         av.setStyleSheet("background:#EEF0F2;border-radius:19px;")
         h.addWidget(av)
+        notes = page.ctl.notes
+        pinned = notes.pinned(p.tag)
+        self.pin = button("\U0001F4CC" if pinned else "\u2606", "link")
+        self.pin.setFixedSize(30, 30)
+        self.pin.setToolTip("Unpin" if pinned else "Pin: kal yahin se continue karna hai (list mein upar)")
+        self.pin.setAccessibleName(("Unpin " if pinned else "Pin ") + p.name)
+        self.pin.clicked.connect(self.toggle_pin)
+        h.addWidget(self.pin)
         self.name = label(p.name, size=18, bold=True)
         self.name.setToolTip(p.email or "")
-        h.addWidget(self.name, 4)
-        h.addWidget(label(short_browser(p.browser_name), size=17), 3)
+        self.name.setFixedWidth(170)
+        h.addWidget(self.name)
+        # Last Project: the project name (bold) and Hark's own one-line purpose (Get Note)
+        title, purpose = notes.last_parts(p.tag)
+        col = QVBoxLayout()
+        col.setSpacing(0)
+        self.proj = label(title or "\u2014", size=17, bold=bool(title))
+        col.addWidget(self.proj)
+        self.purpose = label(purpose, size=14, color="#5B616B")
+        self.purpose.setWordWrap(True)
+        self.purpose.setVisible(bool(purpose))
+        col.addWidget(self.purpose)
+        self.proj.setToolTip(notes.line(p.name, p.tag, live=False))
+        h.addLayout(col, 1)
+        br = label(short_browser(p.browser_name), size=17)
+        br.setFixedWidth(150)
+        h.addWidget(br)
         self.action = button("Launch", "primary", "play", 16)
         self.action.setMinimumSize(166, 40)
         self.action.setStyleSheet("font-size:17px;")
         self.action.clicked.connect(self.launch)
-        h.addWidget(self.action, 2, Qt.AlignLeft)
+        h.addWidget(self.action, 0, Qt.AlignLeft)
 
     mouseDoubleClickEvent = ProfileCard.mouseDoubleClickEvent
 
@@ -318,6 +341,11 @@ class ClosedRow(QFrame):
 
     def refresh(self):
         self.name.setText(self.p.name)
+
+    def toggle_pin(self):
+        n = self.page.ctl.notes
+        n.set_pinned(self.p.tag, not n.pinned(self.p.tag))
+        self.page.rebuild()
 
 
 class TeamOverlay(QWidget):
@@ -706,7 +734,9 @@ class ProfilesPage(QWidget):
             out.append(p)
         # profiles needing a reply / open first, like the mock-up
         if self.tab == "closed":
-            return sorted(out, key=lambda p: (p.managed, p.name.lower()))
+            # pinned (continue tomorrow) first, then the most recently worked / noted, then by name
+            n = self.ctl.notes
+            return sorted(out, key=lambda p: (not n.pinned(p.tag), -n.updated(p.tag), p.name.lower()))
         rank = {"Needs reply": 0, "Running": 1, "Idle": 2, "Closed": 3}
         _, wids = self.ctl.team_profile_ids()
         # team workers go last, in team order, so their linked cards sit together under the planner
@@ -813,9 +843,19 @@ class ProfilesPage(QWidget):
         hh.setSpacing(14)
         sp = QLabel()
         sp.setFixedWidth(38)
-        hh.addWidget(label("Profile", size=17, bold=True), 4)
-        hh.addWidget(label("Browser", size=17, bold=True), 3)
-        hh.addWidget(label("Action", size=17, bold=True), 2)
+        pin_sp = QLabel()
+        pin_sp.setFixedWidth(30)
+        hh.addWidget(pin_sp)
+        l_prof = label("Profile", size=17, bold=True)
+        l_prof.setFixedWidth(170)
+        hh.addWidget(l_prof)
+        hh.addWidget(label("Last Project", size=17, bold=True), 1)
+        l_br = label("Browser", size=17, bold=True)
+        l_br.setFixedWidth(150)
+        hh.addWidget(l_br)
+        l_act = label("Action", size=17, bold=True)
+        l_act.setFixedWidth(166)
+        hh.addWidget(l_act)
         hh.insertWidget(0, sp)
         tv.addWidget(head)
         for i, p in enumerate(ps):
