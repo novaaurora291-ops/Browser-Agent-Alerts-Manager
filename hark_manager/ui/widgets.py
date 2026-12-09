@@ -335,3 +335,20 @@ class VpnBadge(QFrame):
     def on_theme(self):
         self.state = None
         self.set_state(*getattr(self, "_last", ("unknown", "", "")))
+
+
+def clear_layout_widgets(lay):
+    """Empty a layout that is rebuilt (cards, rows, the Needs reply list) without ever making a widget a window.
+
+    Never w.setParent(None) here. A widget added to the layout of a visible parent is shown by Qt LATER, through a
+    queued call (_q_showIfNotHidden). When the list is rebuilt twice before the event loop runs it (two bridge
+    reports / ctl.changed in a row), the first rebuild's widget was already parentless when that queued show came:
+    Qt showed it as a top-level window of its own, captioned with the app name -> the blank "Hark Browser Manager"
+    window that flashed over the Live Multi-View and the hosted Hark chats / video previews, a new one each time.
+    hide() first (an explicitly hidden widget is skipped by that queued show), keep the parent, delete later."""
+    while lay.count():
+        it = lay.takeAt(0)
+        x = it.widget()
+        if x is not None:
+            x.hide()
+            x.deleteLater()
