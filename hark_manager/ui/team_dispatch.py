@@ -13,7 +13,7 @@ from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPlain
                                QPushButton, QDialog, QLineEdit, QComboBox, QFileDialog, QGridLayout,
                                QApplication)
 
-from .widgets import label, button
+from .widgets import label, button, clear_layout_widgets
 from .. import repo_team
 from ..config import log
 
@@ -230,11 +230,7 @@ class TeamDispatchPanel(QWidget):
         return repo_team.build_prompt(self.team(), w, b["text"])
 
     def rebuild(self):
-        while self.list.count():
-            it = self.list.takeAt(0)
-            if it.widget():
-                it.widget().setParent(None)
-                it.widget().deleteLater()
+        clear_layout_widgets(self.list)   # never setParent(None): see widgets.clear_layout_widgets
         self.cards = {}
         for w in self.team().get("workers") or []:
             c = WorkerCard(self, w["alias"])

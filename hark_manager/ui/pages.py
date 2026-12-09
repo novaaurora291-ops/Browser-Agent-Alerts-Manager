@@ -10,7 +10,7 @@ from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, Q
                                QSizePolicy, QFileDialog, QRubberBand)
 
 from . import icons
-from .widgets import card, label, button, StatusLabel, Toggle, SearchBox, Preview, IconLabel, Dot, VpnBadge, AlertPulse
+from .widgets import card, label, button, StatusLabel, Toggle, SearchBox, Preview, IconLabel, Dot, VpnBadge, AlertPulse, clear_layout_widgets
 from .style import ORANGE, GREEN, GRAY
 from .. import config, notify
 from ..core import EXT_VERSION as EXT_VER
@@ -840,11 +840,7 @@ class ProfilesPage(QWidget):
         self.t_closed.setText(f"Closed ({len(ps) - n})")
 
     def rebuild(self):
-        while self.grid.count():
-            w = self.grid.takeAt(0).widget()
-            if w:
-                w.setParent(None)
-                w.deleteLater()
+        clear_layout_widgets(self.grid)   # never setParent(None): see widgets.clear_layout_widgets
         self.items = {}
         mode = self.ctl.settings["view_mode"]
         self.update_browser_filter()
@@ -1425,11 +1421,7 @@ class AlertsPage(QWidget):
         self.rebuild()
 
     def rebuild(self):
-        while self.rows.count():
-            w = self.rows.takeAt(0).widget()
-            if w:
-                w.setParent(None)
-                w.deleteLater()
+        clear_layout_widgets(self.rows)   # never setParent(None): see widgets.clear_layout_widgets
         f = [b.isChecked() for b in self.chips].index(True)
         q = self.search.text().strip().lower()
         al = sorted(self.ctl.alerts.alerts, key=lambda a: (a["status"] != "needs_reply", -a["received"]))

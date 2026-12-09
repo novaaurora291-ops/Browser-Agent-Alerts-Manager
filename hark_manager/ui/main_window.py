@@ -4,7 +4,7 @@ from PySide6.QtWidgets import (QMainWindow, QWidget, QHBoxLayout, QVBoxLayout, Q
 
 from . import icons
 from .pages import ProfilesPage, AlertsPage, SettingsPage
-from .widgets import card, label, button, IconLabel, Dot
+from .widgets import card, label, button, IconLabel, Dot, clear_layout_widgets
 from .style import build_qss, ORANGE, GREEN, GRAY
 from .. import config
 from ..config import APP_TITLE
@@ -62,11 +62,7 @@ class NeedsReplyPanel(QWidget):
         self.tg.setToolTip(msg)
 
     def rebuild(self):
-        while self.list.count():
-            w = self.list.takeAt(0).widget()
-            if w:
-                w.setParent(None)
-                w.deleteLater()
+        clear_layout_widgets(self.list)   # never setParent(None): see widgets.clear_layout_widgets
         al = sorted(self.ctl.alerts.open_alerts(), key=lambda a: -a["received"])
         for a in al:
             c = card()
