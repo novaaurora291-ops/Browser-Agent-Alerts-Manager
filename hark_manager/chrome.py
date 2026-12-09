@@ -174,6 +174,63 @@ def set_profile_name(data_dir, name):
     return a or b
 
 
+def _machine_id():
+    """Chromium's per-machine id for preference MACs on Windows: the machine SID string."""
+    try:
+        import win32api
+        import win32security
+        return win32security.ConvertSidToStringSid(win32security.LookupAccountName(None, win32api.GetComputerName())[0])
+    except Exception as e:
+        log(f"developer mode: machine id: {e}")
+        return None
+
+
+def ensure_developer_mode(data_dir):
+    """Cent 5.3+ turns the unpacked Hark bridge off ("Turn on developer mode to use this extension") while the
+    profile's Developer mode is off. Switch it on in Default/Preferences while the browser is closed, with the
+    preference's integrity MAC recomputed so Cent keeps the value. The OS-encrypted hashes for it (newer builds)
+    are dropped; Cent writes them again itself. Returns True when something was written."""
+    if not data_dir:
+        return False
+    path = os.path.join(data_dir, "Default", "Preferences")
+    if not os.path.isfile(path):
+        return False          # brand-new profile: nothing is disabled yet
+    if _profile_running(data_dir):
+        return False
+    try:
+        with open(path, encoding="utf-8") as f:
+            cur = json.load(f)
+    except Exception as e:
+        log(f"developer mode: read {path}: {e}")
+        return False
+    if ((cur.get("extensions") or {}).get("ui") or {}).get("developer_mode") is True:
+        return False
+    dev = _machine_id()
+    if dev is None:
+        return False
+    import hashlib
+    import hmac
+
+    def fn(d):
+        d.setdefault("extensions", {}).setdefault("ui", {})["developer_mode"] = True
+        prot = d.setdefault("protection", {})
+        ui = prot.setdefault("macs", {}).setdefault("extensions", {}).setdefault("ui", {})
+        ui["developer_mode"] = hmac.new(b"", (dev + "extensions.ui.developer_mode" + "true").encode(),
+                                        hashlib.sha256).hexdigest().upper()
+        ui.pop("developer_mode_encrypted_hash", None)
+        prot.pop("super_encrypted_hash", None)
+        prot.pop("super_mac", None)
+
+    try:
+        wrote = _rw_json(path, fn)
+    except Exception as e:
+        log(f"developer mode: write {path}: {e}")
+        return False
+    if wrote:
+        log(f"developer mode switched on for {data_dir} (bridge needs it on Cent 5.3+)")
+    return wrote
+
+
 def norm_dir(d):
     return os.path.normcase(os.path.abspath(d)).rstrip("\\/") if d else ""
 

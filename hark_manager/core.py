@@ -214,6 +214,10 @@ class Controller(QObject):
                 chrome.set_profile_name(p.data_dir, p.name)
             except Exception as e:
                 log(f"profile name {p.directory}: {e}")
+            try:
+                chrome.ensure_developer_mode(p.data_dir)
+            except Exception as e:
+                log(f"developer mode {p.directory}: {e}")
         m = self._managed_rec(p.tag) or {}
         if not m.get("tagged") and not url:
             url = "https://hark.com/"
