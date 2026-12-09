@@ -381,6 +381,13 @@ class ClosedRow(QFrame):
         self.proj.setText(text)
         self.proj.setStyleSheet("font-size:16px;" + ("" if n else "color:#9AA0A8;"))
         tip = [text]
+        if not n:
+            r = self.page.ctl.notes.rec(self.p.tag)
+            k = len(r.get("chats") or {})
+            tip = ["\u2014  Is profile ka koi Get Note save nahi hua." if not k else
+                   f"\u2014  {k} saved note(s), koi valid reply nahi (khaali / prompt / error text)",
+                   "Live Multi-View mein is profile par Get Note lein; reply yahan aa jayega.",
+                   f"Profile ID: {self.p.tag}"]
         if n:
             if n.get("title"):
                 tip.append(n["title"])

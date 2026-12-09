@@ -234,7 +234,7 @@ if PHASE == "phase1":
         check("usage check kept tabs (same tab ids, nothing opened or closed)", ids(before) == ids(after), {"before": before, "after": after})
         mv.refresh_status(); pump(1)
         pane_txt = {ctl.profile(p.dir).tag: p.usage.text() for p in mv.panes}
-        check("Multi-View compact 'D x% • M y%'", all(pane_txt.get(t) == ctl.usage.compact_text(t) and re.match(r"^D \d+% \u2022 M \d+%$", pane_txt.get(t) or "") for t in SRC), pane_txt)
+        check("Multi-View compact 'D x% • M y% left'", all(pane_txt.get(t) == ctl.usage.compact_text(t) and re.match(r"^D \d+% \u2022 M \d+% left$", pane_txt.get(t) or "") for t in SRC), pane_txt)
         pa = next(p for p in mv.panes if ctl.profile(p.dir).tag == "uma001")
         pa.usage.click(); pump(1.2)
         pop = pa.usage.popup

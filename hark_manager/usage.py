@@ -145,7 +145,8 @@ class UsageStore:
 
     def compact_text(self, tag):
         d, m = self.left(tag)
-        return "D \u2014 \u2022 M \u2014" if d is None else f"D {d}% \u2022 M {m}%"
+        # 'left' is part of the label: Hark's billing screen shows USED, so a bare 'D 71%' next to '29% used' looked wrong
+        return "Usage \u2014" if d is None else f"D {d}% \u2022 M {m}% left"
 
     def details(self, tag, now=None):
         """Lines for the click popup: remaining + reset times + Last checked (+ why the last check failed)."""
@@ -155,8 +156,8 @@ class UsageStore:
         if d is None:
             out.append(("Usage \u2014", "Abhi tak koi reading nahi"))
         else:
-            out.append((f"Daily {d}% left", "Resets " + (reset_text(r.get("daily_reset")) or "\u2014")))
-            out.append((f"Monthly {m}% left", "Resets " + (reset_text(r.get("monthly_reset")) or "\u2014")))
+            out.append((f"Daily {d}% left ({100 - d}% used)", "Resets " + (reset_text(r.get("daily_reset")) or "\u2014")))
+            out.append((f"Monthly {m}% left ({100 - m}% used)", "Resets " + (reset_text(r.get("monthly_reset")) or "\u2014")))
         out.append(("Last checked", ago_text(r.get("checked"), now) +
                     (f"  ({time.strftime('%Y-%m-%d %H:%M', time.localtime(r['checked']))})" if r.get("checked") else "")))
         if r.get("failed") and r.get("failed", 0) > (r.get("checked") or 0):

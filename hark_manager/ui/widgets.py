@@ -385,7 +385,7 @@ class UsagePopup(QFrame):
 
 class UsageBadge(QPushButton):
     """A profile's Hark usage, read by its own bridge. full: 'Daily 55% • Monthly 81% left' (Profiles card, whole
-    width); compact: 'D 55% • M 81%' (Multi-View header). 'Usage —' / 'D — • M —' when there is no reading.
+    width); compact: 'D 55% • M 81% left' (Multi-View header). 'Usage —' when there is no reading.
     Click: popup with both remaining values, both reset times and Last checked."""
 
     def __init__(self, compact=False):
