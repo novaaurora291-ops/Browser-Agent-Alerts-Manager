@@ -146,3 +146,103 @@ def _install(p, ext_dir, exe):
     log(f"bridge loaded unpacked into {p.data_dir} from {ext_dir}")
     _close_ext_tab(w)
     return True, "Load unpacked ho gaya"
+
+
+# ---------- Refresh recovery: Developer mode ON for an installed bridge ----------
+def _selected_tabs(p):
+    """(window, selected tab name) of every window of this profile, to return to after the Extensions tab."""
+    from pywinauto import Desktop
+    out = []
+    for h, *_ in _windows(p):
+        try:
+            w = Desktop(backend="uia").window(handle=h)
+            for t in w.descendants(control_type="TabItem"):
+                if t.is_selected():
+                    out.append((h, t.element_info.name or ""))
+                    break
+        except Exception as e:
+            log(f"dev mode: read tabs {e}")
+    return out
+
+
+def _restore_tabs(prev):
+    import win32gui
+    from pywinauto import Desktop
+    for h, name in prev:
+        try:
+            if not win32gui.IsWindow(h):
+                continue
+            tabs = Desktop(backend="uia").window(handle=h).descendants(control_type="TabItem")
+            if any(t.is_selected() and (t.element_info.name or "") == name for t in tabs):
+                continue
+            for t in tabs:
+                if (t.element_info.name or "") == name:
+                    t.select()
+                    log(f"dev mode: back on tab '{name[:40]}'")
+                    break
+        except Exception as e:
+            log(f"dev mode: restore tab {e}")
+
+
+def _dev_toggle(w):
+    b = [x for x in w.descendants(control_type="Button") if x.element_info.name == "Developer mode"]
+    return b[0] if b else None
+
+
+def set_developer_mode(w, tries=20, pause=0.6):
+    """On an open chrome://extensions window w: switch Developer mode ON with its own toggle.
+    Returns ("on" | "already" | "blocked" | "fail", message)."""
+    for _ in range(tries):
+        time.sleep(pause)
+        b = _dev_toggle(w)
+        if not b:
+            continue
+        if b.get_toggle_state() == 1:
+            return "already", "Developer mode pehle se ON"
+        if not b.is_enabled():
+            return "blocked", "Developer mode toggle policy se locked hai"
+        try:
+            b.toggle()
+        except Exception as e:
+            log(f"dev mode: toggle {e}")
+        time.sleep(1.5)
+        b = _dev_toggle(w) or b
+        if b.get_toggle_state() == 1:
+            return "on", "Extensions page par Developer mode ON kiya"
+        return "blocked", "Toggle ON nahi hua (policy lock)"
+    return "fail", "Developer mode toggle nahi mila"
+
+
+def enable_developer_mode(p, exe=None):
+    """Refresh recovery for a profile whose bridge is installed but off because Developer mode is OFF: open a
+    temporary Extensions tab in that profile, switch the normal toggle ON, close that tab and go back to the tab
+    that was in front before. Returns (result, message) as set_developer_mode."""
+    import pythoncom
+    import win32gui
+    from pywinauto import Desktop
+    pythoncom.CoInitialize()
+    exe = exe or chrome.CENT_EXE
+    if not exe or not chrome.is_cent_exe(exe):
+        return "fail", "Cent Browser exe set nahi / ghalat (Settings)"
+    fg = win32gui.GetForegroundWindow()
+    prev = _selected_tabs(p)
+    w = None
+    try:
+        _open_extensions_page(p, exe)
+        hwnd = _find_ext_window(p)
+        if not hwnd:
+            return "fail", "Extensions page nahi khula"
+        w = Desktop(backend="uia").window(handle=hwnd)
+        res = set_developer_mode(w)
+        log(f"dev mode {p.data_dir}: {res[0]} ({res[1]})")
+        return res
+    finally:
+        if w is not None:
+            _close_ext_tab(w)
+            time.sleep(0.8)
+        _restore_tabs(prev)
+        try:
+            if fg and win32gui.GetForegroundWindow() != fg:
+                win32gui.SetForegroundWindow(fg)
+        except Exception:
+            pass

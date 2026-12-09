@@ -627,6 +627,21 @@ def _ext_records(prefs_dir):
     return out
 
 
+def bridge_devmode_state(p):
+    """Read only: is the Hark bridge in this profile at all (any record, enabled or not, or the running browser's
+    --load-extension flag), and is the profile's Developer mode on (True / False / None = never set)."""
+    prefs = os.path.join(p.data_dir, "Default")
+    recs = _ext_records(prefs)
+    dev = None
+    try:
+        with open(os.path.join(prefs, "Preferences"), encoding="utf-8") as f:
+            dev = ((json.load(f).get("extensions") or {}).get("ui") or {}).get("developer_mode")
+    except Exception:
+        pass
+    installed = bool(recs) or _proc_has_bridge_flag(p)
+    return {"installed": installed, "dev_mode": dev, "records": [(r["location"], r["state"]) for r in recs]}
+
+
 def _proc_has_bridge_flag(p):
     """True if the running browser for this profile was started with --load-extension=<bridge folder>."""
     try:

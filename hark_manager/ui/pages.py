@@ -477,6 +477,7 @@ class TeamOverlay(QWidget):
 
 class _Relay(QObject):
     result = Signal(str, str, str, str)     # profile dir, kind, text, detail (from worker threads)
+    recovered = Signal()
 
 
 class ProfilesPage(QWidget):
@@ -495,6 +496,8 @@ class ProfilesPage(QWidget):
         self._cid = 0
         self.relay = _Relay()
         self.relay.result.connect(self.set_result)
+        self.relay.recovered.connect(self._start_fresh)
+        self.recovery_note = {}      # profile dir -> (kind, text, sub) from the last Refresh's recovery
         ctl.limit_result.connect(self.on_limit)
         ctl.refresh_progress.connect(self.on_refresh_progress)
         ctl.refresh_done.connect(self.on_refresh_done)
@@ -650,12 +653,94 @@ class ProfilesPage(QWidget):
         b = self.refresh_btn
         if not b.isEnabled():
             return
+        if self.ctl.fr.get("running"):
+            return
+        # recovery first, only here (the user's Refresh click): an open managed profile whose bridge is installed
+        # but not live because Developer mode is OFF gets the toggle switched ON on its own Extensions page
+        self.recovery_note = {}
+        need = []
+        for p in self.ctl.profiles:
+            k = p.directory
+            if not getattr(p, "managed", False) or not (self.ctl.windows.get(k) or k in self.ctl.embedded):
+                continue
+            if self.ctl.bridge_live(p):
+                continue              # already live: normal refresh
+            try:
+                s = chrome_mod.bridge_devmode_state(p)
+            except Exception as e:
+                config.log(f"refresh recovery {k}: {e}")
+                continue
+            config.log(f"refresh recovery {k}: not live, bridge records={s['records']} developer_mode={s['dev_mode']}")
+            if not s["installed"]:
+                self.recovery_note[k] = ("fail", "Bridge missing", "Install Hark Bridge chalayein")
+            elif s["dev_mode"] is not True:
+                need.append(p)
+        if need:
+            b.setEnabled(False)
+            b.setText("  Recovering\u2026")
+            for p in need:
+                self.set_result(p.directory, "run", "Developer mode\u2026", "Extensions page par ON kar raha hoon")
+            threading.Thread(target=self._recover, args=(need,), daemon=True).start()
+            return
+        self._start_fresh()
+
+    def _start_fresh(self):
+        b = self.refresh_btn
         if not self.ctl.fresh_refresh():
+            b.setText("  Refresh")
+            b.setEnabled(True)
             return
         b.setEnabled(False)
         b.setText("  Checking…")
         for k in self.ctl.fr.get("res", {}):
+            if k in self.recovery_note:
+                self.set_result(k, *self.recovery_note[k])
+                continue
             self.set_result(k, "run", "Refreshing…", "VPN · activity · limit")
+
+    def _recover(self, ps):
+        from .. import installer
+        emit = self.relay.result.emit
+        for p in ps:
+            k = p.directory
+            self.ctl.no_dock.add(k)      # the temporary Extensions window is driven on the desktop
+            try:
+                t0 = time.time()
+                res, msg = installer.enable_developer_mode(p, self.ctl.exe_for(p))
+                config.log(f"refresh recovery {k}: developer mode {res} ({msg})")
+                if res == "blocked":
+                    self.recovery_note[k] = ("fail", "Developer mode blocked by policy", msg)
+                    emit(k, *self.recovery_note[k])
+                    continue
+                if res not in ("on", "already"):
+                    self.recovery_note[k] = ("fail", "Developer mode ON nahi hua", msg)
+                    emit(k, *self.recovery_note[k])
+                    continue
+                emit(k, "run", "Bridge\u2026", "Fresh heartbeat ka intezar")
+                live, paired, end = False, False, time.time() + 60
+                while time.time() < end:
+                    st = self.ctl.state.get(k)
+                    if st and st["t"] > t0:
+                        live = True
+                        break
+                    if not paired and time.time() - t0 > 12:
+                        paired = True    # enabled but not reporting under this profile yet: pair it
+                        self.ctl.pair_bridge(p)
+                    time.sleep(1)
+                st = self.ctl.state.get(k) or {}
+                config.log(f"refresh recovery {k}: fresh heartbeat {'seen ' + str(round(st.get('t', 0) - t0, 1)) + 's after toggle' if live else 'NOT seen in 60s'}")
+                if not live:
+                    self.recovery_note[k] = ("fail", "Bridge live nahi", "Developer mode ON, heartbeat nahi aaya")
+                    emit(k, *self.recovery_note[k])
+                else:
+                    emit(k, "ok", "Bridge live", "Developer mode ON kiya")
+            except Exception as e:
+                config.log(f"refresh recovery {k}: {e}")
+                self.recovery_note[k] = ("fail", "Recovery fail", str(e)[:60])
+                emit(k, *self.recovery_note[k])
+            finally:
+                self.ctl.no_dock.discard(k)
+        self.relay.recovered.emit()
 
     def on_refresh_progress(self, n, total):
         if not self.refresh_btn.isEnabled():
@@ -678,6 +763,8 @@ class ProfilesPage(QWidget):
             counts[r["activity"]] = counts.get(r["activity"], 0) + 1
         summary = ", ".join(f"{a} {n}" for a, n in counts.items()) or "no open profiles"
         b.setToolTip(f"Last refresh {time.strftime('%H:%M:%S')}: {summary}" + (f" · {unk} with Unknown" if unk else ""))
+        for k, v in self.recovery_note.items():
+            self.set_result(k, *v)
         self.rebuild()
         # what each card shows now (names + results only, no secrets): for checking the Refresh by hand / tests
         try:
@@ -689,10 +776,13 @@ class ProfilesPage(QWidget):
                 rows[r["name"]] = {"vpn": r["vpn"], "activity": r["activity"],
                                    "card_status": self.ctl.status(p) if p else "",
                                    "card_vpn": " ".join(x for x in self.ctl.vpn(p) if x) if p else "",
-                                   "limit": f"{res[1]} {res[2]}".strip()}
+                                   "limit": f"{res[1]} {res[2]}".strip(),
+                                   "recovery": " ".join(self.recovery_note.get(k, ("", "", ""))[1:]).strip()}
             with open(os.path.join(config.APPDATA, "last_refresh.json"), "w", encoding="utf-8") as f:
                 json.dump({"t": time.time(), "profiles": rows,
-                           "needs_reply": [a["profile_name"] for a in self.ctl.alerts.open_alerts()]}, f, indent=1)
+                           "needs_reply": [a["profile_name"] for a in self.ctl.alerts.open_alerts()],
+                           "recovery_only": {(self.ctl.profile(k).name if self.ctl.profile(k) else k): " ".join(v[1:])
+                                             for k, v in self.recovery_note.items() if k not in out}}, f, indent=1)
         except Exception as e:
             config.log(f"last_refresh.json: {e}")
 
