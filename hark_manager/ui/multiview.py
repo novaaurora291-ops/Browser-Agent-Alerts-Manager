@@ -17,7 +17,7 @@ from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QFrame, QLabel
                                QDialogButtonBox, QSizePolicy)
 
 from .browser_view import Host, EmbedFocus
-from .widgets import label, button, Dot, VpnBadge
+from .widgets import label, button, Dot, VpnBadge, UsageBadge
 from .style import build_qss, GREEN, LIME
 from . import icons
 from .. import chrome
@@ -205,16 +205,21 @@ class Pane(QFrame):
         self.proj.setMinimumWidth(0)       # takes the hover (full reply tooltip); clicks still reach the header
         self.proj.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         h.addWidget(self.proj, 1)
-        self.b_note = button("Get Note", "plain")
+        # right side, in this order: Get Note (notepad icon), usage 'D 55% • M 81%', VPN badge, expand
+        self.b_note = QPushButton()
         self.b_note.setObjectName("noteBtn")
-        self.b_note.setStyleSheet("QPushButton#noteBtn{font-size:13px;padding:3px 10px;border:1px solid #CDD1D6;"
-                                  "border-radius:9px;background:white;}QPushButton#noteBtn:hover{background:#EAF8D2;"
-                                  "border-color:#7BD21A;}QPushButton#noteBtn:disabled{color:#9AA0A8;}")
-        self.b_note.setFixedHeight(30)
-        self.b_note.setMinimumWidth(84)
-        self.b_note.setToolTip("Is profile ki active Hark chat se project ka maqsad lo")
+        self.b_note.setIcon(icons.icon("note", 22, "#2B3036"))
+        self.b_note.setProperty("hbm_icon", "note:22")
+        self.b_note.setCursor(Qt.PointingHandCursor)
+        self.b_note.setStyleSheet("QPushButton#noteBtn{border:none;border-radius:8px;background:transparent;padding:3px;}"
+                                  "QPushButton#noteBtn:hover{background:#EAF8D2;}QPushButton#noteBtn:disabled{background:#F0F2F4;}")
+        self.b_note.setFixedSize(36, 32)
+        self.b_note.setToolTip("Get Note: is profile ki active Hark chat se project ka maqsad lo")
+        self.b_note.setAccessibleName("Get Note")
         self.b_note.clicked.connect(self.get_note)
         h.addWidget(self.b_note)
+        self.usage = UsageBadge(compact=True)
+        h.addWidget(self.usage)
         self.vpn = VpnBadge(14)
         h.addWidget(self.vpn)
         self.b_exp = button("", "link", "expand", 20)
@@ -256,7 +261,10 @@ class Pane(QFrame):
         self.proj.setText(("|  " + reply) if reply else "")
         self.proj.setToolTip("\n".join(x for x in (reply, status) if x))
         self.b_note.setEnabled(not busy)
-        self.b_note.setText("Getting\u2026" if busy else "Get Note")
+        self.b_note.setToolTip(("Get Note chal raha hai\u2026 " + status) if busy else
+                               "Get Note: is profile ki active Hark chat se project ka maqsad lo")
+        self.b_note.setAccessibleName(f"Get Note {p.name}" + (" (busy)" if busy else ""))
+        self.usage.set_usage(ctl.usage, p.tag, p.name)
         self.vpn.set_state(*ctl.vpn(p), who=p.name)
         self.setAccessibleName(f"Pane {p.name}")
         self.head.setAccessibleName(f"Pane header {p.name}")

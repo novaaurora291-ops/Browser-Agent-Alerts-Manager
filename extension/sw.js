@@ -102,6 +102,52 @@ async function checkLimit(c) {
                  tabs: [], windows: [], hark: null, limit_result: { id: c.id, tabs: out, opened: !!opened } };
   await postReport(body);
 }
+// ---- Live Usage Monitor ----
+// READ-ONLY: Hark's own usage numbers (the same JSON its Settings > Usage and plan screen shows). No tab is
+// opened, focused or changed: the service worker asks hark.com itself (host permission, this profile's cookies);
+// if that is refused it asks from inside an already open Hark tab (same origin), still without touching the tab.
+function hbmUsageFetch() {
+  // runs in the service worker AND (fallback) inside an open Hark tab; never waits more than 12 s
+  const url = (self.location && self.location.origin === "https://hark.com") ? "/api/billing/summary" : "https://hark.com/api/billing/summary";
+  const ac = new AbortController();
+  const tm = setTimeout(() => ac.abort(), 12000);
+  return fetch(url, { credentials: "include", cache: "no-store", signal: ac.signal })
+    .then(async r => ({ status: r.status, body: r.ok ? await r.json().catch(() => null) : null }))
+    .catch(e => ({ status: 0, err: String(e) }))
+    .finally(() => clearTimeout(tm));
+}
+function usagePick(j) {
+  const m = ((j || {}).meters || {}).harkTokens;
+  if (!m) return null;
+  return { dailyUsed: m.dailyUsed, dailyLimit: m.dailyLimit, dailyResetsAt: m.dailyResetsAt || "",
+           poolUsed: m.poolUsed, poolLimit: m.poolLimit, poolResetsAt: m.poolResetsAt || "",
+           plan: ((j || {}).plan || {}).id || "", unlimited: !!((j || {}).plan || {}).unlimited };
+}
+async function usageCheck(c) {
+  let res = { id: c.id || "", via: "sw", status: 0 };
+  try {
+    const r = await hbmUsageFetch();
+    res.status = r.status;
+    const u = r.body && usagePick(r.body);
+    if (u) res.usage = u;
+  } catch (e) { res.err = String(e); }
+  if (!res.usage) {
+    const tabs = (await chrome.tabs.query({ url: "https://hark.com/*" })).filter(t => !/\/(framed-)?sign-in/.test(t.url || "") && !t.discarded);
+    for (const t of tabs) {
+      try {
+        const [x] = await Promise.race([chrome.scripting.executeScript({ target: { tabId: t.id }, func: hbmUsageFetch }),
+                                        new Promise(ok => setTimeout(() => ok([null]), 15000))]);
+        const r = x && x.result;
+        if (r) { res.status = r.status; res.via = "tab"; }
+        const u = r && r.body && usagePick(r.body);
+        if (u) { res.usage = u; break; }
+      } catch (e) { res.err = String(e); }
+    }
+  }
+  res.signed_out = !res.usage && (res.status === 401 || res.status === 403);
+  res.at = Date.now();
+  await postReport(Object.assign(await baseBody(), { usage_result: res }));
+}
 // ---- Safe Dispatch ----
 // READ-ONLY look at one Hark tab's composer and run state (in the page). Types/clicks nothing.
 function hbmComposerProbe() {
@@ -203,6 +249,8 @@ async function runCommands(cmds) {
           const w = await chrome.windows.getLastFocused().catch(() => null);
           await chrome.tabs.create({ url: "https://hark.com/chat", active: true, windowId: w ? w.id : undefined });
         }
+      } else if (c.type === "usage_check") {
+        await usageCheck(c);
       } else if (c.type === "vpn_check") {
         vpnCache.at = 0;
         await postReport({ email: await getEmail(), tag: await getTag(), ext_id: chrome.runtime.id, ver: chrome.runtime.getManifest().version, build: CODE_BUILD,

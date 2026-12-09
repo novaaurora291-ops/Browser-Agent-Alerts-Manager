@@ -60,6 +60,7 @@ DEFAULTS = {
     "hidden_profiles": [],
     "repo_team": None,            # Shared Repo Team (see repo_team.py): repo, base commit, planner + workers
     "settings_version": 2,
+    "usage_monitor": False,       # Live Usage Monitor (Settings): background usage check every 60 s while ON
     "theme": "light",             # "light" / "dark": the whole Manager UI (Settings > Theme)
 }
 

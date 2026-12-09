@@ -25,6 +25,8 @@ SVG = {
     "tile": '<svg {s}><rect x="3" y="4" width="5.5" height="16" rx="1.2"/><rect x="9.25" y="4" width="5.5" height="16" rx="1.2"/><rect x="15.5" y="4" width="5.5" height="16" rx="1.2"/></svg>',
     "logo": '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect x="2" y="2" width="9" height="9" rx="2.2" fill="#9BEA2C"/><rect x="13" y="2" width="9" height="9" rx="2.2" fill="#7BD21A"/><rect x="2" y="13" width="9" height="9" rx="2.2" fill="#7BD21A"/><rect x="13" y="13" width="9" height="9" rx="2.2" fill="#9BEA2C"/></svg>',
     "eye": '<svg {s}><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>',
+    "gauge": '<svg {s}><path d="M4.5 16.5a8 8 0 1 1 15 0"/><path d="M12 13.5l3.5-4"/><circle cx="12" cy="13.5" r="1.2" fill="{c}"/></svg>',
+    "note": '<svg {s}><rect x="5" y="3.5" width="14" height="17" rx="2"/><path d="M8.5 8h7M8.5 12h7M8.5 16h4.5"/><path d="M9 2v3M15 2v3"/></svg>',
     "user": '<svg {s}><circle cx="12" cy="8" r="4"/><path d="M4 20c1.5-4 4.5-6 8-6s6.5 2 8 6"/></svg>',
     "radio": '<svg {s}><circle cx="12" cy="12" r="8"/></svg>',
     "radioon": '<svg {s}><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="4" fill="{c}"/></svg>',

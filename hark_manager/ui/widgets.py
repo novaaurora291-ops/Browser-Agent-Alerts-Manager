@@ -3,7 +3,7 @@ import math
 from PySide6.QtCore import Qt, QSize, QPropertyAnimation, QEasingCurve, Property, QRectF, QVariantAnimation
 from PySide6.QtGui import QPainter, QColor, QPixmap, QPainterPath, QPen, QMovie
 from PySide6.QtWidgets import (QFrame, QLabel, QHBoxLayout, QPushButton, QWidget, QLineEdit,
-                               QAbstractButton, QSizePolicy)
+                               QAbstractButton, QSizePolicy, QVBoxLayout)
 
 from . import icons
 from .style import LIME, ORANGE, GREEN, GRAY, BORDER
@@ -352,3 +352,96 @@ def clear_layout_widgets(lay):
         if x is not None:
             x.hide()
             x.deleteLater()
+
+
+
+class UsagePopup(QFrame):
+    """Click popup of a usage badge: 'Hark usage', daily / monthly remaining with their reset times, Last checked."""
+
+    def __init__(self, lines, parent=None):
+        super().__init__(parent, Qt.Popup)
+        self.setObjectName("usagePop")
+        self.setAttribute(Qt.WA_DeleteOnClose, True)
+        self.setStyleSheet("QFrame#usagePop{background:white;border:1px solid #D5D9DE;border-radius:12px;}"
+                           "QLabel{background:transparent;}")
+        v = QVBoxLayout(self)
+        v.setContentsMargins(16, 12, 18, 14)
+        v.setSpacing(2)
+        t = QLabel("Hark usage")
+        t.setStyleSheet("font-size:16px;font-weight:700;color:#14181D;")
+        v.addWidget(t)
+        self.texts = ["Hark usage"]
+        for main, sub in lines:
+            v.addSpacing(6)
+            a = QLabel(main)
+            a.setStyleSheet("font-size:16px;font-weight:600;color:#14181D;")
+            b = QLabel(sub)
+            b.setStyleSheet("font-size:14px;color:#5B616B;")
+            v.addWidget(a)
+            v.addWidget(b)
+            self.texts += [main, sub]
+        self.setAccessibleName("Hark usage: " + "; ".join(self.texts[1:]))
+
+
+class UsageBadge(QPushButton):
+    """A profile's Hark usage, read by its own bridge. full: 'Daily 55% • Monthly 81% left' (Profiles card, whole
+    width); compact: 'D 55% • M 81%' (Multi-View header). 'Usage —' / 'D — • M —' when there is no reading.
+    Click: popup with both remaining values, both reset times and Last checked."""
+
+    def __init__(self, compact=False):
+        super().__init__()
+        self.compact = compact
+        self.setObjectName("usageBadge")
+        self.setCursor(Qt.PointingHandCursor)
+        self.setFocusPolicy(Qt.NoFocus)
+        self.store, self.tag, self.who = None, "", ""
+        self.popup = None
+        if not compact:
+            self.setIcon(icons.icon("gauge", 18, "#2B3036"))
+            self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+            self.setMinimumHeight(32)
+        else:
+            self.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
+            self.setFixedHeight(30)
+        self.clicked.connect(self.show_popup)
+        self._style = None
+
+    def set_usage(self, store, tag, who=""):
+        self.store, self.tag, self.who = store, tag, who
+        text = store.compact_text(tag) if self.compact else store.card_text(tag)
+        d, m = store.left(tag)
+        if d is None:
+            bg, fg = "#F0F2F4", "#2B3036"
+        elif min(d, m) <= 15:
+            bg, fg = "#FFF1E0", "#8A4B00"
+        else:
+            bg, fg = "#F4FCE8", "#1F2A12"
+        style = (f"QPushButton#usageBadge{{background:{bg};color:{fg};border:none;border-radius:{12 if self.compact else 10}px;"
+                 f"font-size:{14 if self.compact else 15}px;font-weight:700;padding:{'3px 12px' if self.compact else '4px 12px'};"
+                 f"text-align:{'center' if self.compact else 'left'};}}QPushButton#usageBadge:hover{{border:1px solid #9BEA2C;}}")
+        if style != self._style:
+            self._style = style
+            self.setStyleSheet(style)
+        if self.text() != text:
+            self.setText(text)
+        lines = store.details(tag)
+        self.setToolTip("\n".join(f"{a}: {b}" for a, b in lines))
+        self.setAccessibleName(f"Usage {who}: {text}".strip())
+
+    def on_theme(self):
+        self._style = None
+        if self.store:
+            self.set_usage(self.store, self.tag, self.who)
+
+    def show_popup(self, *_):
+        if self.store is None:
+            return
+        try:
+            self.popup = UsagePopup(self.store.details(self.tag), self.window())
+            self.popup.adjustSize()
+            g = self.mapToGlobal(self.rect().bottomLeft())
+            self.popup.move(g.x(), g.y() + 4)
+            self.popup.show()
+        except Exception as e:
+            from ..config import log
+            log(f"usage popup: {e!r}")

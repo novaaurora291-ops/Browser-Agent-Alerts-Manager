@@ -12,6 +12,9 @@ Windows desktop app (Python + PySide6) that manages **Cent Browser** profiles (e
 
 Telegram calls use a small built-in HTTPS client that splits the TLS ClientHello, which gets through networks that reset connections to api.telegram.org.
 
+- **Live Usage Monitor** (Settings): ON checks every open signed-in profile's Hark usage right away and then every 60 s; OFF still checks on Refresh. Shown as `Daily x% • Monthly y% left` on the profile card and `D x% • M y%` in the Multi-View header (click: both reset times + Last checked); `Usage —` when there is no reading. Only the numbers and reset times are stored.
+- **Referral link** (Add Profile, optional): `hark.com/r/CODE` starts the signup from that invite in the new profile; after sign-in, 'Hi' is sent once in Hark Chat and the row shows `PASS · Setup mukammal` only when it is confirmed (Retry on failure, never a second 'Hi').
+
 ## Run from source
 ```
 pip install -r requirements.txt

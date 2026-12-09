@@ -14,6 +14,7 @@ from .style import LIME, LIME_SOFT, LIME_BORDER, BORDER, MUTED, GREEN
 from .. import config
 from .. import chrome as chrome_mod
 from ..setup import ProfileSetup, parse_dob
+from .. import referral as referral_mod
 
 DLG_QSS = f"""
 QDialog {{ background: white; }}
@@ -73,7 +74,7 @@ EMAIL_RE = re.compile(r"^[^@\s|]+@[^@\s|]+\.[^@\s|]+$")
 
 class ProgressRow(QFrame):
     """One setup job in the side progress panel: name, account, current step, its own Stop."""
-    STEP_NAMES = {1: "Create profile", 2: "Browsec VPN", 3: "US VPN", 4: "Hark sign-in"}
+    STEP_NAMES = {1: "Create profile", 2: "Browsec VPN", 3: "US VPN", 4: "Hark sign-in", 5: "'Hi' in Hark Chat"}
 
     def __init__(self, dlg, idx, name, email):
         super().__init__()
@@ -106,16 +107,28 @@ class ProgressRow(QFrame):
         self.state.setStyleSheet(f"font-size:12px;color:{MUTED}")
         self.state.setAccessibleName(f"Status {name}")
         v.addWidget(self.state)
+        self.retryb = QPushButton("Retry")
+        self.retryb.setObjectName("mini")
+        self.retryb.setCursor(Qt.PointingHandCursor)
+        self.retryb.setAccessibleName(f"Retry Hi {name}")
+        self.retryb.setVisible(False)
+        self.retry_cb = None
+        self.retryb.clicked.connect(lambda: self.retry_cb and self.retry_cb())
+        v.addWidget(self.retryb, 0, Qt.AlignLeft)
         self.focus = QPushButton("Open window")
         self.focus.setObjectName("mini")
         self.focus.setVisible(False)
         self.focus.clicked.connect(self.open_window)
         v.addWidget(self.focus, 0, Qt.AlignLeft)
 
+    def show_retry(self, on):
+        self.retryb.setVisible(bool(on))
+
     def set(self, step, state, text):
         c = COLORS.get(state, MUTED)
         prefix = {"user": "Needs action: ", "fail": "FAIL: "}.get(state, "")
-        self.state.setText(f"{step}/4 {self.STEP_NAMES.get(step, '')} · {prefix}{text}")
+        total = 5 if (self.job or {}).get("referral") else 4
+        self.state.setText(f"{step}/{total} {self.STEP_NAMES.get(step, '')} · {prefix}{text}")
         self.state.setAccessibleName(self.state.text())
         self.state.setStyleSheet(f"font-size:12px;color:{c};" + ("font-weight:700;" if state in ("user", "fail") else ""))
         bg = {"ok": LIME, "fail": "#FFD9D9", "user": "#FFF1D6", "run": "#E6F0FF"}.get(state, "white")
@@ -248,7 +261,21 @@ class AddProfileDialog(QDialog):
         form.addSpacing(4)
         form.addLayout(bc)
         form.addSpacing(4)
-
+        # Referral link (optional): empty = the normal setup; a valid hark.com/r/<code> link = the signup in the NEW
+        # profile starts from that link, then 'Hi' goes once in its Hark Chat before the setup counts as complete
+        form.addWidget(fl("Referral link (optional)"))
+        self.ref = QLineEdit()
+        self.ref.setObjectName("refLink")
+        self.ref.setPlaceholderText("hark.com/r/DZH3MW")
+        self.ref.setAccessibleName("Referral link (optional)")
+        self.ref.setToolTip("Khali chhorein to normal setup. Link dalein to naya profile isi referral link se sign up karega.")
+        self.ref.textChanged.connect(self._validate)
+        form.addWidget(self.ref)
+        self.ref_err = label("", color="#C62828")
+        self.ref_err.setStyleSheet("font-size:12px;color:#C62828")
+        self.ref_err.setVisible(False)
+        form.addWidget(self.ref_err)
+        form.addSpacing(4)
         form.addWidget(fl("Sign-in mode"))
         mh = QHBoxLayout()
         self.b_auto = QPushButton("  Auto sign-in")
@@ -535,6 +562,14 @@ class AddProfileDialog(QDialog):
     def _validate(self):
         if self.running or self.finished_all:
             return
+        if hasattr(self, "ref"):
+            url, err = referral_mod.parse(self.ref.text())
+            self.ref.setStyleSheet("border:1px solid #C62828" if url is None else "")
+            self.ref_err.setText(err if url is None else "")
+            self.ref_err.setVisible(url is None)
+            if url is None:
+                self.create.setEnabled(False)
+                return
         dob_bad = self.auto() and bool(self.dob.text().strip()) and not parse_dob(self.dob.text())
         self.dob.setStyleSheet("border:1px solid #C62828" if dob_bad else "")
         if dob_bad:
@@ -586,6 +621,11 @@ class AddProfileDialog(QDialog):
         if self.running:
             return
         self.msg.setStyleSheet("")
+        url, err = referral_mod.parse(self.ref.text())
+        if url is None:
+            self.msg.setText(err)
+            return
+        self.referral = url
         if self.multi():
             return self.go_multi()
         name = self.name.text().strip()
@@ -631,7 +671,7 @@ class AddProfileDialog(QDialog):
         self.queue, self.jobs, self.results = [], [], []
         for i, (nm, em) in enumerate(jobs):
             row = ProgressRow(self, i, nm, em)
-            job = {"name": nm, "email": em, "row": row, "state": "queued", "setup": None}
+            job = {"name": nm, "email": em, "row": row, "state": "queued", "setup": None, "referral": getattr(self, "referral", "")}
             row.job = job
             self.plist.insertWidget(self.plist.count() - 1, row)
             self.queue.append(job)
@@ -699,6 +739,8 @@ class AddProfileDialog(QDialog):
         if not self.running:
             return
         if not self.queue:
+            if any(j["state"] in ("hello", "hello_failed") for j in self.jobs):
+                return            # referral signups still waiting for their 'Hi' (each finishes on its own)
             return self.all_done()
         job = self.queue.pop(0)
         job["state"] = "running"
@@ -719,7 +761,7 @@ class AddProfileDialog(QDialog):
         row.p = p
         row.set(1, "ok", "Profile ban gaya")
         pw = self._pws.pop(job["email"].lower(), "") if job["email"] else ""
-        st = ProfileSetup(self.ctl, p, self.mode_str, job["email"], pw, self.dob_val)
+        st = ProfileSetup(self.ctl, p, self.mode_str, job["email"], pw, self.dob_val, referral=getattr(self, "referral", ""))
         del pw
         job["setup"] = st
         st.step.connect(lambda n, stt, t, row=row: row.set(n + 1, stt, t))
@@ -729,6 +771,14 @@ class AddProfileDialog(QDialog):
         st.start()
 
     def one_done(self, job, ok, msg):
+        if ok and job.get("referral") and job["row"].p is not None:
+            # referral signup: signed in, but complete only once 'Hi' is confirmed in this profile's own chat
+            job["setup"] = None
+            self.setup = None
+            self._hello_wait(job)
+            self.ctl.refresh_windows()
+            QTimer.singleShot(800, self.next_profile)
+            return
         cancelled = bool(job.get("stopping")) and not ok
         job["state"] = "cancelled" if cancelled else "done"
         job["row"].finish(ok, msg, cancelled=cancelled)
@@ -738,6 +788,41 @@ class AddProfileDialog(QDialog):
         self._progress()
         self.ctl.refresh_windows()
         QTimer.singleShot(800, self.next_profile)
+
+    def _hello_wait(self, job):
+        p = job["row"].p
+        job["state"] = "hello"
+        job["row"].stopb.setVisible(False)
+        hs = self.ctl.hello
+        hs.start(p, job.get("referral", ""))
+        job["row"].retry_cb = lambda: hs.retry(p.tag)
+        hs.changed.connect(lambda tag, job=job: self._hello_update(job, tag))
+        self._hello_update(job, p.tag)
+
+    def _hello_update(self, job, tag):
+        p = job["row"].p
+        if p is None or tag != p.tag or job["state"] not in ("hello", "hello_failed"):
+            return
+        hs = self.ctl.hello
+        st = hs.status(tag)
+        row = job["row"]
+        if st == "sent":
+            job["state"] = "done"
+            row.show_retry(False)
+            row.finish(True, "Setup mukammal")
+            self.results.append(True)
+            self._progress()
+            if self.running and not self.queue and not any(j["state"] in ("running", "hello", "hello_failed") for j in self.jobs):
+                self.all_done()
+        elif st == "failed":
+            job["state"] = "hello_failed"
+            row.set(5, "fail", hs.text(tag))
+            row.show_retry(True)
+            self._progress()
+        else:
+            job["state"] = "hello"
+            row.show_retry(False)
+            row.set(5, "run", hs.text(tag) or "Setup pending")
 
     def all_done(self):
         self.running = False

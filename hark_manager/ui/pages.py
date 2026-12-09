@@ -10,7 +10,7 @@ from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, Q
                                QSizePolicy, QFileDialog, QRubberBand)
 
 from . import icons
-from .widgets import card, label, button, StatusLabel, Toggle, SearchBox, Preview, IconLabel, Dot, VpnBadge, AlertPulse, clear_layout_widgets
+from .widgets import card, label, button, StatusLabel, Toggle, SearchBox, Preview, IconLabel, Dot, VpnBadge, AlertPulse, clear_layout_widgets, UsageBadge
 from .style import ORANGE, GREEN, GRAY
 from .. import config, notify
 from ..core import EXT_VERSION as EXT_VER
@@ -51,6 +51,8 @@ class Selectable:
         self.badge = QLabel()
         self.badge_sub = QLabel()
         self.badge_sub.setStyleSheet("font-size:13px;color:#5B616B")
+        self.badge_sub.setMinimumWidth(0)
+        self.badge_sub.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         rh.addWidget(self.badge)
         rh.addWidget(self.badge_sub, 1)
         self.res.setVisible(False)
@@ -133,12 +135,20 @@ class ProfileCard(Selectable, AlertPulse, QFrame):
         self.dots.clicked.connect(self.menu)
         top.addWidget(self.dots)
         v.addLayout(top)
+        # Live Usage Monitor: 'Daily 55% • Monthly 81% left' across the whole card ('Usage —' without a reading)
+        self.usage = UsageBadge()
+        v.addWidget(self.usage)
+        # one line: status, the Ready to work / Developer mode tag and its note
+        sl = QHBoxLayout()
+        sl.setSpacing(10)
         self.status = StatusLabel("Idle")
-        v.addWidget(self.status)
+        self.status.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Preferred)
+        sl.addWidget(self.status)
+        sl.addWidget(self._make_result_row(), 1)
+        v.addLayout(sl)
         self.role = QLabel("")
         self.role.setVisible(False)
         v.addWidget(self.role, 0, Qt.AlignLeft)
-        v.addWidget(self._make_result_row())
         self.preview = Preview()
         v.addWidget(self.preview, 1)
         self.action = button("Focus window", "outline", "window")
@@ -152,6 +162,7 @@ class ProfileCard(Selectable, AlertPulse, QFrame):
         self.name.setText(self.p.name)
         self.status.set_status(s)
         self.vpn.set_state(*c.vpn(self.p), who=self.p.name)
+        self.usage.set_usage(c.usage, self.p.tag, self.p.name)
         role = self.page.team_role(self.p)
         self.setObjectName("cardSel" if self.selected() else ("cardAlert" if s == "Needs reply" else ("cardTeam" if role else "card")))
         self.set_pulse(s == "Needs reply" and not self.selected())
@@ -165,6 +176,16 @@ class ProfileCard(Selectable, AlertPulse, QFrame):
             self.role.setAccessibleName(f"Team role {self.p.name}: worker {role}")
         self.role.setVisible(bool(role))
         self.show_result()
+        hs = c.hello.status(self.p.tag)
+        if hs in ("pending", "check", "sending", "failed"):
+            # referral signup not complete until its 'Hi' is confirmed (Retry in the ••• menu when it failed)
+            bg, fg = ("#FFF1D6", "#8A4B00") if hs != "failed" else BADGE["fail"]
+            self.badge.setText("Setup pending")
+            self.badge.setStyleSheet(f"background:{bg};color:{fg};border-radius:7px;padding:3px 9px;font-size:14px;font-weight:600")
+            self.badge_sub.setText(c.hello.text(self.p.tag))
+            self.badge.setToolTip(c.hello.text(self.p.tag))
+            self.badge_sub.setToolTip(c.hello.text(self.p.tag))
+            self.res.setVisible(True)
         self._a11y()
         self.style().unpolish(self)
         self.style().polish(self)
@@ -212,6 +233,9 @@ class ProfileCard(Selectable, AlertPulse, QFrame):
         m.addAction("Check Limit", lambda: self.page.run_check([self.p.directory]))
         m.addAction("Install Hark Bridge", lambda: self.page.run_install([self.p.directory]))
         m.addAction("Hide from list", self.hide_profile)
+        if c.hello.status(self.p.tag) in ("failed", "pending", "check"):
+            m.addSeparator()
+            m.addAction("Retry 'Hi' (setup)", lambda: c.hello.retry(self.p.tag))
         m.exec(self.dots.mapToGlobal(self.dots.rect().bottomLeft()))
 
     def rename(self):
@@ -315,18 +339,14 @@ class ClosedRow(QFrame):
         self.name.setToolTip(p.email or "")
         self.name.setFixedWidth(170)
         h.addWidget(self.name)
-        # Last Project: the project name (bold) and Hark's own one-line purpose (Get Note)
-        title, purpose = notes.last_parts(p.tag)
-        col = QVBoxLayout()
-        col.setSpacing(0)
-        self.proj = label(title or "\u2014", size=17, bold=bool(title))
-        col.addWidget(self.proj)
-        self.purpose = label(purpose, size=14, color="#5B616B")
-        self.purpose.setWordWrap(True)
-        self.purpose.setVisible(bool(purpose))
-        col.addWidget(self.purpose)
-        self.proj.setToolTip(notes.line(p.name, p.tag, live=False))
-        h.addLayout(col, 1)
+        # Last Project: exactly the Get Note reply Live Multi-View shows for this profile (its newest valid saved
+        # note, looked up by the profile ID: no browser / active tab needed); '—' when it has none
+        self.proj = label("", size=16)
+        self.proj.setWordWrap(True)
+        self.proj.setObjectName("closedNote")
+        h.addWidget(self.proj, 1)
+        self._note = None
+        self.refresh_note()
         br = label(short_browser(p.browser_name), size=17)
         br.setFixedWidth(150)
         h.addWidget(br)
@@ -339,12 +359,34 @@ class ClosedRow(QFrame):
     mouseDoubleClickEvent = ProfileCard.mouseDoubleClickEvent
 
     def launch(self):
+        self._launch_t = time.time()
         self.action.setEnabled(False)
         self.action.setText("Opening…")
         self.page.ctl.launch(self.p)
 
     def refresh(self):
         self.name.setText(self.p.name)
+        self.refresh_note()
+        if not self.action.isEnabled() and time.time() - getattr(self, "_launch_t", 0) > 20:
+            self.action.setEnabled(True)
+            self.action.setText("Launch")
+
+    def refresh_note(self):
+        n = self.page.ctl.notes.latest(self.p.tag)
+        key = (n.get("purpose"), n.get("at"), n.get("title"))
+        if key == self._note:
+            return
+        self._note = key
+        text = n.get("purpose") or "\u2014"
+        self.proj.setText(text)
+        self.proj.setStyleSheet("font-size:16px;" + ("" if n else "color:#9AA0A8;"))
+        tip = [text]
+        if n:
+            if n.get("title"):
+                tip.append(n["title"])
+            tip.append("Get Note: " + time.strftime("%Y-%m-%d %H:%M", time.localtime(n["at"])))
+        self.proj.setToolTip("\n".join(tip))
+        self.proj.setAccessibleName(f"Last Project {self.p.name}: {text}")
 
     def toggle_pin(self):
         n = self.page.ctl.notes
@@ -1572,7 +1614,14 @@ class SettingsPage(QWidget):
         v1.addWidget(row("Cent Browser Path", exe_w))
         v1.addWidget(self.exe_hint); v1.addWidget(hline())
         v1.addWidget(row("Preview refresh", self.refresh_cb)); v1.addWidget(hline())
-        v1.addWidget(row("Show browser previews", self.t_prev))
+        v1.addWidget(row("Show browser previews", self.t_prev)); v1.addWidget(hline())
+        # Live Usage Monitor: saved at once (restored after a restart); ON checks now, then every 60 s
+        self.t_usage = Toggle()
+        self.t_usage.setAccessibleName("Live Usage Monitor")
+        self.t_usage.setToolTip("ON: har open profile ki Hark usage abhi aur phir har 60 seconds mein check hogi.\n"
+                                "OFF: usage sirf Profiles page ke Refresh se check hogi.")
+        v1.addWidget(row("Live Usage Monitor", self.t_usage))
+        self.t_usage.toggled.connect(lambda on: self.ctl.set_usage_monitor(on) if not getattr(self, "_loading", False) else None)
         v1.addStretch(1)
         g.addWidget(c1, 0, 0)
 
@@ -1703,6 +1752,9 @@ class SettingsPage(QWidget):
         self._exe_hint()
         self.refresh_cb.setCurrentText(f"{s['preview_refresh']} seconds")
         self.t_prev.setChecked(bool(s["show_previews"]))
+        self._loading = True
+        self.t_usage.setChecked(bool(s["usage_monitor"]))
+        self._loading = False
         self.t_tg.setChecked(bool(s["telegram_enabled"]))
         tok = config.get_bot_token()
         self._token_saved = bool(tok)

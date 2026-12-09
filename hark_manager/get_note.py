@@ -58,7 +58,9 @@ class NoteRequests(QObject):
         """(chat url, title, exact tab url) of the profile's active Hark chat tab right now, from its live bridge
         state; ('', '', '') when there is none."""
         st = self.ctl.state.get(p.directory) or {}
-        if not self.ctl.bridge_live(p):
+        # the bridge reports at least every 30 s (heartbeat): a quiet idle profile is still connected, so its last
+        # tab report counts for 75 s (bridge_live's 20 s refused Get Note on idle profiles: "Bridge live nahi")
+        if not self.ctl.bridge_seen(p, 75):
             return "", "", ""
         hark = st.get("hark") or {}
         cands = [t for t in st.get("tabs") or [] if t.get("active") and chat_url(t.get("url"))]
@@ -77,7 +79,7 @@ class NoteRequests(QObject):
             return cur, "duplicate"
         url, title, send_url = self.active_chat(p)
         if not url:
-            why = "Bridge live nahi" if not self.ctl.bridge_live(p) else "Active tab Hark chat nahi"
+            why = "Bridge live nahi" if not self.ctl.bridge_seen(p, 75) else "Active tab Hark chat nahi"
             rec = self._new(p, "", "", "failed", why)
             return rec, why
         rec = self._new(p, url, title, "queued", "")
@@ -184,8 +186,16 @@ class NoteRequests(QObject):
         if h is None:
             st = self.ctl.state.get(r["dir"]) or {}
             h = (st.get("hark") or {}).get(r["tab_id"]) or {}
-        if chat_url(h.get("url")) != r["url"]:
-            return
+        cur = chat_url(h.get("url"))
+        if cur != r["url"]:
+            # a fresh main Chat (hark.com/chat) gets its own URL once our message is sent (hark.com/chat/<id>):
+            # the same tab, so it is still OUR chat; the note is saved under the chat's real URL
+            if not (r["url"] == "https://hark.com/chat" and cur.startswith("https://hark.com/chat/")
+                    and h.get("tabId") == r["tab_id"]):
+                return
+            if r.get("url_final") != cur:
+                r["url_final"] = cur
+                log(f"get note {r['id'][:8]} {r['tag']}: chat got its own URL {cur}")
         lr = h.get("lastReply") or {}
         mine = (r["msg_id"] and lr.get("afterUser") == r["msg_id"]) or \
                (not r["msg_id"] and " ".join((lr.get("afterUserText") or "").split()) == " ".join(PROMPT.split()))
@@ -203,6 +213,11 @@ class NoteRequests(QObject):
         if p:
             st = self.ctl.state.get(p.directory) or {}
             title = self.ctl.chat_title(p, r["url"], (st.get("hark") or {}).get(r["tab_id"]) or {}) or title
-        self.ctl.notes.save_purpose(r["tag"], r["url"], title, r["cand"][1], r["id"])
+        url = r.get("url_final") or r["url"]
+        if p and r.get("url_final"):
+            st = self.ctl.state.get(p.directory) or {}
+            title = self.ctl.chat_title(p, url, (st.get("hark") or {}).get(r["tab_id"]) or {}) or title
+        self.ctl.notes.save_purpose(r["tag"], url, title, r["cand"][1], r["id"])
+        log(f"get note {r['id'][:8]} {r['tag']}: saved for {url}: {r['cand'][1]!r}")
         r["purpose"] = r["cand"][1]
         self._set(r, "saved", "")

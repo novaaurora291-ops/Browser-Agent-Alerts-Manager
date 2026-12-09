@@ -2,7 +2,7 @@
 import threading
 import os
 import time
-EXT_VERSION = "1.0.19"   # must equal extension/manifest.json "version"
+EXT_VERSION = "1.0.20"   # must equal extension/manifest.json "version"
 ALERT_GRACE = 15  # an alert Hark no longer shows as waiting (live DOM) is cleared after this many seconds
 
 from PySide6.QtCore import QObject, QTimer, Signal
@@ -12,6 +12,7 @@ from .alerts import AlertStore
 from .bridge import Bridge
 from .get_note import NoteRequests
 from .project_notes import ProjectNotes, chat_url, project_of
+from .usage import UsageStore, reading_from, INTERVAL as USAGE_INTERVAL
 from .config import Settings, get_bot_token, log
 
 STALE = 20  # seconds without a report = bridge not live for that profile
@@ -89,6 +90,11 @@ class Controller(QObject):
         self.notes = ProjectNotes()          # Get Note: per profile + chat, survives browser close and restart
         self.getnote = NoteRequests(self)
         self.getnote.changed.connect(lambda _tag: self.changed.emit())
+        from .hello import HelloSender
+        self.hello = HelloSender(self)       # referral signup: 'Hi' once per profile, survives Retry + restart
+        self.hello.changed.connect(lambda _tag: self.changed.emit())
+        self.usage = UsageStore()            # Live Usage Monitor: last reading per profile, survives close + restart
+        self.usage_asked = {}                # profile tag -> time the last usage_check was queued
         self.cent_error = ""
         self.fr = {}          # last Profiles-page Refresh: {"t0", "end", "running", "res": {dir: {check: value}}}
         self.profiles = []
@@ -126,6 +132,10 @@ class Controller(QObject):
         self.t_dispatch.start()
         self.t_snap = QTimer(self, timeout=self._write_snapshot, interval=4000)
         self.t_snap.start()
+        self.t_usage = QTimer(self, timeout=lambda: self.usage_check_all("monitor"), interval=USAGE_INTERVAL * 1000)
+        if self.settings["usage_monitor"]:
+            self.t_usage.start()
+            QTimer.singleShot(3000, lambda: self.usage_check_all("monitor start"))
 
     # ---------- profiles ----------
     def reload_profiles(self):
@@ -455,6 +465,8 @@ class Controller(QObject):
         if rep.get("dispatch_result") is not None:
             self._on_dispatch_result(p, rep["dispatch_result"])
             return False
+        if rep.get("usage_result") is not None:
+            return self._on_usage(p, rep["usage_result"])
         if True:
             m = self._managed_rec(p.tag)
             if m and not m.get("tagged"):
@@ -504,6 +516,8 @@ class Controller(QObject):
             log(f"bridge in {p.directory} is {rep.get('ver')}/{rep.get('build') or '-'}, asked to reload to {EXT_VERSION}/{config.extension_build()}")
         if time.time() - st["t"] >= STALE:
             st["live_since"] = time.time()  # bridge (re)connected: give alerts a fresh grace window
+            if self.settings["usage_monitor"]:
+                QTimer.singleShot(0, lambda p=p: self.usage_check(p, "bridge reconnected"))
         st["t"] = rep["_t"]
         st["full_t"] = rep["_t"]                     # a tab / Hark state report (not a VPN or Check Limit answer)
         st["tabs"] = rep.get("tabs", [])
@@ -789,6 +803,52 @@ class Controller(QObject):
                 done(summary)
         QTimer.singleShot(wait_ms, finish)
 
+    # ---------- Live Usage Monitor ----------
+    def usage_open_profiles(self):
+        return [p for p in self.profiles if (self.windows.get(p.directory) or p.directory in self.embedded)
+                and not self.is_planner(p)]
+
+    def usage_check(self, p, why=""):
+        """Ask this profile's bridge, read-only, for Hark's usage numbers (no tab opened / focused / changed)."""
+        key = self.bridge_key(p)
+        self.bridge.drop_command(key, lambda c: c.get("type") == "usage_check")   # one pending check per profile
+        cid = f"us{int(time.time() * 1000)}"
+        self.bridge.queue_command(key, {"type": "usage_check", "id": cid})
+        self.usage_asked[p.tag] = time.time()
+        log(f"usage check {p.tag} queued ({why})")
+
+    def usage_check_all(self, why=""):
+        for p in self.usage_open_profiles():
+            self.usage_check(p, why)
+
+    def set_usage_monitor(self, on):
+        """Settings toggle: saved (restored after a restart); ON checks right away, then every 60 s."""
+        on = bool(on)
+        if bool(self.settings["usage_monitor"]) != on:
+            self.settings["usage_monitor"] = on
+            self.settings.save()
+        if on:
+            self.t_usage.start()
+            self.usage_check_all("monitor ON")
+        else:
+            self.t_usage.stop()
+        log(f"usage monitor {'ON' if on else 'OFF'}")
+        self.changed.emit()
+
+    def _on_usage(self, p, res):
+        st = self.state.setdefault(p.directory, {"t": 0, "tabs": [], "hark": {}})
+        st["t"] = time.time()
+        r = reading_from(res.get("usage"))
+        if r:
+            self.usage.put(p.tag, r)
+            log(f"usage {p.tag}: daily used {r['daily_used']}% monthly used {r['monthly_used']}% "
+                f"(left {100 - r['daily_used']}% / {100 - r['monthly_used']}%) via {res.get('via')}")
+        else:
+            why = "signed out" if res.get("signed_out") else f"no reading (HTTP {res.get('status')})"
+            self.usage.fail(p.tag, why)
+            log(f"usage {p.tag}: {why} {res.get('err') or ''}".rstrip())
+        return True
+
     # ---------- Profiles page Refresh: fresh VPN + activity + Check Limit for every open profile ----------
     REFRESH_TIMEOUT = 45      # s: a bridge picks commands up on its next report (Hark tab change or 30 s heartbeat)
 
@@ -811,6 +871,7 @@ class Controller(QObject):
             self.fr["cid"][cid] = p.directory
             self.bridge.queue_command(key, {"type": "rescan"})
             self.bridge.queue_command(key, {"type": "vpn_check"})
+            self.usage_check(p, "refresh")      # manual Refresh checks usage too, monitor ON or OFF
             if self.is_planner(p):
                 # the Shared Repo Team's Planner works in ChatGPT: no Hark limit to read, and the probe would
                 # open a hark.com tab in it (and wait the whole timeout). Its result is "planner", not Unknown.

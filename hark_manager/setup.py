@@ -10,6 +10,7 @@ in the same Cent window; the step status says so and the worker waits for it."""
 import glob
 import json
 import os
+import re
 import socket
 import threading
 import time
@@ -36,6 +37,9 @@ def free_port():
     p = s.getsockname()[1]
     s.close()
     return p
+
+
+from .referral import INVITED_RE
 
 
 class Stop(Exception):
@@ -147,9 +151,10 @@ class ProfileSetup(QObject):
     finished = Signal(bool, str)
     field = Signal(str, str, object)  # (tag, key, value) saved on the GUI thread
 
-    def __init__(self, ctl, profile, mode, email="", password="", dob=""):
+    def __init__(self, ctl, profile, mode, email="", password="", dob="", referral=""):
         super().__init__()
         self.ctl, self.p, self.mode = ctl, profile, mode
+        self.referral = referral or ""     # https://hark.com/r/<code>: the signup starts from this link
         self.email = email.strip()
         self.dob = parse_dob(dob)    # (year, month, day) or None
         self._pw = password
@@ -407,14 +412,34 @@ class ProfileSetup(QObject):
             u = x.get("url", "")
             if "staticstream.org" in u or "installed_compare" in u or "browsec.com" in u:
                 self.cdp.close(x["id"])
-        t = self._page("hark.com", 3) or self.cdp.new("https://hark.com/")
+        t = self._page("hark.com", 3) or self.cdp.new(self.referral or "https://hark.com/")
         if self.mode == "manual":
             self.cdp.activate(t["id"])     # manual: the user signs in here, so show this tab
         s = self.cdp.session(t)
         try:
-            if "hark.com" not in t.get("url", "") or "robots" in t.get("url", ""):
+            if self.referral:
+                # the signup starts from the referral link in THIS new profile; Hark shows 'You've been invited by
+                # <name>' on its sign-in page only for a real referral code
+                self._say(3, "run", "Referral link khul raha hai…")
+                s.call("Page.navigate", {"url": self.referral})
+                body = ""
+                for _ in range(30):
+                    self._sleep(1)
+                    body = s.js("document.body ? document.body.innerText : ''") or ""
+                    if INVITED_RE.search(body) or self._signed_in(s.js("location.href") or ""):
+                        break
+                url = s.js("location.href") or ""
+                if self._signed_in(url):
+                    raise RuntimeError("Is profile mein pehle se Hark account signed in hai: referral signup nahi ho sakta")
+                if not INVITED_RE.search(body):
+                    raise RuntimeError("Referral link Hark par valid nahi (invite page nahi mila)")
+                inviter = re.search(r"invited by ([^\n!.]{1,40})", body, re.I)
+                log(f"setup {self.p.tag}: referral {self.referral} verified ({inviter.group(0) if inviter else 'invite'})")
+                self.field.emit(self.p.tag, "referral", self.referral)
+                self._say(3, "run", "Referral verified" + (f" ({inviter.group(0)})" if inviter else "") + ", sign-up…")
+            elif "hark.com" not in t.get("url", "") or "robots" in t.get("url", ""):
                 s.call("Page.navigate", {"url": "https://hark.com/"})
-            self._sleep(5)
+            self._sleep(5 if not self.referral else 1)
             url = s.js("location.href") or ""
             if self._signed_in(url):
                 self._done(s)

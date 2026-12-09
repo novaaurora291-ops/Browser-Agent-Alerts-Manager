@@ -38,8 +38,22 @@ def clean_purpose(text):
         line = re.sub(r"^(purpose|maqsad|answer|jawab)\s*[:\-]\s*", "", line, flags=re.I)
         line = line.strip("\"'\u201c\u201d\u2018\u2019 ").strip()
         if line:
-            return line[:160]
+            return line[:160].rstrip()
     return ""
+
+
+PROMPT_START = "is project ka maqsad kya hai"
+
+
+def valid_purpose(text):
+    """A saved reply the UI may show: real words, not our own prompt echoed back, not an error / status text."""
+    t = " ".join((text or "").split())
+    if len(t.split()) < 3:
+        return False
+    low = t.lower()
+    if low.startswith(PROMPT_START) or low.startswith("get note") or low in ("chat", "\u2014", "-"):
+        return False
+    return True
 
 
 class ProjectNotes:
@@ -118,11 +132,27 @@ class ProjectNotes:
         n = (r.get("chats") or {}).get(cur.get("url", "")) or {}
         return cur.get("title") or n.get("title", ""), n.get("purpose", "")
 
+    def latest(self, tag):
+        """The newest VALID Get Note result saved for this profile (any chat, also notes saved by older builds):
+        {"purpose", "title", "url", "at"}; {} when there is none. Looked up by the profile ID alone, so it needs no
+        open browser or active tab (Closed list, Multi-View header, after a restart)."""
+        r = self.rec(tag)
+        best = {}
+        cands = [(u, c) for u, c in (r.get("chats") or {}).items() if isinstance(c, dict)]
+        if isinstance(r.get("purpose"), str):                  # very old flat record {purpose, title, url, at}
+            cands.append((r.get("url") or "", r))
+        for u, c in cands:
+            text = (c.get("purpose") or "").strip()
+            if not valid_purpose(text):
+                continue
+            at = float(c.get("at") or 0)
+            if not best or at >= best["at"]:
+                best = {"purpose": text, "title": c.get("title") or "", "url": u, "at": at}
+        return best
+
     def latest_reply(self, tag):
-        """The newest Get Note reply saved for this profile (any chat), exactly as saved; '' when none."""
-        best = max(((c.get("at") or 0, c.get("purpose") or "") for c in (self.rec(tag).get("chats") or {}).values()
-                    if (c.get("purpose") or "").strip()), default=(0, ""))
-        return best[1]
+        """The newest valid Get Note reply saved for this profile (any chat), exactly as saved; '' when none."""
+        return self.latest(tag).get("purpose", "")
 
     def last_parts(self, tag):
         """(project title, purpose) of the last chat a note was taken from, else the last chat seen (Closed list)."""
