@@ -162,6 +162,9 @@ class MainWindow(QMainWindow):
         from .dock import Dock
         self.dock = Dock(ctl, self)
         self.dock.mv_open = lambda: self.mv is not None and self.mv.isVisible()
+        # a blank 'Hark Browser Manager' window must never float over the grid / chats: caught, logged, hidden
+        from .stray_guard import StrayWindowGuard
+        StrayWindowGuard.install()
         self.view.dock = self.dock
         QApplication.instance().aboutToQuit.connect(self.dock.release_all)
         self.profiles.open_multiview.connect(self.open_multiview)

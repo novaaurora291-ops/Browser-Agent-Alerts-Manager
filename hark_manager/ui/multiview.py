@@ -707,14 +707,22 @@ class MultiView(QWidget):
 
     # ---------- building ----------
     def _clear_layout(self):
+        # Never detach a pane with setParent(None). Its Host is a native child window (WA_NativeWindow): taking its
+        # ancestor out of the grid makes Qt turn that still-visible HWND into a top-level window with a caption and
+        # the app's name as its title -> the blank "Hark Browser Manager" popup that flashed over the grid (and over
+        # the hosted Hark chats / video previews) on every rebuild: background auto-add, a closed window dropped,
+        # Refresh, Tile All, a layout change. Hide first (the native hosts go hidden with their pane), take the grid
+        # out of the canvas layout, and let Qt delete it where it is.
         for pane in self.panes:
             if pane.hwnd and self.dock.has(pane.hwnd):
                 chrome.reparent(pane.hwnd, self.dock.park_id)    # kept alive while the splitters are rebuilt
-            pane.setParent(None)
+            pane.host.hide()
+            pane.hide()
             pane.deleteLater()
         self.panes = []
         if self.outer:
-            self.outer.setParent(None)
+            self.outer.hide()
+            self.cv.removeWidget(self.outer)
             self.outer.deleteLater()
             self.outer = None
         self.rows = []
