@@ -118,6 +118,12 @@ class ProjectNotes:
         n = (r.get("chats") or {}).get(cur.get("url", "")) or {}
         return cur.get("title") or n.get("title", ""), n.get("purpose", "")
 
+    def latest_reply(self, tag):
+        """The newest Get Note reply saved for this profile (any chat), exactly as saved; '' when none."""
+        best = max(((c.get("at") or 0, c.get("purpose") or "") for c in (self.rec(tag).get("chats") or {}).values()
+                    if (c.get("purpose") or "").strip()), default=(0, ""))
+        return best[1]
+
     def last_parts(self, tag):
         """(project title, purpose) of the last chat a note was taken from, else the last chat seen (Closed list)."""
         r = self.rec(tag)

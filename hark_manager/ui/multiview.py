@@ -202,8 +202,7 @@ class Pane(QFrame):
         self.proj = ElideLabel()
         self.proj.setObjectName("paneNote")
         self.proj.setStyleSheet("QLabel#paneNote{color:#4A5058;font-size:15px;}")
-        self.proj.setAttribute(Qt.WA_TransparentForMouseEvents, True)
-        self.proj.setMinimumWidth(0)
+        self.proj.setMinimumWidth(0)       # takes the hover (full reply tooltip); clicks still reach the header
         self.proj.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         h.addWidget(self.proj, 1)
         self.b_note = button("Get Note", "plain")
@@ -252,12 +251,10 @@ class Pane(QFrame):
             return
         self.name.setText(p.name)
         busy = ctl.getnote.active_for(p.tag)
-        title, purpose = ctl.notes.live_parts(p.tag)
-        line = " \u00b7 ".join(x for x in (title, purpose) if x)
+        reply = ctl.notes.latest_reply(p.tag)          # only Hark's saved Get Note reply, no project title / prefix
         status = ctl.getnote.status_text(p.tag)
-        shown = status if (busy or (status and not purpose)) else line
-        self.proj.setText(("|  " + shown) if shown else "")
-        self.proj.setToolTip(ctl.notes.line(p.name, p.tag) + (f"\n{status}" if status else ""))
+        self.proj.setText(("|  " + reply) if reply else "")
+        self.proj.setToolTip("\n".join(x for x in (reply, status) if x))
         self.b_note.setEnabled(not busy)
         self.b_note.setText("Getting\u2026" if busy else "Get Note")
         self.vpn.set_state(*ctl.vpn(p), who=p.name)
