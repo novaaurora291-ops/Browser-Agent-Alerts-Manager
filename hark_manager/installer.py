@@ -8,9 +8,57 @@ from . import chrome
 from .config import log
 
 
+def _hosted_windows(p):
+    """This profile's Cent windows docked inside the Manager (Profiles park / Multi-View panes). They are child
+    windows of the Manager after SetParent, so EnumWindows (managed_windows) never lists them."""
+    import win32gui
+    import win32process
+    me, out = os.getpid(), []
+
+    def child(h, _):
+        try:
+            if win32gui.GetClassName(h) == "Chrome_WidgetWin_1" and win32gui.GetWindowText(h) \
+                    and chrome.window_profile_ok(h, p.data_dir):
+                out.append((h, win32gui.GetWindowText(h)))
+        except Exception:
+            pass
+        return True
+
+    def top(h, _):
+        try:
+            if win32process.GetWindowThreadProcessId(h)[1] == me:
+                win32gui.EnumChildWindows(h, child, None)
+        except Exception:
+            pass
+        return True
+    try:
+        win32gui.EnumWindows(top, None)
+    except Exception:
+        pass
+    return out
+
+
 def _windows(p):
-    # only windows of the configured Cent exe running this profile's own --user-data-dir
-    return chrome.managed_windows([p.data_dir]).get(chrome.norm_dir(p.data_dir), [])
+    """Every window of the configured Cent exe running this profile's own --user-data-dir: on the desktop AND
+    docked inside the Manager (a docked window was invisible here before, so Refresh recovery timed out with
+    'Extensions page nahi khula' although the page was open)."""
+    wins = [(h, t) for h, t, *_ in chrome.managed_windows([p.data_dir]).get(chrome.norm_dir(p.data_dir), [])]
+    seen = {h for h, _t in wins}
+    return wins + [(h, t) for h, t in _hosted_windows(p) if h not in seen]
+
+
+def _find_ext_tab(p):
+    """An Extensions tab already open in one of this profile's windows: (window, tab) or (None, None)."""
+    from pywinauto import Desktop
+    for h, _t in _windows(p):
+        try:
+            w = Desktop(backend="uia").window(handle=h)
+            for t in w.descendants(control_type="TabItem"):
+                if (t.element_info.name or "").lower().startswith("extensions"):
+                    return w, t
+        except Exception as e:
+            log(f"dev mode: find tab {e}")
+    return None, None
 
 
 def _open_extensions_page(p, exe):
@@ -19,41 +67,111 @@ def _open_extensions_page(p, exe):
         raise RuntimeError("Sirf configured Cent Browser mein bridge install hota hai")
     if not p.data_dir or not p.managed:
         raise RuntimeError("Sirf managed Cent profile")
-    args = [exe, f"--user-data-dir={p.data_dir}", "--no-first-run", "about:blank"]
+    # --new-window: an open profile is usually docked inside the Manager (a child window that takes no keyboard
+    # input), so the temporary page gets its own desktop window (no_dock keeps it there) and is closed afterwards.
+    args = [exe, f"--user-data-dir={p.data_dir}", "--no-first-run", "--new-window", "about:blank"]
     si = subprocess.STARTUPINFO()
     si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
     si.wShowWindow = 4          # SW_SHOWNOACTIVATE: do not take the user's foreground window
     subprocess.Popen(args, creationflags=0x00000008 | 0x00000200, close_fds=True, startupinfo=si)
 
 
-def _find_ext_window(p, timeout=20):
-    """Browsers refuse chrome:// URLs from the command line, so the new blank tab is sent there through its
-    own address bar (UIA value + Enter posted to that window only)."""
+def _go_extensions(h):
+    """Type the direct chrome://extensions/ URL into window h's address bar (its active tab) and press Enter, posted
+    to that window only. True once the window shows the Extensions page."""
     import win32gui
     import win32con
     from pywinauto import Desktop
+    w = Desktop(backend="uia").window(handle=h)
+    eds = w.descendants(control_type="Edit")
+    ed = [e for e in eds if "address" in (e.element_info.name or "").lower()]
+    log(f"dev mode: go_extensions hwnd={h} visible={win32gui.IsWindowVisible(h)} edits={[(e.element_info.name or '')[:30] for e in eds][:4]}")
+    if not ed:
+        return False
+    def _done(n=8):
+        for _ in range(n):
+            time.sleep(0.5)
+            if win32gui.GetWindowText(h).lower().startswith("extensions"):
+                return True
+        return False
+    ed[0].iface_value.SetValue("chrome://extensions/")
+    time.sleep(0.3)
+    win32gui.PostMessage(h, win32con.WM_KEYDOWN, win32con.VK_RETURN, 0x001C0001)
+    win32gui.PostMessage(h, win32con.WM_CHAR, 13, 0x001C0001)
+    win32gui.PostMessage(h, win32con.WM_KEYUP, win32con.VK_RETURN, 0xC01C0001)
+    if _done():
+        return True
+    log(f"dev mode: go_extensions hwnd={h} title after enter={win32gui.GetWindowText(h)[:40]!r}")
+    return False
+
+
+def _blank_tabs(p):
+    """[(hwnd, tab)] of this profile's about:blank / New Tab tabs (desktop and docked windows)."""
+    from pywinauto import Desktop
+    out = []
+    for h, _t in _windows(p):
+        try:
+            for t in Desktop(backend="uia").window(handle=h).descendants(control_type="TabItem"):
+                n = (t.element_info.name or "").lower()
+                if n.startswith("about:blank") or n.startswith("new tab"):
+                    out.append((h, t))
+        except Exception as e:
+            log(f"dev mode: blank tabs {e}")
+    return out
+
+
+def _find_ext_window(p, timeout=20):
+    """Browsers refuse chrome:// URLs from the command line, so the new blank tab is sent there through its
+    own address bar (UIA value + Enter posted to that window only). Fallback (also for a blank tab that is not in
+    front, e.g. inside a docked window): select this profile's blank tab and go to chrome://extensions/ directly."""
     end = time.time() + timeout
+    t0 = time.time()
+    _find_ext_window._logged = False
     while time.time() < end:
-        for h, title, *_ in _windows(p):
+        for h, title in _windows(p):
             t = title.lower()
             if t.startswith("extensions"):
                 return h
             if t.startswith("about:blank") or t.startswith("new tab"):
                 try:
-                    w = Desktop(backend="uia").window(handle=h)
-                    ed = [e for e in w.descendants(control_type="Edit") if "address" in (e.element_info.name or "").lower()]
-                    if ed:
-                        ed[0].iface_value.SetValue("chrome://extensions/")
-                        time.sleep(0.3)
-                        win32gui.PostMessage(h, win32con.WM_KEYDOWN, win32con.VK_RETURN, 0x001C0001)
-                        win32gui.PostMessage(h, win32con.WM_KEYUP, win32con.VK_RETURN, 0xC01C0001)
-                        time.sleep(2)
-                        if win32gui.GetWindowText(h).lower().startswith("extensions"):
-                            return h
+                    if _go_extensions(h):
+                        return h
                 except Exception as e:
                     log(f"bridge install: address bar {e}")
+        if time.time() - t0 > 4:
+            bl = _blank_tabs(p)
+            if not getattr(_find_ext_window, "_logged", False):
+                _find_ext_window._logged = True
+                log(f"dev mode: fallback windows={[(h, t[:30]) for h, t in _windows(p)]} blank_tabs={len(bl)}")
+            for h, tab in bl:
+                try:
+                    tab.select()
+                    time.sleep(0.6)
+                    if _go_extensions(h):
+                        log("dev mode: blank tab selected, direct chrome://extensions/ opened")
+                        return h
+                except Exception as e:
+                    log(f"dev mode: direct url {e}")
         time.sleep(0.5)
     return None
+
+
+def _close_tabs(w, prefix, keep=0):
+    """Close this window's tabs whose name starts with prefix, leaving the first `keep` of them."""
+    n = 0
+    try:
+        for t in w.descendants(control_type="TabItem"):
+            if (t.element_info.name or "").lower().startswith(prefix):
+                n += 1
+                if n <= keep:
+                    continue
+                for b in t.descendants(control_type="Button"):
+                    if "close" in (b.element_info.name or "").lower():
+                        b.invoke()
+                        time.sleep(0.4)
+                        break
+    except Exception as e:
+        log(f"dev mode: close tabs {e}")
 
 
 def _close_ext_tab(w):
@@ -226,21 +344,70 @@ def enable_developer_mode(p, exe=None):
         return "fail", "Cent Browser exe set nahi / ghalat (Settings)"
     fg = win32gui.GetForegroundWindow()
     prev = _selected_tabs(p)
-    w = None
+    w, opened, blank0, w_h = None, False, {}, 0
     try:
-        _open_extensions_page(p, exe)
-        hwnd = _find_ext_window(p)
-        if not hwnd:
-            return "fail", "Extensions page nahi khula"
-        w = Desktop(backend="uia").window(handle=hwnd)
+        w, tab = _find_ext_tab(p)
+        if w is not None:             # the user's own Extensions tab: use it, never close it
+            log(f"dev mode {p.data_dir}: Extensions tab already open (hwnd {w.handle})")
+            try:
+                if not tab.is_selected():
+                    tab.select()
+                    time.sleep(1.0)
+            except Exception as e:
+                log(f"dev mode: select tab {e}")
+        else:
+            blank0 = {h: 0 for h, _t in _windows(p)}
+            for h, _t in _blank_tabs(p):
+                blank0[h] = blank0.get(h, 0) + 1
+            _open_extensions_page(p, exe)
+            opened = True
+            hwnd = _find_ext_window(p)
+            if not hwnd:
+                ws = _windows(p)
+                return "fail", f"Extensions page nahi khula ({len(ws)} window(s) mili, koi Extensions tab nahi)"
+            w_h = hwnd
+            w = Desktop(backend="uia").window(handle=hwnd)
         res = set_developer_mode(w)
         log(f"dev mode {p.data_dir}: {res[0]} ({res[1]})")
         return res
     finally:
-        if w is not None:
-            _close_ext_tab(w)
-            time.sleep(0.8)
-        _restore_tabs(prev)
+        if opened:                    # the temporary window we opened (--new-window) is closed whole
+            import win32con
+            try:
+                new = [h for h, _t in _windows(p) if h not in blank0]
+            except Exception as e:
+                new = []
+                log(f"dev mode: list temp windows {e}")
+            for h in new:
+                try:
+                    win32gui.PostMessage(h, win32con.WM_CLOSE, 0, 0)
+                    log(f"dev mode: temporary window {h} closed")
+                except Exception as e:
+                    log(f"dev mode: close temp window {e}")
+            if new:
+                time.sleep(1.0)
+        if w is not None and opened and w_h and win32gui.IsWindow(w_h):
+            try:
+                _close_ext_tab(w)
+                time.sleep(0.8)
+            except Exception as e:
+                log(f"dev mode: close ext tab {e}")
+        if opened:                    # never leave our about:blank tab behind (also when the page did not open)
+            from pywinauto import Desktop
+            try:
+                left = _windows(p)
+            except Exception as e:
+                left = []
+                log(f"dev mode: blank cleanup list {e}")
+            for h, _t in left:
+                try:
+                    _close_tabs(Desktop(backend="uia").window(handle=h), "about:blank", keep=blank0.get(h, 0))
+                except Exception as e:
+                    log(f"dev mode: blank cleanup {e}")
+        try:
+            _restore_tabs(prev)
+        except Exception as e:        # a cleanup hiccup must never turn a done toggle into a failure
+            log(f"dev mode: restore tabs {e}")
         try:
             if fg and win32gui.GetForegroundWindow() != fg:
                 win32gui.SetForegroundWindow(fg)

@@ -38,6 +38,8 @@ BADGE = {   # result pill on a card: (background, text colour)
 }
 
 
+RECOVERY_WAIT = 60       # Refresh recovery: seconds to wait for the fresh bridge heartbeat after the toggle
+
 class Selectable:
     """Drag-select / click-select / right-click for a profile card or row (the page owns the selection)."""
 
@@ -66,6 +68,8 @@ class Selectable:
         self.badge.setStyleSheet(f"background:{bg};color:{fg};border-radius:7px;padding:3px 9px;font-size:14px;font-weight:600")
         self.badge_sub.setText(sub)
         self.badge_sub.setAccessibleName(f"Result detail {self.p.name}: {sub}")
+        self.badge.setToolTip(f"{text}: {sub}" if sub else text)        # the exact reason, also when the card cuts it
+        self.badge_sub.setToolTip(f"{text}: {sub}" if sub else text)
         self.res.setVisible(True)
 
     def selected(self):
@@ -717,7 +721,7 @@ class ProfilesPage(QWidget):
                     emit(k, *self.recovery_note[k])
                     continue
                 emit(k, "run", "Bridge\u2026", "Fresh heartbeat ka intezar")
-                live, paired, end = False, False, time.time() + 60
+                live, paired, end = False, False, time.time() + RECOVERY_WAIT
                 while time.time() < end:
                     st = self.ctl.state.get(k)
                     if st and st["t"] > t0:
@@ -728,9 +732,9 @@ class ProfilesPage(QWidget):
                         self.ctl.pair_bridge(p)
                     time.sleep(1)
                 st = self.ctl.state.get(k) or {}
-                config.log(f"refresh recovery {k}: fresh heartbeat {'seen ' + str(round(st.get('t', 0) - t0, 1)) + 's after toggle' if live else 'NOT seen in 60s'}")
+                config.log(f"refresh recovery {k}: fresh heartbeat {'seen ' + str(round(st.get('t', 0) - t0, 1)) + 's after toggle' if live else f'NOT seen in {RECOVERY_WAIT}s'}")
                 if not live:
-                    self.recovery_note[k] = ("fail", "Bridge live nahi", "Developer mode ON, heartbeat nahi aaya")
+                    self.recovery_note[k] = ("fail", "Bridge live nahi", f"Developer mode ON, {RECOVERY_WAIT}s mein heartbeat nahi aaya (timeout)")
                     emit(k, *self.recovery_note[k])
                 else:
                     emit(k, "ok", "Bridge live", "Developer mode ON kiya")
