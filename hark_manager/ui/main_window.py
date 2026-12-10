@@ -172,6 +172,8 @@ class MainWindow(QMainWindow):
         ctl.changed.connect(self.update_badge)
         ctl.new_alert.connect(self.on_new_alert)
         ctl.need_telegram_setup.connect(self.open_secure_input)
+        self.low_popups = {}       # profile dir -> its Low Usage popup (one per profile)
+        ctl.low_usage_alert.connect(self.on_low_usage)
         self.update_badge()
 
         # tray
@@ -304,6 +306,37 @@ class MainWindow(QMainWindow):
                 winsound.MessageBeep(winsound.MB_ICONASTERISK)
             except Exception:
                 QApplication.beep()
+
+    def on_low_usage(self, directory, info):
+        """Low Usage Sound: the horn was already played by the controller; show the popup with the profile name and
+        its remaining daily usage, e.g. 'ref 2 \u00b7 Daily 14% left', and a Focus Profile button."""
+        from .low_usage_popup import LowUsagePopup
+        pop = self.low_popups.get(directory)
+        if pop is None:
+            pop = LowUsagePopup(self.ctl, directory, info, on_focus=self._front_for_docked)
+            self.low_popups[directory] = pop
+        else:
+            pop.set_info(info)
+        pop.show()
+        pop.raise_()
+        pop.activateWindow()
+        config.log(f"low usage popup: {info.get('text')}")
+
+    def _front_for_docked(self, directory):
+        """A docked profile lives inside the Manager (or the Multi-View): bring that window to the front."""
+        if self.mv is not None and self.mv.isVisible() and any(pn.dir == directory and pn.hwnd for pn in self.mv.panes):
+            w = self.mv
+        else:
+            w = self
+        if not w.isVisible() or w.isMinimized():
+            w.showNormal()
+        w.raise_()
+        w.activateWindow()
+        try:
+            from .. import chrome
+            chrome.focus_hwnd(int(w.winId()))     # Windows only hands the foreground over with this
+        except Exception as e:
+            config.log(f"low usage popup: raise Manager: {e}")
 
     def on_message_clicked(self):
         a = self.last_alert

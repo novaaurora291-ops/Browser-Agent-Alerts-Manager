@@ -13,6 +13,7 @@ from .bridge import Bridge
 from .get_note import NoteRequests
 from .project_notes import ProjectNotes, chat_url, project_of
 from .usage import UsageStore, reading_from, INTERVAL as USAGE_INTERVAL
+from . import low_usage
 from .config import Settings, get_bot_token, log
 
 RECONNECT_GAP = 75  # seconds of silence after which a returning bridge gets a fresh usage check
@@ -77,6 +78,7 @@ class Controller(QObject):
     refresh_done = Signal(dict)          # profile_dir -> {"vpn", "activity", "limit"}: fresh value or "unknown"
     stop_done = Signal(str, bool, str)   # profile_dir, closed, detail (Stop button: that profile's own Cent only)
     delete_done = Signal(list, list)     # deleted [{key, name, ...}], refused / failed [{key, name, why}]
+    low_usage_alert = Signal(str, dict)  # profile_dir, {tag, name, left, text}: Low Usage Sound popup (horn already played)
     _del_finish = Signal(list, list)     # worker thread -> UI thread: folders removed / refused
 
     def __init__(self):
@@ -104,6 +106,7 @@ class Controller(QObject):
         self.hello.changed.connect(lambda _tag: self.changed.emit())
         self.usage = UsageStore()            # Live Usage Monitor: last reading per profile, survives close + restart
         self.usage_asked = {}                # profile tag -> time the last usage_check was queued
+        self.low_usage = low_usage.LowUsageAlerts()   # Low Usage Sound: alerted state per profile ID, survives restart
         self.cent_error = ""
         self.fr = {}          # last Profiles-page Refresh: {"t0", "end", "running", "res": {dir: {check: value}}}
         self.profiles = []
@@ -890,7 +893,7 @@ class Controller(QObject):
             keys = [it["key"] for it in done]
             multiselect.purge_settings(self.settings.data, tags, keys)
             self.settings.save()
-            for store in (self.usage, self.notes, self.hello):
+            for store in (self.usage, self.notes, self.hello, self.low_usage):
                 if any(t in store.data for t in tags):
                     for t in tags:
                         store.data.pop(t, None)
@@ -1005,7 +1008,47 @@ class Controller(QObject):
             why = "signed out" if res.get("signed_out") else f"no reading (HTTP {res.get('status')})"
             self.usage.fail(p.tag, why)
             log(f"usage {p.tag}: {why} {res.get('err') or ''}".rstrip())
+        self.low_usage_check(p, r, res)
         return True
+
+    # ---------- Low Usage Sound (v1.0.17) ----------
+    def usage_fresh(self, p, res, now=None):
+        """A reading is FRESH when the bridge took it just now (its 'at' within FRESH_S) in answer to a check this
+        Manager queued for this profile in this run (never a leftover / replayed report)."""
+        now = now or time.time()
+        try:
+            at = float(res.get("at") or 0) / 1000.0
+        except (TypeError, ValueError):
+            return False
+        asked = self.usage_asked.get(p.tag)
+        if not at or abs(now - at) > low_usage.FRESH_S:
+            return False
+        return bool(asked) and now - asked <= low_usage.FRESH_S + 120
+
+    def low_usage_check(self, p, r, res):
+        """After every usage reading: horn + popup once when a RUNNING profile's fresh reading is below 15 % daily left."""
+        try:
+            fresh = bool(r) and not res.get("err") and self.usage_fresh(p, res)
+            running = self.status(p) == "Running"
+            on = bool(self.settings["low_usage_sound"])
+            alert, why = self.low_usage.evaluate(p.tag, r, running, on, fresh)
+            if r and (alert or r.get("daily_used", 0) > 100 - low_usage.THRESHOLD):
+                log(f"low usage {p.tag}: {why} (running={running}, sound={'ON' if on else 'OFF'}, fresh={fresh})")
+            if alert:
+                left = low_usage.daily_left(r)
+                low_usage.play_horn(f"{p.tag} daily {left}% left")
+                self.low_usage_alert.emit(p.directory, {"tag": p.tag, "name": p.name, "left": left,
+                                                        "text": low_usage.alert_text(p.name, left)})
+        except Exception as e:
+            log(f"low usage {getattr(p, 'tag', '?')}: check error {e}")
+
+    def set_low_usage_sound(self, on):
+        """Settings toggle: saved at once (restored after a restart)."""
+        on = bool(on)
+        if bool(self.settings["low_usage_sound"]) != on:
+            self.settings["low_usage_sound"] = on
+            self.settings.save()
+        log(f"low usage sound {'ON' if on else 'OFF'}")
 
     # ---------- Profiles page Refresh: fresh VPN + activity + Check Limit for every open profile ----------
     REFRESH_TIMEOUT = 45      # s: a bridge picks commands up on its next report (Hark tab change or 30 s heartbeat)

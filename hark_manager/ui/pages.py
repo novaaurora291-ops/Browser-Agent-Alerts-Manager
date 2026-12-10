@@ -2269,6 +2269,25 @@ class SettingsPage(QWidget):
                                 "OFF: usage sirf Profiles page ke Refresh se check hogi.")
         v1.addWidget(row("Live Usage Monitor", self.t_usage))
         self.t_usage.toggled.connect(lambda on: self.ctl.set_usage_monitor(on) if not getattr(self, "_loading", False) else None)
+        # Low Usage Sound (v1.0.17): one horn + popup when a Running profile's fresh reading drops below 15 % daily left
+        v1.addWidget(hline())
+        self.t_lowsound = Toggle()
+        self.t_lowsound.setAccessibleName("Low Usage Sound")
+        self.t_lowsound.setToolTip("ON: jab kisi Running profile ki fresh usage reading mein Daily left 15% se kam ho,\n"
+                                   "ek dafa horn bajega aur popup (profile + remaining usage) aayega.\n"
+                                   "Har profile ke liye sirf ek dafa: daily reset ya 15%+ par wapas aane ke baad hi dobara.")
+        self.t_lowsound.toggled.connect(lambda on: self.ctl.set_low_usage_sound(on) if not getattr(self, "_loading", False) else None)
+        self.test_sound_b = button("Test Sound", "outline")
+        self.test_sound_b.setAccessibleName("Test Sound")
+        self.test_sound_b.setMinimumHeight(36)
+        self.test_sound_b.clicked.connect(self.test_low_sound)
+        ls_w = QWidget()
+        lsh = QHBoxLayout(ls_w)
+        lsh.setContentsMargins(0, 0, 0, 0)
+        lsh.setSpacing(12)
+        lsh.addWidget(self.test_sound_b)
+        lsh.addWidget(self.t_lowsound)
+        v1.addWidget(row("Low Usage Sound", ls_w))
         v1.addStretch(1)
         g.addWidget(c1, 0, 0)
 
@@ -2379,6 +2398,11 @@ class SettingsPage(QWidget):
         ctl.telegram_status.connect(self.on_tg)
         self.load()
 
+    def test_low_sound(self):
+        """Test Sound: plays the Low Usage horn once (toggle ON or OFF); no popup, nothing saved."""
+        from .. import low_usage
+        low_usage.play_horn("Test Sound")
+
     def preview_theme(self, name):
         from . import style
         self.th_light.setChecked(name == "light")
@@ -2401,6 +2425,7 @@ class SettingsPage(QWidget):
         self.t_prev.setChecked(bool(s["show_previews"]))
         self._loading = True
         self.t_usage.setChecked(bool(s["usage_monitor"]))
+        self.t_lowsound.setChecked(bool(s["low_usage_sound"]))
         self._loading = False
         self.t_tg.setChecked(bool(s["telegram_enabled"]))
         tok = config.get_bot_token()
