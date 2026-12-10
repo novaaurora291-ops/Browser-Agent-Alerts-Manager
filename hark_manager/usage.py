@@ -75,6 +75,30 @@ def reading_from(u):
             "monthly_reset": u.get("poolResetsAt") or "", "plan": u.get("plan") or ""}
 
 
+def valid_reading(r):
+    """A complete reading: both used % present as numbers 0..100. A failed / partial check is never saved over a good one."""
+    if not isinstance(r, dict):
+        return False
+    for k in ("daily_used", "monthly_used"):
+        v = r.get(k)
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or not 0 <= v <= 100:
+            return False
+    return True
+
+
+def usage_colors(d, m):
+    """(background, text colour) of a usage pill: the same rule for the Open card badge, the Multi-View badge and the
+    Closed tab 'Usage left' pill. grey = no reading, amber = daily or monthly left <= 15 %, green otherwise."""
+    if d is None or m is None:
+        return "#F0F2F4", "#2B3036"
+    if min(d, m) <= LOW_LEFT:
+        return "#FFF1E0", "#8A4B00"
+    return "#F4FCE8", "#1F2A12"
+
+
+LOW_LEFT = 15            # % left at or below which a usage pill turns amber
+
+
 def ago_text(ts, now=None):
     if not ts:
         return "never"
@@ -113,9 +137,15 @@ class UsageStore:
         return self.data.get(tag) or {}
 
     def put(self, tag, reading, at=None):
-        """Save a fresh reading (replaces the last one)."""
+        """Save a fresh, COMPLETE reading under the stable profile ID (replaces the last one, atomic file replace).
+        The 'left' values the Open card shows are stored too (daily_left / monthly_left / checked_at), so the Closed
+        tab reads them with no bridge and no Refresh. A partial / invalid reading is ignored (returns False)."""
+        if not tag or not valid_reading(reading):
+            return False
         r = dict(reading)
-        r["checked"] = at or time.time()
+        r["checked"] = r["checked_at"] = at or time.time()
+        r["daily_left"] = 100 - int(r["daily_used"])
+        r["monthly_left"] = 100 - int(r["monthly_used"])
         self.data[tag] = r
         self.save()
         return True                     # the numbers or at least 'Last checked' changed
@@ -142,6 +172,19 @@ class UsageStore:
     def card_text(self, tag):
         d, m = self.left(tag)
         return "Usage \u2014" if d is None else f"Daily {d}% \u2022 Monthly {m}% left"
+
+    def closed_text(self, tag):
+        """Closed tab 'Usage left' pill: 'Daily 71% \u00b7 Monthly 68%'; '\u2014' without a saved reading."""
+        d, m = self.left(tag)
+        return "\u2014" if d is None else f"Daily {d}% \u00b7 Monthly {m}%"
+
+    def checked_text(self, tag):
+        """'Checked 11:52 PM \u00b7 10 Dec' (Windows local time, the Last Used format); '' without a reading."""
+        if not self.has(tag):
+            return ""
+        from .project_notes import last_used_text
+        ts = self.get(tag).get("checked")
+        return ("Checked " + last_used_text(ts)) if ts else ""
 
     def compact_text(self, tag):
         d, m = self.left(tag)

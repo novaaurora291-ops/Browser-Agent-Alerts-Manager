@@ -6,6 +6,7 @@ from PySide6.QtWidgets import (QFrame, QLabel, QHBoxLayout, QPushButton, QWidget
                                QAbstractButton, QSizePolicy, QVBoxLayout)
 
 from . import icons
+from ..usage import usage_colors
 from .style import LIME, ORANGE, GREEN, GRAY, BORDER
 
 
@@ -410,12 +411,7 @@ class UsageBadge(QPushButton):
         self.store, self.tag, self.who = store, tag, who
         text = store.compact_text(tag) if self.compact else store.card_text(tag)
         d, m = store.left(tag)
-        if d is None:
-            bg, fg = "#F0F2F4", "#2B3036"
-        elif min(d, m) <= 15:
-            bg, fg = "#FFF1E0", "#8A4B00"
-        else:
-            bg, fg = "#F4FCE8", "#1F2A12"
+        bg, fg = usage_colors(d, m)
         style = (f"QPushButton#usageBadge{{background:{bg};color:{fg};border:none;border-radius:{12 if self.compact else 10}px;"
                  f"font-size:{14 if self.compact else 15}px;font-weight:700;padding:{'3px 12px' if self.compact else '4px 12px'};"
                  f"text-align:{'center' if self.compact else 'left'};}}QPushButton#usageBadge:hover{{border:1px solid #9BEA2C;}}")

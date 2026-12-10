@@ -14,6 +14,7 @@ from .widgets import card, label, button, StatusLabel, Toggle, SearchBox, Previe
 from .style import ORANGE, GREEN, GRAY
 from .. import config, notify
 from ..project_notes import last_used_text
+from ..usage import usage_colors
 from ..core import EXT_VERSION as EXT_VER
 from .. import chrome as chrome_mod
 
@@ -311,8 +312,13 @@ def short_browser(name):
     return name
 
 
+USAGE_W = 216           # Closed tab 'Usage left' column: fits 'Daily 100% · Monthly 100%' at 15px
+ACTION_W = 140          # Closed tab Launch button / Action header (was 166: room for Usage left on the default window)
+
+
 class ClosedRow(QFrame):
-    """One row of the Closed tab: Profile, Last Project, Last Used, Launch (opens the profile with its saved browser + data folder)."""
+    """One row of the Closed tab: Profile, Last Project, Last Used, Usage left, Launch (opens the profile with its saved
+    browser + data folder)."""
 
     def __init__(self, page, p, last=False):
         super().__init__()
@@ -355,8 +361,27 @@ class ClosedRow(QFrame):
         h.addWidget(self.used)
         self._used = None
         self.refresh_used()
+        # Usage left: the last saved bridge reading of THIS profile ID (usage.json), the same 'left' numbers the Open
+        # card showed, pill coloured by the same rule; 'Checked <time>' below; '—' when it has no saved reading
+        self.uwrap = QWidget()
+        self.uwrap.setFixedWidth(USAGE_W)
+        uv = QVBoxLayout(self.uwrap)
+        uv.setContentsMargins(0, 0, 0, 0)
+        uv.setSpacing(3)
+        self.upill = QLabel()
+        self.upill.setObjectName("closedUsage")
+        self.uchk = QLabel()
+        self.uchk.setObjectName("closedUsageChecked")
+        self.uchk.setStyleSheet("font-size:14px;color:#8A9099;background:transparent;")
+        for x in (self.upill, self.uchk):
+            x.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Fixed)     # a tall row (wrapped Last Project) never stretches the pill
+            uv.addWidget(x, 0, Qt.AlignLeft)
+        self.uwrap.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
+        h.addWidget(self.uwrap, 0, Qt.AlignVCenter)
+        self._usage = None
+        self.refresh_usage()
         self.action = button("Launch", "primary", "play", 16)
-        self.action.setMinimumSize(166, 40)
+        self.action.setMinimumSize(ACTION_W, 40)
         self.action.setStyleSheet("font-size:17px;")
         self.action.clicked.connect(self.launch)
         h.addWidget(self.action, 0, Qt.AlignLeft)
@@ -373,6 +398,7 @@ class ClosedRow(QFrame):
         self.name.setText(self.p.name)
         self.refresh_note()
         self.refresh_used()
+        self.refresh_usage()
         if not self.action.isEnabled() and time.time() - getattr(self, "_launch_t", 0) > 20:
             self.action.setEnabled(True)
             self.action.setText("Launch")
@@ -393,6 +419,28 @@ class ClosedRow(QFrame):
             tip = "\u2014  Is profile ka close time save nahi hai (ye version aane ke baad band hone par save hoga)."
         self.used.setToolTip(tip + f"\nBrowser: {self.p.browser_name}\nProfile ID: {self.p.tag}")
         self.used.setAccessibleName(f"Last Used {self.p.name}: {text}")
+
+    def refresh_usage(self):
+        u = self.page.ctl.usage
+        r = u.get(self.p.tag)
+        key = (self.p.name, u.has(self.p.tag), r.get("daily_used"), r.get("monthly_used"), r.get("checked"))
+        if key == self._usage:
+            return
+        self._usage = key
+        text, chk = u.closed_text(self.p.tag), u.checked_text(self.p.tag)
+        if u.has(self.p.tag):
+            bg, fg = usage_colors(*u.left(self.p.tag))
+            self.upill.setStyleSheet(f"QLabel#closedUsage{{background:{bg};color:{fg};border-radius:9px;font-size:15px;"
+                                     f"font-weight:600;padding:3px 8px;}}")
+            tip = "\n".join(f"{a}: {b}" for a, b in u.details(self.p.tag))
+        else:
+            self.upill.setStyleSheet("QLabel#closedUsage{background:transparent;color:#9AA0A8;font-size:17px;padding:0;}")
+            tip = "\u2014  Is profile ki koi usage reading save nahi hai (browser khol kar usage check hone par save hogi)."
+        self.upill.setText(text)
+        self.uchk.setText(chk)
+        self.uchk.setVisible(bool(chk))
+        self.uwrap.setToolTip(tip + f"\nProfile ID: {self.p.tag}")
+        self.upill.setAccessibleName(f"Usage left {self.p.name}: {text}" + (f", {chk}" if chk else ""))
 
     def refresh_note(self):
         n = self.page.ctl.notes.latest(self.p.tag)
@@ -1017,8 +1065,11 @@ class ProfilesPage(QWidget):
         l_br = label("Last Used", size=17, bold=True)
         l_br.setFixedWidth(150)
         hh.addWidget(l_br)
+        l_us = label("Usage left", size=17, bold=True)
+        l_us.setFixedWidth(USAGE_W)
+        hh.addWidget(l_us)
         l_act = label("Action", size=17, bold=True)
-        l_act.setFixedWidth(166)
+        l_act.setFixedWidth(ACTION_W)
         hh.addWidget(l_act)
         hh.insertWidget(0, sp)
         tv.addWidget(head)
