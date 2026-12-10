@@ -663,6 +663,7 @@ class ProfilesPage(QWidget):
         add.setStyleSheet("font-size:17px; padding: 8px 26px;")
         add.clicked.connect(self.add_profile)
         self.addbtn = add
+        QTimer.singleShot(3000, self.resume_setups)   # unfinished setups from the last run come back (Resume)
         mv = button("  Live Multi-View", "outline", "tile", 20)
         mv.setMinimumHeight(46)
         mv.setMinimumWidth(205)
@@ -1366,7 +1367,28 @@ class ProfilesPage(QWidget):
         d = AddProfileDialog(self)
         d.busy.connect(self._add_busy)
         self._add_dlg = d
+        open_ = [(t, r) for t, r in self.ctl.setup_state.unfinished() if r.get("status") != "failed"]
+        if open_:
+            d.resume_saved(open_)     # unfinished setups (e.g. window closed mid-run): continue them first
         d.show()
+
+    def resume_setups(self):
+        """Manager start: setups left unfinished by the last run (setup_state.json) come back in the Add profile
+        window. Open ones resume by themselves from their saved step; failed ones show the reason + Retry."""
+        from .add_profile import AddProfileDialog
+        if getattr(self, "_add_dlg", None) is not None:
+            return
+        entries = [(t, r) for t, r in self.ctl.setup_state.unfinished() if t in self.ctl.by_tag]
+        if not entries:
+            return
+        d = AddProfileDialog(self)
+        d.busy.connect(self._add_busy)
+        self._add_dlg = d
+        if d.resume_saved(entries):
+            d.show()
+        else:
+            self._add_dlg = None
+            d.deleteLater()
 
     def _add_busy(self, done, total):
         if done == -1:                # window closed

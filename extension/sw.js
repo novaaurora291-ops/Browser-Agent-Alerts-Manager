@@ -160,7 +160,7 @@ function hbmComposerProbe() {
   const signin = /sign-?in|login|verify-age/i.test(p) || !!document.querySelector("iframe[src*=framed-sign-in]");
   const list = !!document.querySelector("[data-testid=message-list]");
   return { url: location.href.split("#")[0], composer: !!ed && shown(ed), ready: !!ed && !disabled && document.readyState === "complete",
-           empty: !val.trim(), running: stop, signin, list, visible: document.visibilityState };
+           empty: !val.trim(), draft: val.trim().slice(0, 40), running: stop, signin, list, visible: document.visibilityState };
 }
 async function baseBody() {
   return { email: await getEmail(), tag: await getTag(), ext_id: chrome.runtime.id, ver: chrome.runtime.getManifest().version, tabs: [], windows: [], hark: null };
@@ -205,7 +205,7 @@ async function sendText(c) {
   if (!t) return finish("blocked", "Tab Missing");
   if ((t.url || "").split("#")[0] !== c.url) return finish("blocked", "Tab URL changed");
   if (!t.active) return finish("blocked", "Tab not active");
-  const msg = { type: "hbm_send", text: c.text, url: c.url, dispatch_id: c.dispatch_id };
+  const msg = { type: "hbm_send", text: c.text, url: c.url, dispatch_id: c.dispatch_id, allow_busy: !!c.allow_busy };
   let r = await chrome.tabs.sendMessage(t.id, msg).catch(e => ({ noscript: true, err: String(e) }));
   if (r && r.noscript) {
     // content script missing in that tab (nothing was typed): load it and try once more

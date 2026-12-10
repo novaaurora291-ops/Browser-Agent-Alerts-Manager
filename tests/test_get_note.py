@@ -37,7 +37,7 @@ def check(name, ok, evidence):
     print(("PASS " if ok else "FAIL ") + name + " :: " + str(evidence)[:260], flush=True)
 
 PROF = os.path.join(OUT, "profiles")
-A_ID, B_ID = "gna001", "gnb002"
+A_ID, B_ID, C_ID = "gna001", "gnb002", "gnc003"
 if PHASE == "run1":
     import shutil
     shutil.rmtree(OUT, ignore_errors=True)
@@ -47,7 +47,8 @@ if PHASE == "run1":
     s = dict(config.DEFAULTS)
     s.update(browser_exe=CENT, telegram_enabled=False, desktop_alerts=False, keep_docked=False, show_previews=False,
              managed_profiles=[{"id": A_ID, "name": "ref 2", "exe": CENT, "data_dir": os.path.join(PROF, "A"), "created": time.time(), "tagged": True},
-                               {"id": B_ID, "name": "profile test", "exe": CENT, "data_dir": os.path.join(PROF, "B"), "created": time.time(), "tagged": True}])
+                               {"id": B_ID, "name": "profile test", "exe": CENT, "data_dir": os.path.join(PROF, "B"), "created": time.time(), "tagged": True},
+                               {"id": C_ID, "name": "not selected", "exe": CENT, "data_dir": os.path.join(PROF, "C"), "created": time.time(), "tagged": True}])
     json.dump(s, open(config.SETTINGS_PATH, "w", encoding="utf-8"))
 
 from PySide6.QtWidgets import QApplication
@@ -55,7 +56,7 @@ app = QApplication(sys.argv)
 from hark_manager.ui import style
 style.apply_theme("light")
 ctl = core.Controller()
-pa, pb = ctl.profile("hbm:" + A_ID), ctl.profile("hbm:" + B_ID)
+pa, pb, pc = ctl.profile("hbm:" + A_ID), ctl.profile("hbm:" + B_ID), ctl.profile("hbm:" + C_ID)
 PROMPT = get_note.PROMPT
 P1, P2, P3 = ("https://hark.com/project/" + x for x in ("11111111-aaaa-4bbb-8ccc-000000000001",
                                                        "22222222-aaaa-4bbb-8ccc-000000000002",
@@ -78,10 +79,10 @@ class MockBridge:
                 if k != tid:
                     t["active"] = False
 
-    def add(self, tid, role, text):
+    def add(self, tid, role, text, quote=None):
         self.n += 1
         mid = f"{self.tag}-{role[0]}{self.n}"
-        self.tabs[tid]["msgs"].append({"id": mid, "role": role, "text": text})
+        self.tabs[tid]["msgs"].append({"id": mid, "role": role, "text": text, "quote": quote})
         return mid
 
     def state(self, t):          # content.js __harkDetect (the fields the Manager reads)
@@ -95,7 +96,8 @@ class MockBridge:
         last_user = bool(ms) and ms[-1]["role"] == "user"
         return {"tabId": t["id"], "windowId": 1, "url": t["url"], "convTitle": TITLES.get(t["url"], ""), "hasList": True,
                 "working": t["working"] or last_user, "workWhy": ["stop-button"] if t["working"] else [], "pending": False,
-                "projects": [], "running": [], "lastReply": lr, "lastId": ms[-1]["id"] if ms else ""}
+                "projects": [], "running": [], "lastReply": lr, "lastId": ms[-1]["id"] if ms else "",
+                "quoted": [{"id": m["id"], "quote": m["quote"], "text": m["text"]} for m in ms if m.get("quote")]}
 
     def post(self, body):
         req = urllib.request.Request(f"http://127.0.0.1:{PORT}/report", data=json.dumps(body).encode(), method="POST",
@@ -159,7 +161,7 @@ class MockBridge:
                 self.report(t["id"])
 
 
-A, B = MockBridge(A_ID), MockBridge(B_ID)
+A, B, C = MockBridge(A_ID), MockBridge(B_ID), MockBridge(C_ID)
 
 def pump(sec, bridges=(), replies=True):
     end = time.time() + sec
@@ -184,16 +186,21 @@ def wait_status(tag, statuses, sec, bridges, replies=True):
 
 if PHASE == "run1":
     check("isolated bridge on its own port", ctl.bridge_ok and ctl.bridge.server.server_address[1] == PORT, ctl.bridge.server.server_address)
-    for p in (pa, pb):
-        ctl.windows[p.directory] = [(1, "Hark", "", False)]       # mock: both browsers open
-    A.reply_for = {P1: "Downloads videos in batches and generates AI captions automatically.",
-                   P3: "Builds a daily Studio check routine for Imperios Cotidianos channel."}
-    B.reply_for = {P2: "Syncs YouTube channel assets into My Assets using live RSS.",
-                   "https://hark.com/chat": "General Hark chat for everyday questions and quick tasks here."}
+    for p in (pa, pb, pc):
+        ctl.windows[p.directory] = [(1, "Hark", "", False)]       # mock: all browsers open
+    check("prompt is exactly the v1.0.14 text (one constant for notepad icon + Get Notes)", PROMPT ==
+          "Is chat ke current project ka maqsad exactly 5 English words mein likho. Pehle project ya topic, phir uska goal. "
+          "Format `Project \u00b7 Goal` rakho. Sirf ek line do. Misal `Spanish History \u00b7 Monetize YouTube Channel`. "
+          "`\u00b7` ko word count mein shamil na karo.", PROMPT)
+    A.reply_for = {P1: "Clipro Videos \u00b7 Batch AI Captions",
+                   P3: "`Imperios Cotidianos \u00b7 Daily Studio Routine`"}
+    B.reply_for = {P2: "Creator Manager \u00b7 Sync Channel Assets",
+                   "https://hark.com/chat": "\"General Hark Chat \u00b7 Everyday Quick Tasks\""}
+    C.tab(31, "https://hark.com/chat", True)
     # A: active project P1, background project P3 (mixed tabs). B: project P2 with an OLD answered question.
     A.tab(11, P1, True); A.tab(12, P3, False)
     B.tab(21, P2, True); B.add(21, "user", PROMPT); B.add(21, "assistant", "OLD reply that must never be saved.")
-    pump(1.0, (A, B), replies=False)
+    pump(1.0, (A, B, C), replies=False)
     check("bridge gives project name for active chat", ctl.notes.live_parts(A_ID)[0] == "Clipro" and ctl.notes.live_parts(B_ID)[0] == "Creator Manager Pro",
           [ctl.notes.live_parts(A_ID), ctl.notes.live_parts(B_ID)])
 
@@ -207,49 +214,93 @@ if PHASE == "run1":
     check("single Get Note saved Hark's fresh full reply", r and r["status"] == "saved" and ctl.notes.note(A_ID, P1).get("purpose") == A.reply_for[P1],
           [r and r["status"], r and r["reason"], ctl.notes.note(A_ID, P1)])
     check("streaming reply: half text never saved", ctl.notes.note(A_ID, P1).get("purpose") != A.reply_for[P1][: len(A.reply_for[P1]) // 2], ctl.notes.note(A_ID, P1).get("purpose"))
-    check("line = profile · project · purpose", ctl.notes.line(pa.name, A_ID) == "ref 2 \u00b7 Clipro \u00b7 Downloads videos in batches and generates AI captions automatically.",
-          ctl.notes.line(pa.name, A_ID))
+    check("saved reply is Hark's exact 'Project \u00b7 Goal' line (not cut, \u00b7 kept)", ctl.notes.latest_reply(A_ID) == "Clipro Videos \u00b7 Batch AI Captions",
+          ctl.notes.latest_reply(A_ID))
     check("background tab (P3) got nothing", not any(s[0] == 12 for s in A.sent) and not ctl.notes.note(A_ID, P3), A.sent)
 
-    # ---- busy agent: B is working -> queued, nothing sent until idle ----
+    # ---- busy agent: B is working -> sent AT ONCE (no interrupt), reply = Hark's answer to OUR prompt ----
     B.tabs[21]["working"] = True
+    pre_task = B.add(21, "assistant", "Task step 1 output")          # the running task's streaming message
     rb, eb = ctl.getnote.request(pb)
-    r = wait_status(B_ID, ("waiting",), 10, (A, B), replies=False)
-    pump(5, (A, B), replies=False)
-    check("busy agent: request waits, nothing sent", ctl.getnote.last_for(B_ID)["status"] in ("waiting", "verifying") and not any(s[1] == PROMPT for s in B.sent),
-          [ctl.getnote.last_for(B_ID)["status"], ctl.getnote.last_for(B_ID)["reason"], B.sent])
+    r = wait_status(B_ID, ("reading", "saved", "failed"), 10, (A, B), replies=False)
+    sent_b = [x for x in B.sent if x[1] == PROMPT]
+    check("busy agent: Get Note sent at once (not held until idle), exactly once", r["status"] == "reading" and len(sent_b) == 1,
+          [r["status"], r["reason"], len(sent_b)])
+    check("busy agent: status 'Note pending: Hark busy, reply ka intezar…'", ctl.getnote.status_text(B_ID).startswith("Note pending: Hark busy"),
+          ctl.getnote.status_text(B_ID))
+    # Hark goes on with the task first: its (multi-line) output lands after our queued prompt -> never the note
+    B.add(21, "assistant", "Task finished: uploaded 12 files\nRenamed the folder\nUpdated the sheet with all rows")
     B.tabs[21]["working"] = False
-    r = wait_status(B_ID, ("saved", "failed"), 30, (A, B))
-    check("busy agent: sent after idle and saved", r["status"] == "saved" and len([s for s in B.sent if s[1] == PROMPT]) == 1, [r["status"], r["reason"], B.sent])
+    pump(4, (A, B), replies=False)
+    check("busy agent: running task's output after our prompt is NOT saved as the note",
+          ctl.getnote.last_for(B_ID)["status"] == "reading" and not ctl.notes.note(B_ID, P2).get("purpose"), ctl.notes.note(B_ID, P2))
+    B.add(21, "assistant", B.reply_for[P2])                          # then Hark answers our prompt
+    r = wait_status(B_ID, ("saved", "failed"), 30, (A, B), replies=False)
+    check("busy agent: Hark's reply to OUR prompt saved, nothing re-sent", r["status"] == "saved" and len([x for x in B.sent if x[1] == PROMPT]) == 1
+          and ctl.notes.note(B_ID, P2).get("purpose") == B.reply_for[P2], [r["status"], r["reason"], ctl.notes.note(B_ID, P2)])
     check("fresh reply matching: old reply ignored, new reply saved", ctl.notes.note(B_ID, P2).get("purpose") == B.reply_for[P2], ctl.notes.note(B_ID, P2))
 
     # ---- chat changed while queued: nothing sent ----
-    A.tabs[11]["working"] = True
+    A.tabs[11]["composer"] = "user is typing"     # a half-typed draft is never overwritten: Get Note waits
     ra, _ = ctl.getnote.request(pa)
     wait_status(A_ID, ("waiting",), 10, (A, B), replies=False)
     A.tab(12, P3, True)                    # user switches A to another project before the agent is free
     r = wait_status(A_ID, ("failed", "saved"), 15, (A, B), replies=False)
     check("chat switched while queued: blocked, nothing sent", r["status"] == "failed" and ("chat" in r["reason"] or "not active" in r["reason"]) and len([s for s in A.sent if s[1] == PROMPT]) == 1,
           [r["status"], r["reason"], len(A.sent)])
-    A.tabs[11]["working"] = False
+    A.tabs[11]["composer"] = ""
 
     # ---- bulk: A (now on P3) + B (switched to main chat) ----
-    B.tab(22, "https://hark.com/chat", True)
-    pump(1.0, (A, B), replies=False)
+    B.tab(22, "https://hark.com/chat", True, working=True)     # B is BUSY: bulk still sends to it at once
+    B.add(22, "assistant", "running task text")
+    pump(1.0, (A, B, C), replies=False)
     out = ctl.getnote.request_many([pa, pb])
+    pump(3, (A, B, C), replies=False)
+    check("bulk: busy profile B got its prompt at once too", any(x[0] == 22 and x[1] == PROMPT for x in B.sent)
+          and ctl.getnote.last_for(B_ID)["status"] == "reading", [ctl.getnote.last_for(B_ID)["status"], ctl.getnote.last_for(B_ID)["reason"]])
+    B.tabs[22]["working"] = False
     end = time.time() + 40
     while time.time() < end and not all(ctl.getnote.last_for(t)["status"] in ("saved", "failed") for t in (A_ID, B_ID)):
-        pump(0.4, (A, B))
+        pump(0.4, (A, B, C))
     ra, rb = ctl.getnote.last_for(A_ID), ctl.getnote.last_for(B_ID)
     check("bulk Get Notes: both selected profiles saved their own chat's reply",
-          ra["status"] == rb["status"] == "saved" and ctl.notes.note(A_ID, P3).get("purpose") == A.reply_for[P3]
-          and ctl.notes.note(B_ID, "https://hark.com/chat").get("purpose") == B.reply_for["https://hark.com/chat"],
+          ra["status"] == rb["status"] == "saved" and ctl.notes.note(A_ID, P3).get("purpose")
+          and ctl.notes.note(B_ID, "https://hark.com/chat").get("purpose"),
           [ra["status"], ra["reason"], rb["status"], rb["reason"]])
     check("mixed chat: main Hark chat note titled 'Chat', project notes kept per chat",
-          ctl.notes.live_parts(B_ID) == ("Chat", B.reply_for["https://hark.com/chat"]) and ctl.notes.note(B_ID, P2).get("purpose") == B.reply_for[P2],
+          ctl.notes.live_parts(B_ID) == ("Chat", "General Hark Chat \u00b7 Everyday Quick Tasks") and ctl.notes.note(B_ID, P2).get("purpose") == B.reply_for[P2],
           [ctl.notes.live_parts(B_ID), ctl.notes.note(B_ID, P2).get("purpose")])
-    check("bulk only sent to selected profiles, once each", len([s for s in A.sent if s[1] == PROMPT]) == 2 and len([s for s in B.sent if s[1] == PROMPT]) == 2,
-          [len(A.sent), len(B.sent)])
+    check("bulk only sent to selected profiles, once each; unselected profile got nothing",
+          len([s for s in A.sent if s[1] == PROMPT]) == 2 and len([s for s in B.sent if s[1] == PROMPT]) == 2 and not C.sent,
+          [len(A.sent), len(B.sent), len(C.sent)])
+    check("reply cleaning: only surrounding backticks / quotes stripped, \u00b7 kept, nothing cut",
+          ctl.notes.note(A_ID, P3).get("purpose") == "Imperios Cotidianos \u00b7 Daily Studio Routine"
+          and ctl.notes.note(B_ID, "https://hark.com/chat").get("purpose") == "General Hark Chat \u00b7 Everyday Quick Tasks",
+          [ctl.notes.note(A_ID, P3).get("purpose"), ctl.notes.note(B_ID, "https://hark.com/chat").get("purpose")])
+
+    # ---- busy agent, Hark answers OUR queued prompt in a reply that QUOTES it, while its task is still running ----
+    C.tabs[31]["working"] = True
+    C.add(31, "assistant", "Task step output")
+    rc, _ = ctl.getnote.request(pc)
+    wait_status(C_ID, ("reading",), 10, (A, B, C), replies=False)
+    C.add(31, "assistant", "The History of the Printing Press\n1. Before Gutenberg\n2. Movable type")   # task output after it
+    C.add(31, "assistant", "Printing Press \u00b7 Write Detailed Essay", quote=PROMPT)                # our answer, quoted
+    C.add(31, "assistant", "more task text")                                                           # task goes on
+    r = wait_status(C_ID, ("saved", "failed"), 20, (A, B, C), replies=False)
+    check("busy agent: quoted answer to OUR prompt saved while the task still runs (task output never saved)",
+          r["status"] == "saved" and ctl.notes.latest_reply(C_ID) == "Printing Press \u00b7 Write Detailed Essay"
+          and len([x for x in C.sent if x[1] == PROMPT]) == 1, [r["status"], r["reason"], ctl.notes.latest_reply(C_ID)])
+    # a second Get Note in the same busy chat: the OLDER quoted answer (same prompt) is never taken for the new one
+    rc2, _ = ctl.getnote.request(pc)
+    wait_status(C_ID, ("reading",), 10, (A, B, C), replies=False)
+    pump(4, (A, B, C), replies=False)
+    still = ctl.getnote.last_for(C_ID)["status"]
+    C.add(31, "assistant", "Printing Press \u00b7 Second Fresh Answer", quote=PROMPT)
+    r = wait_status(C_ID, ("saved", "failed"), 20, (A, B, C), replies=False)
+    check("busy agent: an older quoted answer to the same prompt is ignored; the new one is saved",
+          still == "reading" and r["status"] == "saved" and ctl.notes.latest_reply(C_ID) == "Printing Press \u00b7 Second Fresh Answer",
+          [still, r["status"], ctl.notes.latest_reply(C_ID)])
+    C.tabs[31]["working"] = False
 
     # ---- Team Dispatch regression: same prompt without request id is still sent only once ----
     k1 = ctl.send_prompt(A_ID, 11, P1, "team prompt x", "w1")
@@ -261,6 +312,7 @@ if PHASE == "run1":
     ctl.notes.set_pinned(B_ID, True)
     from hark_manager.ui import multiview
     class _Dock:                                   # no real window docking in this test
+        released = set()
         def window_of(self, *a): return None
         def has(self, *a): return False
         def forget(self, *a): pass
@@ -278,8 +330,8 @@ if PHASE == "run1":
         p.setParent(None); p.resize(565, 46); p.head.resize(565, 46); p.refresh()
         p.head.grab().save(os.path.join(OUT, f"mv_pane{i}.png"))
     hdr = {p.dir: p.proj.text() for p in mv.panes}
-    check("Multi-View header shows project · purpose next to Get Note + VPN",
-          hdr.get(pa.directory) == "|  Imperios Cotidianos \u00b7 " + A.reply_for[P3], hdr)
+    check("Multi-View header shows Hark's exact 'Project \u00b7 Goal' reply",
+          hdr.get(pa.directory) == "|  Imperios Cotidianos \u00b7 Daily Studio Routine", hdr)
     dlg = multiview.GetNotesDialog(mv)
     dlg.boxes[0].setChecked(True)
     check("Get Notes… checklist lists open profiles, returns only ticked", [b.text().split("  ")[0] for b in dlg.boxes] == ["ref 2", "profile test"] and dlg.selected() == [pa.directory],
@@ -290,9 +342,9 @@ if PHASE == "run1":
     # ---- browser close: bridge reports no tabs, then silence ----
     A.tabs.clear(); A.report()
     pump(0.5, ())
-    check("browser close keeps the note", ctl.notes.last_parts(A_ID) == ("Imperios Cotidianos", A.reply_for[P3]), ctl.notes.last_parts(A_ID))
+    check("browser close keeps the note", ctl.notes.last_parts(A_ID) == ("Imperios Cotidianos", "Imperios Cotidianos \u00b7 Daily Studio Routine"), ctl.notes.last_parts(A_ID))
     on_disk = json.load(open(os.path.join(config.APPDATA, "project_notes.json"), encoding="utf-8"))
-    check("saved locally per profile ID + chat URL", sorted(on_disk["profiles"]) == [A_ID, B_ID] and P1 in on_disk["profiles"][A_ID]["chats"], {k: list(v.get("chats", {})) for k, v in on_disk["profiles"].items()})
+    check("saved locally per profile ID + chat URL", sorted(x for x in on_disk["profiles"] if on_disk["profiles"][x].get("chats")) == [A_ID, B_ID, C_ID] and P1 in on_disk["profiles"][A_ID]["chats"], {k: list(v.get("chats", {})) for k, v in on_disk["profiles"].items()})
 else:
     check("Manager restart: notes restored", ctl.notes.last_parts(A_ID)[0] == "Imperios Cotidianos" and ctl.notes.last_parts(B_ID)[0] == "Chat",
           [ctl.notes.last_parts(A_ID), ctl.notes.last_parts(B_ID)])
@@ -302,9 +354,9 @@ else:
     page.resize(1250, 430)
     page.set_tab("closed"); page.rebuild(); pump(0.3, ())
     order = [ctl.profile(d).tag for d in page.items]
-    check("Closed list: pinned profile first", order == [B_ID, A_ID], order)
-    rows = {r.p.tag: (r.proj.text(), r.purpose.text()) for r in page.items.values() if isinstance(r, ClosedRow)}
-    check("Closed → Last Project shows project name + purpose", rows.get(A_ID) == ("Imperios Cotidianos", "Builds a daily Studio check routine for Imperios Cotidianos channel."), rows)
+    check("Closed list: pinned profile first", order[0] == B_ID and A_ID in order, order)
+    rows = {r.p.tag: r.proj.text() for r in page.items.values() if isinstance(r, ClosedRow)}
+    check("Closed \u2192 Last Project shows the same exact 'Project \u00b7 Goal' note", rows.get(A_ID) == "Imperios Cotidianos \u00b7 Daily Studio Routine", rows)
     page.grab().save(os.path.join(OUT, "closed_list.png"))
     import hark_manager.chrome as ch
     launched, real = [], ch.launch_managed

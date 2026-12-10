@@ -2,7 +2,7 @@
 import threading
 import os
 import time
-EXT_VERSION = "1.0.20"   # must equal extension/manifest.json "version"
+EXT_VERSION = "1.0.23"   # must equal extension/manifest.json "version"
 ALERT_GRACE = 15  # an alert Hark no longer shows as waiting (live DOM) is cleared after this many seconds
 
 from PySide6.QtCore import QObject, QTimer, Signal
@@ -93,6 +93,8 @@ class Controller(QObject):
         QTimer.singleShot(6000, self._seed_closed_from_snapshot)
         self.getnote = NoteRequests(self)
         self.getnote.changed.connect(lambda _tag: self.changed.emit())
+        from .setup_state import SetupState
+        self.setup_state = SetupState()      # per-profile setup progress: Retry / restart resume the same step
         from .hello import HelloSender
         self.hello = HelloSender(self)       # referral signup: 'Hi' once per profile, survives Retry + restart
         self.hello.changed.connect(lambda _tag: self.changed.emit())
@@ -1075,7 +1077,8 @@ class Controller(QObject):
         else:
             why = ""
         if why:
-            return self._verify_finish(vid, {"ok": False, "code": "not_ready", "reason": why, "tab_id": t.get("id")})
+            return self._verify_finish(vid, {"ok": False, "code": "not_ready", "reason": why, "tab_id": t.get("id"),
+                                             "draft": pr.get("draft") or ""})
         self._verify_finish(vid, {"ok": True, "code": "verified", "reason": "Tab Verified", "tab_id": t.get("id"),
                                   "window_id": t.get("windowId")})
 
@@ -1100,7 +1103,7 @@ class Controller(QObject):
                 return x["title"]
         return "" if pid else "Chat"
 
-    def send_prompt(self, tag, tab_id, url, text, alias="", key_extra="", allow_chat=False):
+    def send_prompt(self, tag, tab_id, url, text, alias="", key_extra="", allow_chat=False, allow_busy=False):
         """Queue ONE send of `text` to the verified tab. Returns the dispatch record (or None if refused).
         The same (profile, project, prompt) is never queued twice in a session; a dispatch ID expires."""
         import uuid
@@ -1119,7 +1122,8 @@ class Controller(QObject):
         self.dispatches[did] = rec
         self.sent_keys[key] = did
         self.bridge.queue_command(tag, {"type": "send_text", "dispatch_id": did, "tab_id": tab_id, "url": url,
-                                        "text": text, "expires_ms": int(rec["expires"] * 1000)})
+                                        "text": text, "expires_ms": int(rec["expires"] * 1000),
+                                        "allow_busy": bool(allow_busy)})
         log(f"dispatch {did[:8]} {alias} -> {tag} tab {tab_id} {url} ({len(text)} chars) queued")
         self._dispatch_log(rec)
         self.dispatch_update.emit(did, dict(rec))

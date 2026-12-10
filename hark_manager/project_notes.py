@@ -42,16 +42,27 @@ def clean_purpose(text):
     return ""
 
 
+def clean_note(text):
+    """Hark's EXACT reply to the Get Note prompt as one line: its first non-empty line, with only surrounding
+    whitespace, backticks and quotes stripped. Nothing is rewritten or cut ('Project \u00b7 Goal' stays as is)."""
+    for line in (text or "").splitlines():
+        line = line.strip().strip("`\"'\u201c\u201d\u2018\u2019").strip()
+        if line:
+            return line
+    return ""
+
+
 PROMPT_START = "is project ka maqsad kya hai"
+PROMPT_STARTS = (PROMPT_START, "is chat ke current project ka maqsad")
 
 
 def valid_purpose(text):
     """A saved reply the UI may show: real words, not our own prompt echoed back, not an error / status text."""
     t = " ".join((text or "").split())
-    if len(t.split()) < 3:
+    if len([w for w in t.split() if w != "\u00b7"]) < 2:
         return False
     low = t.lower()
-    if low.startswith(PROMPT_START) or low.startswith("get note") or low in ("chat", "\u2014", "-"):
+    if low.startswith(PROMPT_STARTS) or low.startswith("get note") or low in ("chat", "\u2014", "-"):
         return False
     return True
 

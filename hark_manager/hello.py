@@ -25,6 +25,8 @@ from .project_notes import chat_url
 PATH = os.path.join(config.APPDATA, "hello_state.json")
 TEXT = "Hi"
 READY_MAX = 300.0          # s to wait for a signed-in, ready Hark Chat before the try fails (Retry then)
+BRIDGE_GAP = 75            # s without a bridge report (heartbeat every ~30 s) = bridge disconnected
+UNCLEAR_WAIT = 45          # s to look in the same chat for a 'Hi' whose send was not confirmed
 
 
 def _canon(s):
@@ -79,7 +81,25 @@ class HelloSender(QObject):
             r["status"], r["reason"], r["at"] = status, reason, time.time()
             log(f"hello {tag}: {status} {reason}".rstrip())
             self.save()
+            self._mirror(tag, status, reason)
             self.changed.emit(tag)
+
+    def _mirror(self, tag, status, reason):
+        """Step 5 of the profile's saved setup progress (setup_state.json) follows the 'Hi' state."""
+        ss = getattr(self.ctl, "setup_state", None)
+        if ss is None or not ss.get(tag):
+            return
+        try:
+            if status == "sent":
+                ss.step(tag, 5, "ok", "'Hi' confirmed in Hark Chat" + (f" ({reason})" if reason else ""))
+                ss.finish(tag, True)
+            elif status == "failed":
+                ss.step(tag, 5, "fail", f"'Hi' nahi gaya: {reason}")
+                ss.finish(tag, False, f"'Hi' nahi gaya: {reason}")
+            else:
+                ss.step(tag, 5, "run", self.text(tag) or status)
+        except Exception as e:
+            log(f"hello {tag}: setup_state mirror: {e}")
 
     # ---------- public ----------
     def start(self, p, referral=""):
@@ -104,7 +124,7 @@ class HelloSender(QObject):
     def text(self, tag):
         r = self.get(tag)
         st = r.get("status", "")
-        return {"pending": "Setup pending: 'Hi' bhejna baqi", "check": "Setup pending: chat check",
+        return {"pending": "Setup pending: 'Hi' bhejna baqi" + (f" ({r.get('reason')})" if "Bridge" in (r.get("reason") or "") else ""), "check": f"Setup pending: chat check ({r.get('reason', '')})" if r.get("reason") else "Setup pending: chat check",
                 "sending": "Setup pending: 'Hi' bhej raha hoon", "sent": "Setup mukammal",
                 "failed": f"'Hi' nahi gaya: {r.get('reason', '')}"}.get(st, "")
 
@@ -121,12 +141,28 @@ class HelloSender(QObject):
         return None, "", {}
 
     def _hi_in_chat(self, p):
-        """True when a Hark tab of this profile shows 'Hi' as the user's latest message (already sent)."""
+        """The chat url when a Hark tab of this profile shows 'Hi' among the user's own messages in that chat
+        (latest or any earlier one, e.g. a Get Note asked after it): already sent, never sent again."""
         st = self.ctl.state.get(p.directory) or {}
         for h in (st.get("hark") or {}).values():
-            if _canon((h.get("lastReply") or {}).get("afterUserText")) == _canon(TEXT):
+            texts = list(h.get("userTexts") or []) + [(h.get("lastReply") or {}).get("afterUserText")]
+            if any(_canon(t) == _canon(TEXT) for t in texts if t):
                 return chat_url(h.get("url")) or h.get("url", "")
         return ""
+
+    def _chat_read(self, p):
+        """A Hark chat tab of this profile reported its message list (so a missing 'Hi' is really missing)."""
+        st = self.ctl.state.get(p.directory) or {}
+        return any(chat_url(h.get("url")) and h.get("hasList") for h in (st.get("hark") or {}).values())
+
+    def _note(self, tag, reason):
+        r = self.data.get(tag)
+        if r is not None and r.get("reason") != reason:
+            r["reason"] = reason
+            log(f"hello {tag}: {r.get('status')} {reason}")
+            self.save()
+            self._mirror(tag, r.get("status"), reason)
+            self.changed.emit(tag)
 
     def tick(self):
         now = time.time()
@@ -143,12 +179,35 @@ class HelloSender(QObject):
             if not (self.ctl.windows.get(p.directory) or p.directory in self.ctl.embedded):
                 lv["t0"] = now          # browser closed: wait for it (nothing to send to)
                 continue
+            if not self.ctl.bridge_seen(p, BRIDGE_GAP) or not getattr(self.ctl, "bridge_ok", True):
+                # the profile's bridge stopped reporting (heartbeat ~30 s): wait for it, the ready timer is paused
+                if not lv.get("bridge_down"):
+                    lv["bridge_down"] = now
+                    log(f"hello {tag}: bridge disconnected (no heartbeat), waiting for reconnect")
+                    self._note(tag, "Bridge disconnected: reconnect ka intezar")
+                lv["t0"] = now
+                lv["next"] = now + 2
+                continue
+            if lv.pop("bridge_down", None):
+                log(f"hello {tag}: bridge reconnected, same step resumes")
+                self._note(tag, "Bridge reconnect ho gaya, chat check…")
+                lv["t0"] = now
             seen = self._hi_in_chat(p)
             if seen:
                 self._set(tag, "sent", "chat mein 'Hi' pehle se maujood (dobara nahi bheja)", chat=seen, confirmed_by="chat check")
                 continue
             if st == "check" and r.get("did") and now - lv["t0"] < 20:
                 lv["next"] = now + 2     # give the reopened chat a moment to report its messages first
+                continue
+            if st == "check" and r.get("unclear"):
+                read = self._chat_read(p)
+                if now - lv["t0"] > UNCLEAR_WAIT and (read or now - lv["t0"] > UNCLEAR_WAIT * 2):
+                    self._set(tag, "failed", "send unclear aur chat mein 'Hi' nahi mila (Retry chat check ke baad bhejega)",
+                              unclear=False)
+                elif not read and now - lv["t0"] > 15 and not lv.get("opened"):
+                    lv["opened"] = True
+                    self.ctl.bridge.queue_command(self.ctl.bridge_key(p), {"type": "open_task", "url": "https://hark.com/chat"})
+                lv["next"] = now + 2
                 continue
             tab_id, url, h = self._chat_tab(p)
             if tab_id is None:
@@ -160,6 +219,10 @@ class HelloSender(QObject):
                 if now - lv["t0"] > READY_MAX:
                     self._set(tag, "failed", "Hark Chat ready nahi hui (signed in chat tab nahi mila)")
                 lv["next"] = now + 2
+                continue
+            lv.setdefault("tab_t", now)
+            if not self._chat_read(p) and now - lv["tab_t"] < 30:
+                lv["next"] = now + 2     # never send before this profile's chat was read (it may already hold 'Hi')
                 continue
             lv["vid"] = self.ctl.verify_tab(tag, url)
             lv["url"] = url
@@ -174,6 +237,13 @@ class HelloSender(QObject):
         if self.status(tag) not in ("pending", "check"):
             return
         now = time.time()
+        own_left = res.get("reason") == "Composer not empty" and _canon(res.get("draft")) == _canon(TEXT) \
+            and res.get("tab_id") is not None
+        if own_left:
+            # our own 'Hi' from an earlier try is still in the composer (it never went out; the chat has no 'Hi'):
+            # sending it now is that same one message
+            log(f"hello {tag}: composer still holds the earlier 'Hi' (not sent), sending that one")
+            res = dict(res, ok=True)
         if not res.get("ok"):
             why = res.get("reason") or "not ready"
             if now - lv["t0"] > READY_MAX:
@@ -207,5 +277,7 @@ class HelloSender(QObject):
         elif st in ("blocked", "expired", "duplicate"):
             self._set(tag, "failed", f"{st}: {rec.get('reason') or ''}".strip(": "))
         elif st == "unconfirmed":
-            # it may have gone out: never resent blindly. Retry checks the chat first.
-            self._set(tag, "failed", "unconfirmed (Retry pehle chat check karega)")
+            # it may have gone out: never resent blindly. Look in that same chat for the 'Hi' first; only a chat that
+            # was read and has no 'Hi' turns this into a failure (Retry then sends it)
+            self._set(tag, "check", "send unclear: usi chat mein confirmation check", unclear=True)
+            self.live[tag] = {"t0": time.time(), "next": 0}

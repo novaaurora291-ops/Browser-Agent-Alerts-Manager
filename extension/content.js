@@ -19,9 +19,22 @@
     if (/user|human|outgoing|self|me\b/i.test(kind)) return true;
     if (/assistant|agent|bot|hark/i.test(kind)) return false;
     if (e.querySelector("[data-testid=bubble-wrap-host]")) return false;
+    // Hark's document / summary cards (an essay, a report) are Hark's, not the user's
+    if (e.querySelector("[data-testid=summary-card], [data-artifact-card], [data-testid=reply-chain]") || e.querySelector("[data-rich-entry]") || e.hasAttribute("data-rich-entry")) return false;
     // an entry with plain text and no assistant bubble is the user's own (also while it is still sending)
     if (!e.querySelector("[data-testid=bubble-wrap-host], button, input, form") && txt(e)) return true;
     return !!e.querySelector("[data-testid=message-text] > span:not([aria-hidden])");
+  }
+  // a Hark answer to a QUEUED message (sent while it was busy) quotes that message above the answer
+  function quotedText(e) {
+    const q = e.querySelector("[data-reply-parent] [data-testid=message-text]");
+    return q ? txt(q) : "";
+  }
+  function replyText(e) {
+    const c = e.cloneNode(true);
+    c.querySelectorAll("[data-reply-parent]").forEach(x => x.remove());
+    const m = c.querySelector("[data-testid=message-text]") || c;
+    return (m.textContent || "").replace(/\s+\n/g, "\n").trim();
   }
   function isBrief(e) {
     const row = e.closest("[data-row-slot]");
@@ -93,6 +106,12 @@
     const entries = Array.from(list.querySelectorAll("[data-entry-kind]")).filter(e => !e.parentElement.closest("[data-entry-kind]"));
     const why = liveRun();
     base.workWhy = why;
+    // the user's own messages in this chat (newest last): the Manager checks a one-time message (setup 'Hi')
+    // against all of them, not only the latest, before it would ever send it
+    base.userTexts = entries.filter(isUser).slice(-40).map(u => txt(u).slice(0, 80));
+    // Hark's answers that quote the message they answer (queued while busy): [{id, quote, text}]
+    base.quoted = entries.filter(x => !isUser(x) && quotedText(x)).slice(-10).map(x => ({
+      id: x.getAttribute("data-message-id") || "", quote: quotedText(x).slice(0, 400), text: replyText(x).slice(0, 400) }));
     if (!entries.length) return Object.assign(base, { working: why.length > 0 });
     // assistant messages the user has already replied after (used to mark alerts Resolved)
     const answered = [];
@@ -115,7 +134,7 @@
           afterUser: u.getAttribute("data-message-id") || u.getAttribute("data-entry-id") || "",
           afterUserText: txt(u).slice(0, 300),
           id: r ? (r.getAttribute("data-message-id") || r.getAttribute("data-entry-id") || "") : "",
-          text: r ? txt(r.querySelector("[data-testid=message-text]") || r).slice(0, 400) : ""
+          text: r ? (quotedText(r) ? replyText(r) : txt(r.querySelector("[data-testid=message-text]") || r)).slice(0, 400) : ""
         };
       }
     } catch (e) {}
@@ -198,8 +217,11 @@
     const ed = composer();
     if (!ed || !shown(ed)) return { status: "blocked", reason: "Composer not found" };
     if (ed.disabled || ed.readOnly || ed.getAttribute("aria-disabled") === "true") return { status: "blocked", reason: "Composer not ready" };
-    if (norm(edValue(ed))) return { status: "blocked", reason: "Composer not empty" };
-    if (liveRun().length) return { status: "blocked", reason: "Agent running" };
+    // our own text left in the composer by an earlier try that did not go out is the same message: send it
+    const leftover = norm(edValue(ed));
+    if (leftover && leftover !== norm(msg.text)) return { status: "blocked", reason: "Composer not empty" };
+    // Get Note never interrupts running work: Hark queues / answers it after, so a busy agent does not block it
+    if (liveRun().length && !msg.allow_busy) return { status: "blocked", reason: "Agent running" };
     window.__hbmSentIds[msg.dispatch_id] = Date.now();
     const before = userEntries();
     const beforeIds = new Set(before.map(e => e.getAttribute("data-message-id") || e.getAttribute("data-entry-id") || ""));
@@ -217,8 +239,12 @@
       if (!btn) await wait(100);
     }
     let via = "button";
-    if (btn) btn.click();
-    else { via = "enter"; ed.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true })); }
+    const press = () => {
+      if (btn && btn.isConnected) btn.click();
+      else { via = "enter"; ed.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true })); }
+    };
+    press();
+    let presses = 1;
     // confirmed only when a NEW user message with this text shows in the conversation
     // the WHOLE prompt must be in the new message (markdown/whitespace ignored): two workers of the same project
     // send prompts that differ only in their worktree line, so a prefix/suffix match is not enough
@@ -226,6 +252,17 @@
     const want = canon(msg.text);
     for (let i = 0; i < 60; i++) {
       await wait(500);
+      // the page took no notice (e.g. it was still hydrating): our text is still in the composer and nothing new in
+      // the chat. Put the text in again (so the page's own state has it) and press Send again: still ONE message,
+      // because a message that went out clears the composer.
+      if (i > 0 && i % 6 === 0 && presses < 4 && norm(edValue(ed)) === norm(msg.text) && !userEntries().some(e => {
+            const id = e.getAttribute("data-message-id") || e.getAttribute("data-entry-id") || ""; return id && !beforeIds.has(id); })) {
+        setValue(ed, ""); await wait(150); setValue(ed, msg.text); await wait(300);
+        let scope = ed.closest("form");
+        for (let a = ed.parentElement, k = 0; !scope && a && k < 6; a = a.parentElement, k++) if (a.querySelector("button[aria-label]")) scope = a;
+        btn = Array.from((scope || document).querySelectorAll("button[aria-label]")).find(b => /^send\b/i.test(b.getAttribute("aria-label") || "") && !b.disabled && shown(b)) || btn;
+        press(); presses++;
+      }
       const now = userEntries();
       // a long chat is virtualised: old entries leave the DOM as new ones arrive, so the COUNT can stay the same.
       // A new message is one whose ID was not there before (or, for entries without an ID, a grown list).

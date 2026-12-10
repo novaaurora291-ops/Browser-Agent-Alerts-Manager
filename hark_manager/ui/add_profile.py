@@ -6,7 +6,7 @@ import re
 
 from PySide6.QtCore import QTimer, Signal
 from PySide6.QtWidgets import (QDialog, QInputDialog, QVBoxLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton, QFrame, QWidget,
-                               QButtonGroup, QComboBox, QPlainTextEdit, QScrollArea, QSizePolicy)
+                               QButtonGroup, QComboBox, QPlainTextEdit, QScrollArea, QSizePolicy, QCheckBox)
 
 from . import icons
 from .widgets import label, button
@@ -15,6 +15,7 @@ from .. import config
 from .. import chrome as chrome_mod
 from ..setup import ProfileSetup, parse_dob
 from .. import referral as referral_mod
+from ..setup_state import STEP_NAMES, pick_next
 
 DLG_QSS = f"""
 QDialog {{ background: white; }}
@@ -36,8 +37,8 @@ QPushButton#mini:hover {{ border-color: #8A9099; }}
 QLabel#num {{ border: 1.5px solid #CDD1D6; border-radius: 13px; min-width: 26px; max-width: 26px; min-height: 26px; max-height: 26px; font-weight: 700; qproperty-alignment: AlignCenter; background: white; }}
 """
 
-COLORS = {"wait": MUTED, "run": "#1f6feb", "ok": GREEN, "user": "#B26A00", "fail": "#C62828", "skip": MUTED}
-MARK = {"ok": "✓", "fail": "!", "user": "…", "run": "", "wait": "", "skip": "–"}
+COLORS = {"wait": MUTED, "run": "#1f6feb", "ok": GREEN, "user": "#B26A00", "net": "#8A5A00", "fail": "#C62828", "skip": MUTED}
+MARK = {"ok": "✓", "fail": "!", "user": "…", "net": "~", "run": "", "wait": "", "skip": "–"}
 
 
 class StepRow(QWidget):
@@ -64,7 +65,7 @@ class StepRow(QWidget):
         self.sub.setStyleSheet(f"font-size:12px;color:{c}")
         mk = MARK.get(state, "")
         self.num.setText(mk or str(self.n))
-        bg = {"ok": LIME, "fail": "#FFD9D9", "user": "#FFF1D6", "run": "#E6F0FF"}.get(state, "white")
+        bg = {"ok": LIME, "fail": "#FFD9D9", "user": "#FFF1D6", "net": "#FFF1D6", "run": "#E6F0FF"}.get(state, "white")
         self.num.setStyleSheet(f"background:{bg};border-color:{c}")
 
 
@@ -74,7 +75,7 @@ EMAIL_RE = re.compile(r"^[^@\s|]+@[^@\s|]+\.[^@\s|]+$")
 
 class ProgressRow(QFrame):
     """One setup job in the side progress panel: name, account, current step, its own Stop."""
-    STEP_NAMES = {1: "Create profile", 2: "Browsec VPN", 3: "US VPN", 4: "Hark sign-in", 5: "'Hi' in Hark Chat"}
+    STEP_NAMES = STEP_NAMES
 
     def __init__(self, dlg, idx, name, email):
         super().__init__()
@@ -103,14 +104,14 @@ class ProgressRow(QFrame):
         self.sub.setStyleSheet(f"font-size:11px;color:{MUTED}")
         self.sub.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         v.addWidget(self.sub)
-        self.state = label("Queued", wrap=True, color=MUTED)
+        self.state = label("Queue mein", wrap=True, color=MUTED)
         self.state.setStyleSheet(f"font-size:12px;color:{MUTED}")
         self.state.setAccessibleName(f"Status {name}")
         v.addWidget(self.state)
         self.retryb = QPushButton("Retry")
         self.retryb.setObjectName("mini")
         self.retryb.setCursor(Qt.PointingHandCursor)
-        self.retryb.setAccessibleName(f"Retry Hi {name}")
+        self.retryb.setAccessibleName(f"Retry {name}")
         self.retryb.setVisible(False)
         self.retry_cb = None
         self.retryb.clicked.connect(lambda: self.retry_cb and self.retry_cb())
@@ -126,14 +127,40 @@ class ProgressRow(QFrame):
 
     def set(self, step, state, text):
         c = COLORS.get(state, MUTED)
-        prefix = {"user": "Needs action: ", "fail": "FAIL: "}.get(state, "")
+        prefix = {"user": "Action required: ", "fail": "FAIL: ", "net": ""}.get(state, "")
+        if state == "user" and text.startswith("Action required: "):
+            text = text[len("Action required: "):]
         total = 5 if (self.job or {}).get("referral") else 4
         self.state.setText(f"{step}/{total} {self.STEP_NAMES.get(step, '')} · {prefix}{text}")
         self.state.setAccessibleName(self.state.text())
         self.state.setStyleSheet(f"font-size:12px;color:{c};" + ("font-weight:700;" if state in ("user", "fail") else ""))
-        bg = {"ok": LIME, "fail": "#FFD9D9", "user": "#FFF1D6", "run": "#E6F0FF"}.get(state, "white")
+        bg = {"ok": LIME, "fail": "#FFD9D9", "user": "#FFF1D6", "net": "#FFF1D6", "run": "#E6F0FF"}.get(state, "white")
         self.num.setStyleSheet(f"background:{bg};border-color:{c}")
         self.focus.setVisible(state == "user" and self.p is not None)
+        self.last = (step, state, text)
+
+    def queued(self, text="Queue mein"):
+        self.state.setText(text)
+        self.state.setAccessibleName(text)
+        self.state.setStyleSheet(f"font-size:12px;color:{MUTED}")
+        self.num.setText(str(self.idx + 1))
+        self.num.setStyleSheet("")
+        self.stopb.setVisible(True)
+        self.stopb.setEnabled(True)
+        self.retryb.setVisible(False)
+
+    def failed(self, step, reason):
+        """FAIL with the step it stopped at, the reason and Retry (resumes that step in the same profile)."""
+        total = 5 if (self.job or {}).get("referral") else 4
+        txt = f"FAIL · {step}/{total} {self.STEP_NAMES.get(step, '')}: {reason}"
+        self.state.setText(txt)
+        self.state.setAccessibleName(txt)
+        self.state.setStyleSheet("font-size:12px;font-weight:700;color:#C62828")
+        self.num.setText("!")
+        self.num.setStyleSheet("background:#FFD9D9;border-color:#C62828")
+        self.focus.setVisible(self.p is not None)
+        self.stopb.setVisible(False)
+        self.retryb.setVisible(True)
 
     def finish(self, ok, msg, cancelled=False):
         col = MUTED if cancelled else (GREEN if ok else "#C62828")
@@ -164,6 +191,7 @@ class AddProfileDialog(QDialog):
         self.running = False
         self.finished_all = False
         self._pws = {}          # email -> password, only while the dialog lives; each is dropped once used
+        self._dobs = {}         # email -> birthday (YYYY-MM-DD) given on that account's own line (email|password|DOB)
         self._filled_dob_for = ()
         self.queue = []
         self.setWindowTitle("Add profile")
@@ -260,6 +288,26 @@ class AddProfileDialog(QDialog):
         bc.addWidget(self.cnt_box, 2)
         form.addSpacing(4)
         form.addLayout(bc)
+        # Parallel Setup (Multiple profiles): OFF = one profile at a time; ON = 2 at once (3 selectable), the rest
+        # wait in the queue. Each profile keeps its own browser session, progress and Retry.
+        self.par_box = QWidget()
+        ph = QHBoxLayout(self.par_box)
+        ph.setContentsMargins(0, 2, 0, 0)
+        self.par = QCheckBox("Parallel Setup")
+        self.par.setObjectName("parallel")
+        self.par.setAccessibleName("Parallel Setup")
+        self.par.setToolTip("OFF: profiles ek ek karke. ON: 2 (ya 3) profiles ek saath, baqi queue mein.")
+        self.par_n = QComboBox()
+        self.par_n.addItems(["2 at once", "3 at once"])
+        self.par_n.setAccessibleName("Parallel count")
+        self.par.setChecked(bool(self.ctl.settings.get("parallel_setup")))
+        self.par_n.setCurrentIndex(1 if int(self.ctl.settings.get("parallel_count") or 2) >= 3 else 0)
+        self.par_n.setEnabled(self.par.isChecked())
+        self.par.toggled.connect(self.par_n.setEnabled)
+        ph.addWidget(self.par)
+        ph.addWidget(self.par_n)
+        ph.addStretch(1)
+        form.addWidget(self.par_box)
         form.addSpacing(4)
         # Referral link (optional): empty = the normal setup; a valid hark.com/r/<code> link = the signup in the NEW
         # profile starts from that link, then 'Hi' goes once in its Hark Chat before the setup counts as complete
@@ -313,10 +361,10 @@ class AddProfileDialog(QDialog):
 
         self.l_paste = fl("Paste accounts")
         form.addWidget(self.l_paste)
-        self.l_paste_hint = label("One account per line · email|password", color=MUTED)
+        self.l_paste_hint = label("One account per line · email|password  ya  email|password|YYYY-MM-DD (us account ki DOB)", color=MUTED)
         form.addWidget(self.l_paste_hint)
         self.paste = QPlainTextEdit()
-        self.paste.setPlaceholderText("test1@example.com|password\ntest2@example.com|password")
+        self.paste.setPlaceholderText("test1@example.com|password\ntest2@example.com|password|1999-12-08")
         self.paste.setMinimumHeight(96)
         self.paste.setAccessibleName("Paste accounts")
         self.paste.textChanged.connect(self._on_paste)
@@ -446,6 +494,7 @@ class AddProfileDialog(QDialog):
         for w in (self.l_name, self.name):
             w.setVisible(not multi)
         self.cnt_box.setVisible(multi)
+        self.par_box.setVisible(multi)
         for w in (self.l_email, self.email, self.l_pw, self.pw):
             w.setVisible(auto and not multi)
         for w in (self.l_paste, self.l_paste_hint, self.paste, self.ready):
@@ -471,20 +520,29 @@ class AddProfileDialog(QDialog):
     def _on_paste(self):
         """Keep each password in memory only and show it as dots, whether pasted or typed."""
         text = self.paste.toPlainText()
-        out, seen = [], {}
+        out, seen, dobs = [], {}, {}
         for line in text.split("\n"):
             if "|" not in line:
                 out.append(line)
                 continue
             em, pw = line.split("|", 1)
             key = em.strip().lower()
+            dob = None
+            if "|" in pw:                 # third column: this account's own birthday (shown, it is no secret)
+                pw, dob = pw.rsplit("|", 1)
+                dob = dob.strip()
+                pw = pw.rstrip(" ")
             body = pw.lstrip(" ")
             nb = len(body) - len(body.lstrip(BULLET))
             old = self._pws.get(key, "")
             real = old[:nb] + body[nb:]
             seen[key] = real
-            out.append(f"{em.rstrip()} | " + BULLET * len(real) if real else f"{em.rstrip()} | ")
+            if dob is not None:
+                dobs[key] = dob
+            shown = f"{em.rstrip()} | " + BULLET * len(real) if real else f"{em.rstrip()} | "
+            out.append(shown + (f" | {dob}" if dob is not None else ""))
         self._pws = seen
+        self._dobs = dobs
         new = "\n".join(out)
         if new != text:
             cur = self.paste.textCursor()
@@ -510,6 +568,10 @@ class AddProfileDialog(QDialog):
                 continue
             em = line.split("|", 1)[0].strip()
             pw = self._pws.get(em.lower(), "")
+            dob = self._dobs.get(em.lower())
+            if dob is not None and not parse_dob(dob):
+                bad += 1                 # a DOB column that is not a real YYYY-MM-DD date
+                continue
             if not EMAIL_RE.match(em) or not pw or em.lower() in emails:
                 bad += 1
                 continue
@@ -597,7 +659,7 @@ class AddProfileDialog(QDialog):
         else:
             why = []
             if bad:
-                why.append(f"{bad} line galat (email|password chahiye, email dobara na ho)")
+                why.append(f"{bad} line galat (email|password ya email|password|YYYY-MM-DD chahiye, email dobara na ho)")
             if len(good) != n:
                 why.append(f"{len(good)} valid accounts, count {n}")
             self.ready.setText("  " + " · ".join(why) if why else "")
@@ -666,16 +728,40 @@ class AddProfileDialog(QDialog):
         self.paste.blockSignals(False)
         self._start_jobs(jobs, auto)
 
+    def parallel(self):
+        """(on, count) chosen for this batch; Single profile is always one at a time."""
+        if not self.multi():
+            return False, 1
+        return self.par.isChecked(), (3 if self.par_n.currentIndex() == 1 else 2)
+
     def _start_jobs(self, jobs, auto):
         """Queue the setup jobs and switch the side panel to live progress. Work runs off the GUI thread."""
-        self.queue, self.jobs, self.results = [], [], []
-        for i, (nm, em) in enumerate(jobs):
-            row = ProgressRow(self, i, nm, em)
-            job = {"name": nm, "email": em, "row": row, "state": "queued", "setup": None, "referral": getattr(self, "referral", "")}
-            row.job = job
-            self.plist.insertWidget(self.plist.count() - 1, row)
+        self.par_on, self.par_count = self.parallel()
+        if self.multi():
+            self.ctl.settings["parallel_setup"] = self.par_on
+            self.ctl.settings["parallel_count"] = self.par_count
+            self.ctl.settings.save()
+        self.queue, self.jobs = [], []
+        for nm, em in jobs:
+            own = self._dobs.get(em.lower(), "") if em else ""
+            self._add_job({"name": nm, "email": em, "state": "queued", "setup": None, "referral": getattr(self, "referral", ""),
+                           "dob": date(*parse_dob(own)).isoformat() if parse_dob(own) else ""})
+        self._enter_running(auto)
+        QTimer.singleShot(100, self.next_profile)
+
+    def _add_job(self, job):
+        row = ProgressRow(self, len(self.jobs), job["name"], job.get("email", ""))
+        job["row"] = row
+        row.job = job
+        row.p = job.get("p")
+        self.plist.insertWidget(self.plist.count() - 1, row)
+        self.jobs.append(job)
+        if job["state"] == "queued":
             self.queue.append(job)
-            self.jobs.append(job)
+            row.queued(job.get("qtext") or "Queue mein")
+        return job
+
+    def _enter_running(self, auto):
         self.form_w.setEnabled(False)
         for w in (self.l_paste, self.l_paste_hint, self.paste, self.ready, self.pw, self.l_pw):
             w.setVisible(False)      # nothing about passwords stays on screen
@@ -684,32 +770,69 @@ class AddProfileDialog(QDialog):
         self.steps.setVisible(False)
         self.prog.setVisible(True)
         self.running = True
+        self.finished_all = False
         self.mode_str = "auto" if auto else "manual"
-        self.dob_val = self._save_dob(email for _, email in jobs)
+        if not hasattr(self, "dob_val"):
+            self.dob_val = self._save_dob(j["email"] for j in self.jobs)
         self.create.setEnabled(False)
         self.create.setText("Setting up…")
         self.cancel.setVisible(False)
         self.hideb.setVisible(True)
         self._progress()
+
+    def resume_saved(self, entries):
+        """After a Manager restart: setups that were not finished (setup_state.json). Open ones resume by
+        themselves from their saved step (verified steps are checked, not redone); failed ones wait for Retry."""
+        self.par_on = bool(self.ctl.settings.get("parallel_setup"))
+        self.par_count = int(self.ctl.settings.get("parallel_count") or 2)
+        self.queue, self.jobs = [], []
+        self.referral = ""
+        modes = set()
+        for tag, r in entries:
+            p = self.ctl.by_tag.get(tag)
+            if p is None:
+                continue
+            modes.add(r.get("mode") or "auto")
+            st = r.get("status")
+            nxt = int(r.get("verified") or 0) + 1
+            job = {"name": r.get("name") or p.name, "email": r.get("email") or "", "p": p, "resume": True, "dob": r.get("dob") or "",
+                   "referral": r.get("referral") or "", "mode": r.get("mode") or "auto", "setup": None,
+                   "state": "queued" if st != "failed" else "failed",
+                   "qtext": f"Manager restart: Resume step {min(nxt, 5)}/{5 if r.get('referral') else 4} se (queue mein)"}
+            self.dob_val = r.get("dob") or getattr(self, "dob_val", "")
+            self._add_job(job)
+            if st == "failed":
+                job["row"].failed(int(r.get("failed_step") or nxt), r.get("reason") or "")
+                job["row"].retry_cb = lambda job=job: self.retry_job(job)
+            config.log(f"setup resume after restart: {tag} status={st} verified={r.get('verified')}")
+        if not self.jobs:
+            return False
+        self.t_multi.setChecked(len(self.jobs) > 1)
+        self._enter_running(("auto" if "auto" in modes else "manual") == "auto")
+        self.msg.setText("Manager restart: adhoore setups saved step se resume ho rahe hain (verified steps dobara nahi).")
         QTimer.singleShot(100, self.next_profile)
+        return True
 
     def _progress(self):
-        done = sum(1 for j in self.jobs if j["state"] in ("done", "cancelled"))
+        done = sum(1 for j in self.jobs if j["state"] in ("done", "cancelled", "failed", "hello_failed"))
         self.prog_title.setText(f"Progress · {done}/{len(self.jobs)}")
         self.msg.setText("Setup background mein chal raha hai. Dashboard use kar sakti hain; Hide se window chhup jayegi."
-                         if self.running else self.msg.text())
+                         if self.running and not self.msg.text().startswith("Manager restart") else self.msg.text())
         self.busy.emit(done, len(self.jobs)) if self.running else None
 
     def _save_dob(self, emails):
+        """The shared Birthday field (fallback) and each account's own DOB column are saved per account."""
         birthday = parse_dob(self.dob.text()) if self.auto() else None
-        if not birthday:
-            return ""
-        value = date(*birthday).isoformat()
+        value = date(*birthday).isoformat() if birthday else ""
         for email in emails:
-            if not EMAIL_RE.fullmatch(email):
+            if not EMAIL_RE.fullmatch(email or ""):
+                continue
+            own = parse_dob(self._dobs.get(email.lower(), "")) if self.auto() else None
+            v = date(*own).isoformat() if own else value
+            if not v:
                 continue
             try:
-                config.set_secret(f"signin_dob:{email.lower()}", value)
+                config.set_secret(f"signin_dob:{email.lower()}", v)
             except Exception:
                 config.log("Birthday could not be saved in Credential Manager")
         return value
@@ -723,11 +846,12 @@ class AddProfileDialog(QDialog):
                 self.queue.remove(job)
             self._pws.pop(job["email"].lower(), None)
             job["state"] = "cancelled"
+            job["ok"] = None
             job["row"].finish(False, "Shuru hone se pehle rok diya", cancelled=True)
-            self.results.append(None)
+            if job.get("p") is not None:
+                self.ctl.setup_state.finish(job["p"].tag, False, "Shuru hone se pehle rok diya", stopped=True)
             self._progress()
-            if self.running and not self.queue and not any(j["state"] == "running" for j in self.jobs):
-                self.all_done()
+            self._maybe_all_done()
             return
         job["stopping"] = True
         job["row"].stopb.setEnabled(False)
@@ -736,32 +860,57 @@ class AddProfileDialog(QDialog):
             job["setup"].stop()
 
     def next_profile(self):
+        """Start as many queued jobs as the parallel limit allows (OFF = 1, ON = 2 or 3)."""
         if not self.running:
             return
-        if not self.queue:
-            if any(j["state"] in ("hello", "hello_failed") for j in self.jobs):
-                return            # referral signups still waiting for their 'Hi' (each finishes on its own)
-            return self.all_done()
-        job = self.queue.pop(0)
+        start = pick_next(self.jobs, getattr(self, "par_on", False), getattr(self, "par_count", 2))
+        for job in start:
+            if job in self.queue:
+                self.queue.remove(job)
+            self._start_job(job)
+        self._maybe_all_done()
+
+    def active_count(self):
+        return sum(1 for j in self.jobs if j["state"] == "running")
+
+    def _start_job(self, job):
         job["state"] = "running"
         self.cur = job
         row = job["row"]
-        row.set(1, "run", "Data folder ban raha hai…")
-        try:
-            r = self.ctl.add_profile(job["name"], launch=False)
-        except Exception as e:
-            job["state"] = "done"
-            row.finish(False, f"Profile nahi bana: {e}")
-            self._pws.pop(job["email"].lower(), None)
-            self.results.append(False)
-            self._progress()
-            return QTimer.singleShot(100, self.next_profile)
-        self.page.rebuild()
-        p = self.ctl.profile("hbm:" + r["tag"])
-        row.p = p
-        row.set(1, "ok", "Profile ban gaya")
-        pw = self._pws.pop(job["email"].lower(), "") if job["email"] else ""
-        st = ProfileSetup(self.ctl, p, self.mode_str, job["email"], pw, self.dob_val, referral=getattr(self, "referral", ""))
+        row.stopb.setVisible(True)
+        row.stopb.setEnabled(True)
+        row.retryb.setVisible(False)
+        p = job.get("p")
+        if p is None:
+            row.set(1, "run", "Data folder ban raha hai…")
+            try:
+                r = self.ctl.add_profile(job["name"], launch=False)
+            except Exception as e:
+                job["state"], job["ok"] = "failed", False
+                row.finish(False, f"Profile nahi bana: {e}")
+                self._pws.pop(job["email"].lower(), None)
+                self._progress()
+                return QTimer.singleShot(100, self.next_profile)
+            self.page.rebuild()
+            p = self.ctl.profile("hbm:" + r["tag"])
+            job["p"] = p
+            row.p = p
+            self.ctl.setup_state.begin(p.tag, name=job["name"], email=job["email"], mode=self.mode_str,
+                                       referral=job.get("referral", ""), dob=job.get("dob") or self.dob_val or "")
+            self.ctl.setup_state.step(p.tag, 1, "ok", "Profile ban gaya")
+            row.set(1, "ok", "Profile ban gaya")
+        else:
+            row.p = p
+            self.ctl.setup_state.begin(p.tag, name=job["name"], email=job["email"], mode=job.get("mode") or self.mode_str,
+                                       referral=job.get("referral", ""), dob=job.get("dob") or self.dob_val or "")
+            rec = self.ctl.setup_state.get(p.tag)
+            nxt = int(rec.get("verified") or 1) + 1
+            row.set(min(nxt, 4), "run", f"Resume: step {min(nxt, 4)} se, pehle browser ki asal halat check…")
+        # the password stays in this window's memory until the setup has typed it into Google's form (then it is
+        # dropped): a Retry of a step BEFORE the sign-in (e.g. VPN) still has it
+        pw = self._pws.get(job["email"].lower(), "") if job["email"] else ""
+        st = ProfileSetup(self.ctl, p, job.get("mode") or self.mode_str, job["email"], pw, job.get("dob") or self.dob_val,
+                          referral=job.get("referral", ""), resume=bool(job.get("resume")))
         del pw
         job["setup"] = st
         st.step.connect(lambda n, stt, t, row=row: row.set(n + 1, stt, t))
@@ -769,25 +918,61 @@ class AddProfileDialog(QDialog):
         st.finished.connect(lambda ok, m, job=job: self.one_done(job, ok, m))
         self.setup = st
         st.start()
+        self._progress()
 
     def one_done(self, job, ok, msg):
+        job["setup"] = None
+        self.setup = None
         if ok and job.get("referral") and job["row"].p is not None:
             # referral signup: signed in, but complete only once 'Hi' is confirmed in this profile's own chat
-            job["setup"] = None
-            self.setup = None
             self._hello_wait(job)
             self.ctl.refresh_windows()
-            QTimer.singleShot(800, self.next_profile)
+            self._progress()
+            QTimer.singleShot(300, self.next_profile)
             return
         cancelled = bool(job.get("stopping")) and not ok
-        job["state"] = "cancelled" if cancelled else "done"
-        job["row"].finish(ok, msg, cancelled=cancelled)
-        job["setup"] = None
-        self.results.append(None if cancelled else ok)
-        self.setup = None
+        job["stopping"] = False
+        row = job["row"]
+        if ok or cancelled:
+            job["state"] = "cancelled" if cancelled else "done"
+            job["ok"] = None if cancelled else True
+            row.finish(ok, msg, cancelled=cancelled)
+        else:
+            job["state"], job["ok"] = "failed", False
+            rec = self.ctl.setup_state.get(row.p.tag) if row.p is not None else {}
+            step = int(rec.get("failed_step") or (row.last[0] if getattr(row, "last", None) else 1))
+            reason = msg[len("Setup ruk gaya: "):] if msg.startswith("Setup ruk gaya: ") else msg
+            row.failed(step, reason)
+            row.retry_cb = lambda job=job: self.retry_job(job)
         self._progress()
         self.ctl.refresh_windows()
-        QTimer.singleShot(800, self.next_profile)
+        QTimer.singleShot(300, self.next_profile)
+
+    def retry_job(self, job):
+        """Retry a failed profile: resumes the failed step in the SAME profile (its open window / DevTools port, or
+        a relaunch of that profile), after checking what is already done. Other profiles keep going."""
+        if job["state"] == "hello_failed":
+            p = job["row"].p
+            self.ctl.hello.retry(p.tag)
+            return
+        if job["state"] != "failed" or job.get("p") is None:
+            return
+        job["state"], job["resume"], job["ok"] = "queued", True, None
+        rec = self.ctl.setup_state.get(job["p"].tag)
+        job["row"].queued(f"Retry: step {rec.get('failed_step') or int(rec.get('verified') or 1) + 1} se (queue mein)")
+        config.log(f"setup {job['p'].tag}: Retry from step {rec.get('failed_step')} (verified {rec.get('verified')})")
+        self.queue.insert(0, job)
+        self.jobs.remove(job)
+        # a retried job goes before the jobs still waiting, so it gets the next free slot
+        first_q = next((i for i, j in enumerate(self.jobs) if j["state"] == "queued"), len(self.jobs))
+        self.jobs.insert(first_q, job)
+        if not self.running:
+            self.running, self.finished_all = True, False
+            self.create.setEnabled(False)
+            self.create.setText("Setting up…")
+            self.hideb.setVisible(True)
+        self._progress()
+        QTimer.singleShot(50, self.next_profile)
 
     def _hello_wait(self, job):
         p = job["row"].p
@@ -796,7 +981,9 @@ class AddProfileDialog(QDialog):
         hs = self.ctl.hello
         hs.start(p, job.get("referral", ""))
         job["row"].retry_cb = lambda: hs.retry(p.tag)
-        hs.changed.connect(lambda tag, job=job: self._hello_update(job, tag))
+        if not job.get("_hello_conn"):
+            job["_hello_conn"] = True
+            hs.changed.connect(lambda tag, job=job: self._hello_update(job, tag))
         self._hello_update(job, p.tag)
 
     def _hello_update(self, job, tag):
@@ -807,42 +994,52 @@ class AddProfileDialog(QDialog):
         st = hs.status(tag)
         row = job["row"]
         if st == "sent":
-            job["state"] = "done"
+            job["state"], job["ok"] = "done", True
             row.show_retry(False)
             row.finish(True, "Setup mukammal")
-            self.results.append(True)
             self._progress()
-            if self.running and not self.queue and not any(j["state"] in ("running", "hello", "hello_failed") for j in self.jobs):
-                self.all_done()
+            self._maybe_all_done()
         elif st == "failed":
             job["state"] = "hello_failed"
             row.set(5, "fail", hs.text(tag))
             row.show_retry(True)
             self._progress()
+            self._maybe_all_done()
         else:
             job["state"] = "hello"
             row.show_retry(False)
             row.set(5, "run", hs.text(tag) or "Setup pending")
 
+    def _maybe_all_done(self):
+        if self.running and not any(j["state"] in ("queued", "running", "hello") for j in self.jobs):
+            self.all_done()
+
     def all_done(self):
         self.running = False
         self.finished_all = True
-        self._pws = {}
-        real = [r for r in self.results if r is not None]
-        n_ok = sum(1 for r in real if r)
-        stopped = len(self.results) - len(real)
+        # passwords of failed jobs that never reached Google stay in memory (Retry) until this window closes
+        keep = {j["email"].lower() for j in self.jobs if j["state"] == "failed" and j.get("email")}
+        self._pws = {k: v for k, v in self._pws.items() if k in keep}
+        n_ok = sum(1 for j in self.jobs if j.get("ok") is True)
+        n_fail = sum(1 for j in self.jobs if j["state"] in ("failed", "hello_failed"))
+        stopped = sum(1 for j in self.jobs if j["state"] == "cancelled")
         self.create.setEnabled(True)
         self.create.setText("Done")
         self.hideb.setVisible(False)
-        ok = bool(real) and n_ok == len(real)
-        self.prog_title.setText(f"Progress · {len(self.results)}/{len(self.jobs)}")
-        self.msg.setText(f"{n_ok}/{len(self.jobs)} profiles tayyar" + (f" · {stopped} roke gaye" if stopped else ""))
-        col = GREEN if ok else (MUTED if not real else "#C62828")
+        self.prog_title.setText(f"Progress · {len(self.jobs)}/{len(self.jobs)}")
+        self.msg.setText(f"{n_ok}/{len(self.jobs)} profiles tayyar" + (f" · {stopped} roke gaye" if stopped else "")
+                         + (f" · {n_fail} FAIL (Retry dabayein)" if n_fail else ""))
+        col = GREEN if n_ok and not n_fail else (MUTED if not n_ok and not n_fail else "#C62828")
         self.msg.setStyleSheet(f"color:{col};font-weight:700")
         self.busy.emit(-2, len(self.jobs))
         self.page.rebuild()
 
     def on_field(self, tag, key, value):
+        if key == "_pw_used":            # typed into Google's form: this window forgets it now
+            for j in self.jobs:
+                if j.get("p") is not None and j["p"].tag == tag and j.get("email"):
+                    self._pws.pop(j["email"].lower(), None)
+            return
         self.ctl.set_managed_field(tag, key, value)
         self.ctl.reload_profiles()
 

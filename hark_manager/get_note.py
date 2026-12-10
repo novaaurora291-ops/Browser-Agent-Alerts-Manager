@@ -4,22 +4,28 @@ Reuses the bridge's Safe Dispatch path (Controller.verify_tab -> send_prompt -> 
   1. request(tag)      the chat is fixed at the click: the profile's ACTIVE Hark tab (project or chat URL).
                        One open request per profile; a second click while it runs is refused (duplicate).
   2. verify            a fresh check of that exact tab right before sending: same profile (bridge token), same URL,
-                       active, signed in, composer ready and empty, agent not running.
-                       Agent running / composer not empty -> stays queued and is checked again (BUSY_RETRY) up to
-                       BUSY_MAX. Another chat now active / tab gone -> blocked, nothing sent.
+                       active, signed in, composer ready and empty. A BUSY agent (running / working / streaming) does
+                       NOT hold it back (v1.0.14): Get Note does not interrupt the work, Hark queues it or answers
+                       after, so it is sent at once (send_text allow_busy). Composer not empty / not ready -> checked
+                       again (BUSY_RETRY) up to BUSY_MAX. Another chat now active / tab gone -> blocked, nothing sent.
   3. send              one send_text with its own dispatch ID (never re-sent; Unconfirmed is final).
-  4. reply             only Hark's reply to OUR user message (lastReply.afterUser == the sent message id) counts,
-                       read once Hark is idle and the text has stayed the same for REPLY_STABLE seconds.
-  5. save              ProjectNotes.save_purpose(tag, chat url, project title, one-line purpose)."""
+  4. reply             only Hark's reply to OUR user message (lastReply.afterUser == the sent message id, or the exact
+                       prompt) counts; an assistant message that already existed when we sent (the running task's
+                       output) never counts. Read once Hark is idle and the text held still for REPLY_STABLE s.
+                       Sent while busy -> "Note pending: Hark busy, reply ka intezar..." and up to REPLY_MAX_BUSY.
+  5. save              ProjectNotes.save_purpose(tag, chat url, project title, Hark's exact one-line reply)."""
 import time
 import uuid
 
 from PySide6.QtCore import QObject, QTimer, Signal
 
 from .config import log
-from .project_notes import project_of, chat_url, clean_purpose
+from .project_notes import project_of, chat_url, clean_note
 
-PROMPT = "Is project ka maqsad kya hai? English mein 9 ya 10 words ki ek line mein jawab do."
+# the ONE prompt for the notepad icon and Bulk Get Notes (both go through NoteRequests.request)
+PROMPT = ("Is chat ke current project ka maqsad exactly 5 English words mein likho. Pehle project ya topic, phir uska goal. "
+          "Format `Project \u00b7 Goal` rakho. Sirf ek line do. Misal `Spanish History \u00b7 Monetize YouTube Channel`. "
+          "`\u00b7` ko word count mein shamil na karo.")
 
 ACTIVE = ("queued", "verifying", "waiting", "sending", "reading")
 
@@ -30,6 +36,7 @@ class NoteRequests(QObject):
     BUSY_RETRY = 4.0               # s between checks while the agent is busy
     BUSY_MAX = 600.0               # s a request may wait for a busy agent, then it expires (nothing sent)
     REPLY_MAX = 240.0              # s to wait for Hark's reply after the prompt was confirmed in the page
+    REPLY_MAX_BUSY = 600.0         # s when it was sent while Hark was busy (it answers after the running work)
     REPLY_STABLE = 2.5             # s the reply text must stay unchanged (Hark idle) before it is saved
 
     def __init__(self, ctl):
@@ -97,7 +104,8 @@ class NoteRequests(QObject):
             return ""
         return {"queued": "Get Note: queued", "verifying": "Get Note: chat check\u2026",
                 "waiting": f"Get Note: waiting ({r['reason']})", "sending": "Get Note: sending\u2026",
-                "reading": "Get Note: Hark ka jawab\u2026", "saved": "", "failed": f"Get Note: {r['reason']}",
+                "reading": ("Note pending: Hark busy, reply ka intezar\u2026" if r.get("busy") else "Get Note: Hark ka jawab\u2026"),
+                "saved": "", "failed": f"Get Note: {r['reason']}",
                 }.get(r["status"], "")
 
     # ---------- internals ----------
@@ -135,7 +143,7 @@ class NoteRequests(QObject):
                 r["vid"] = self.ctl.verify_tab(r["tag"], r["send_url"])
                 self.by_vid[r["vid"]] = r["id"]
                 self._set(r, "verifying", "")
-            elif r["status"] == "reading" and now - r["sent_at"] > self.REPLY_MAX:
+            elif r["status"] == "reading" and now - r["sent_at"] > (self.REPLY_MAX_BUSY if r.get("busy") else self.REPLY_MAX):
                 self._set(r, "failed", "unconfirmed, Hark ka jawab nahi mila (dobara nahi bheja)" if r.get("unconfirmed")
                           else "Hark ka jawab nahi aaya")
             elif r["status"] == "reading" and r["cand"] and now - r["cand_t"] >= self.REPLY_STABLE:
@@ -148,19 +156,43 @@ class NoteRequests(QObject):
             return
         if res.get("tag") != r["tag"] or res.get("url") != r["send_url"]:
             return self._set(r, "failed", "verify mismatch")
-        if res.get("ok"):
+        busy = not res.get("ok") and res.get("reason") == "Agent running" and res.get("tab_id") is not None
+        if res.get("ok") or busy:
+            # a busy agent is no reason to wait: everything else about the tab was verified (Agent running is the
+            # last check), so send now; the running task's messages that exist now are never taken as the reply
+            r["busy"] = bool(busy) or self._busy_now(r, res["tab_id"])
+            r["pre_ids"] = self._reply_ids(r, res["tab_id"])
             rec = self.ctl.send_prompt(r["tag"], res["tab_id"], r["send_url"], PROMPT, alias="get-note",
-                                       key_extra=r["id"], allow_chat=True)
+                                       key_extra=r["id"], allow_chat=True, allow_busy=True)
             if not rec:
                 return self._set(r, "failed", "send refused")
             r["did"], r["tab_id"] = rec["id"], res["tab_id"]
             self.by_did[rec["id"]] = r["id"]
-            return self._set(r, "sending", "")
+            if r["busy"]:
+                log(f"get note {r['id'][:8]} {r['tag']}: Hark busy, sending anyway (no interrupt), "
+                    f"existing reply ids ignored: {sorted(r['pre_ids'])}")
+            return self._set(r, "sending", "Hark busy" if r["busy"] else "")
         why = res.get("reason") or "not ready"
         if why in ("Agent running", "Composer not empty", "Composer not ready", "Bridge did not answer"):
             r["next"] = time.time() + self.BUSY_RETRY
-            return self._set(r, "waiting", "agent busy" if why == "Agent running" else why)
+            return self._set(r, "waiting", why)
         self._set(r, "failed", why + ", kuch nahi bheja")
+
+    def _hstate(self, r, tab_id):
+        st = self.ctl.state.get(r["dir"]) or {}
+        return (st.get("hark") or {}).get(tab_id) or {}
+
+    def _busy_now(self, r, tab_id):
+        h = self._hstate(r, tab_id)
+        return bool(h.get("working") or h.get("pending"))
+
+    def _reply_ids(self, r, tab_id):
+        """Assistant message ids already in the chat before our prompt (incl. a reply still streaming)."""
+        h = self._hstate(r, tab_id)
+        ids = {x for x in [h.get("lastId"), (h.get("lastReply") or {}).get("id")] if x}
+        # earlier answers that quote the same prompt (an older Get Note in this chat) are never this request's reply
+        ids |= {q.get("id") for q in h.get("quoted") or [] if q.get("id")}
+        return ids
 
     def on_dispatch(self, did, rec):
         rid = self.by_did.get(did)
@@ -205,10 +237,29 @@ class NoteRequests(QObject):
             if r.get("url_final") != cur:
                 r["url_final"] = cur
                 log(f"get note {r['id'][:8]} {r['tag']}: chat got its own URL {cur}")
+        # Hark answered OUR prompt in a reply that quotes it (it was queued while Hark was busy): that answer is ours,
+        # wherever it sits in the chat and even while other work is still running
+        canon = lambda x: " ".join((x or "").split())
+        for q in h.get("quoted") or []:
+            if canon(q.get("quote")) == canon(PROMPT) and q.get("id") and q["id"] not in (r.get("pre_ids") or ()):
+                text = clean_note(q.get("text") or "")
+                if text:
+                    cand = (q["id"], text)
+                    if cand != r["cand"]:
+                        r["cand"], r["cand_t"] = cand, time.time()
+                    return
         lr = h.get("lastReply") or {}
         mine = (r["msg_id"] and lr.get("afterUser") == r["msg_id"]) or \
                (not r["msg_id"] and " ".join((lr.get("afterUserText") or "").split()) == " ".join(PROMPT.split()))
-        text = clean_purpose(lr.get("text") or "")
+        text = clean_note(lr.get("text") or "")
+        raw_lines = [x for x in (lr.get("text") or "").splitlines() if x.strip()]
+        if r.get("busy") and (len(raw_lines) > 2 or len(lr.get("text") or "") > 300):
+            mine = False        # sent while busy: a long multi-line message is the task's output, not our one line
+        if lr.get("id") and lr.get("id") in (r.get("pre_ids") or ()):
+            mine = False        # the running task's own output (it existed before our prompt), never our note
+        if (h.get("working") or h.get("pending")) and not r.get("busy") and r["status"] == "reading":
+            r["busy"] = True
+            self.changed.emit(r["tag"])
         if not mine or not text or h.get("working") or h.get("pending"):
             r["cand"] = None
             return
