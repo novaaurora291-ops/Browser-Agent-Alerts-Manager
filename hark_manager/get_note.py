@@ -17,7 +17,7 @@ import uuid
 from PySide6.QtCore import QObject, QTimer, Signal
 
 from .config import log
-from .project_notes import chat_url, clean_purpose
+from .project_notes import project_of, chat_url, clean_purpose
 
 PROMPT = "Is project ka maqsad kya hai? English mein 9 ya 10 words ki ek line mein jawab do."
 
@@ -136,7 +136,8 @@ class NoteRequests(QObject):
                 self.by_vid[r["vid"]] = r["id"]
                 self._set(r, "verifying", "")
             elif r["status"] == "reading" and now - r["sent_at"] > self.REPLY_MAX:
-                self._set(r, "failed", "Hark ka jawab nahi aaya")
+                self._set(r, "failed", "unconfirmed, Hark ka jawab nahi mila (dobara nahi bheja)" if r.get("unconfirmed")
+                          else "Hark ka jawab nahi aaya")
             elif r["status"] == "reading" and r["cand"] and now - r["cand_t"] >= self.REPLY_STABLE:
                 self._save(r)
 
@@ -174,7 +175,13 @@ class NoteRequests(QObject):
         elif st in ("blocked", "expired", "duplicate"):
             self._set(r, "failed", f"{st}: {rec.get('reason') or ''}".strip(": "))
         elif st == "unconfirmed":
-            self._set(r, "failed", "unconfirmed (dobara nahi bheja)")
+            # the prompt was typed and Send pressed, but the confirm step did not see it (long/virtualised chat, the
+            # page moved to a new chat URL). Never send again; keep reading the same tab for Hark's reply to OUR
+            # prompt (matched by its exact text) and save it if it comes, else fail after REPLY_MAX.
+            r["msg_id"], r["sent_at"], r["unconfirmed"] = "", time.time(), True
+            log(f"get note {r['id'][:8]} {r['tag']}: send unconfirmed, reading the reply anyway (nothing re-sent)")
+            self._set(r, "reading", "")
+            self.check_reply(r)
 
     def on_hark_state(self, p, h):
         """Every Hark tab state of a profile (Controller.handle_report)."""
@@ -190,8 +197,10 @@ class NoteRequests(QObject):
         if cur != r["url"]:
             # a fresh main Chat (hark.com/chat) gets its own URL once our message is sent (hark.com/chat/<id>):
             # the same tab, so it is still OUR chat; the note is saved under the chat's real URL
-            if not (r["url"] == "https://hark.com/chat" and cur.startswith("https://hark.com/chat/")
-                    and h.get("tabId") == r["tab_id"]):
+            # same for a project's start page (hark.com/project/<id>) that opens a new chat (/project/<id>/<chat>)
+            if not (h.get("tabId") == r["tab_id"] and cur and (
+                    (r["url"] == "https://hark.com/chat" and cur.startswith("https://hark.com/chat/")) or
+                    (project_of(r["url"]) and r["url"].count("/") == 4 and cur.startswith(r["url"] + "/")))):
                 return
             if r.get("url_final") != cur:
                 r["url_final"] = cur

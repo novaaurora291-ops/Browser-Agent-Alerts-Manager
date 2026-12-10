@@ -227,9 +227,11 @@
     for (let i = 0; i < 60; i++) {
       await wait(500);
       const now = userEntries();
-      if (now.length <= nBefore) continue;
-      const fresh = now.filter(e => !beforeIds.has(e.getAttribute("data-message-id") || e.getAttribute("data-entry-id") || ""));
-      const hit = (fresh.length ? fresh : now.slice(-1)).reverse().find(e => canon(txt(e)).includes(want));
+      // a long chat is virtualised: old entries leave the DOM as new ones arrive, so the COUNT can stay the same.
+      // A new message is one whose ID was not there before (or, for entries without an ID, a grown list).
+      const fresh = now.filter(e => { const id = e.getAttribute("data-message-id") || e.getAttribute("data-entry-id") || ""; return id ? !beforeIds.has(id) : now.length > nBefore; });
+      if (!fresh.length) continue;
+      const hit = fresh.slice().reverse().find(e => canon(txt(e)).includes(want));
       if (hit) return { status: "sent", reason: "new user message confirmed", via, msgId: hit.getAttribute("data-message-id") || "" };
     }
     return { status: "unconfirmed", reason: "sent, but no new user message seen in 30 s", via };

@@ -15,6 +15,7 @@ from .project_notes import ProjectNotes, chat_url, project_of
 from .usage import UsageStore, reading_from, INTERVAL as USAGE_INTERVAL
 from .config import Settings, get_bot_token, log
 
+RECONNECT_GAP = 75  # seconds of silence after which a returning bridge gets a fresh usage check
 STALE = 20  # seconds without a report = bridge not live for that profile
 
 
@@ -516,7 +517,9 @@ class Controller(QObject):
             log(f"bridge in {p.directory} is {rep.get('ver')}/{rep.get('build') or '-'}, asked to reload to {EXT_VERSION}/{config.extension_build()}")
         if time.time() - st["t"] >= STALE:
             st["live_since"] = time.time()  # bridge (re)connected: give alerts a fresh grace window
-            if self.settings["usage_monitor"]:
+            # a usage check only after a REAL gap: an idle / docked bridge can report every ~30 s, which is past STALE
+            # and would queue a 'reconnected' check on every report (twice the 60 s monitor rate)
+            if self.settings["usage_monitor"] and time.time() - st["t"] >= RECONNECT_GAP:
                 QTimer.singleShot(0, lambda p=p: self.usage_check(p, "bridge reconnected"))
         st["t"] = rep["_t"]
         st["full_t"] = rep["_t"]                     # a tab / Hark state report (not a VPN or Check Limit answer)
