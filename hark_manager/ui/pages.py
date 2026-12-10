@@ -3,16 +3,16 @@ import time
 
 import threading
 
-from PySide6.QtCore import Qt, Signal, QTimer, QEvent, QRect, QObject, QPointF
-from PySide6.QtGui import QPainter, QPainterPath, QPen, QColor, QBrush
+from PySide6.QtCore import Qt, Signal, QTimer, QEvent, QRect, QRectF, QObject, QPointF, QPoint, QSize
+from PySide6.QtGui import QPainter, QPainterPath, QPen, QColor, QBrush, QGuiApplication
 from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QLabel, QComboBox, QPushButton,
                                QScrollArea, QFrame, QMenu, QInputDialog, QButtonGroup, QLineEdit, QMessageBox,
-                               QSizePolicy, QFileDialog, QRubberBand)
+                               QSizePolicy, QFileDialog, QRubberBand, QDialog, QGraphicsDropShadowEffect)
 
 from . import icons
 from .widgets import card, label, button, StatusLabel, Toggle, SearchBox, Preview, IconLabel, Dot, VpnBadge, AlertPulse, clear_layout_widgets, UsageBadge
 from .style import ORANGE, GREEN, GRAY
-from .. import config, notify
+from .. import config, notify, multiselect
 from ..project_notes import last_used_text
 from ..usage import usage_colors
 from ..core import EXT_VERSION as EXT_VER
@@ -77,16 +77,42 @@ class Selectable:
         self.res.setVisible(True)
 
     def selected(self):
-        return self.p.directory in self.page.selected
+        return self.p.directory in getattr(self.page, "selected", ())
 
     def _a11y(self):
         self.setAccessibleName(f"Profile card {self.p.name}" + (" (selected)" if self.selected() else ""))
 
+    def _make_sel_cells(self):
+        """Checkbox + row number (1-based, the visible order) at the start of a row / card."""
+        self.cb = CheckBox()
+        self.num = QLabel("")
+        self.num.setObjectName("rowNum")
+        self.num.setStyleSheet("QLabel#rowNum{font-size:16px;color:#8A9099;background:transparent;}")
+        self.num.setFixedWidth(26)
+        self.num.setAlignment(Qt.AlignCenter)
+        return self.cb, self.num
+
+    def update_sel(self):
+        sel = self.selected()
+        if getattr(self, "cb", None) is not None:
+            self.cb.set_state(sel)
+            self.cb.setAccessibleName(f"Select {self.p.name}" + (" (checked)" if sel else ""))
+            n = self.page.sel.number(self.p.directory) if hasattr(self.page, "sel") else 0
+            self.num.setText(str(n) if n else "")
+
+    def _on_cb(self, pos):
+        cb = getattr(self, "cb", None)
+        if cb is None or not cb.isVisible():
+            return False
+        r = QRect(cb.mapTo(self, QPoint(0, 0)), cb.size()).adjusted(-10, -10, 10, 10)
+        return r.contains(pos)
+
     # the card takes the press itself: if it fell through to the page, the page would treat it as a
-    # click on empty space (clearing the selection / losing Ctrl+click)
+    # click on empty space (clearing the selection / losing Ctrl+click). Buttons on it (Play, star, •••)
+    # take their own press, so they never start a drag.
     def mousePressEvent(self, e):
-        if e.button() == Qt.LeftButton:
-            self.page.drag_press(e.globalPosition().toPoint(), self, e.modifiers())
+        if e.button() == Qt.LeftButton and hasattr(self.page, "drag_press"):
+            self.page.drag_press(e.globalPosition().toPoint(), self, e.modifiers(), self._on_cb(e.position().toPoint()))
             e.accept()
             return
         if e.button() == Qt.RightButton:
@@ -95,24 +121,281 @@ class Selectable:
         QFrame.mousePressEvent(self, e)
 
     def mouseMoveEvent(self, e):
-        if self.page._drag:
+        if getattr(self.page, "_drag", None):
             self.page.drag_move(e.globalPosition().toPoint())
             e.accept()
             return
         QFrame.mouseMoveEvent(self, e)
 
     def mouseReleaseEvent(self, e):
-        if e.button() == Qt.LeftButton:
+        if e.button() == Qt.LeftButton and hasattr(self.page, "drag_release"):
             self.page.drag_release(e.globalPosition().toPoint())
             e.accept()
             return
         QFrame.mouseReleaseEvent(self, e)
 
     def contextMenuEvent(self, e):
+        if not hasattr(self.page, "selection_menu"):
+            return
         if not self.selected():
-            self.page.set_selection({self.p.directory})
+            self.page.set_selection({self.p.directory}, anchor=self.p.directory)
         e.accept()
         self.page.selection_menu(e.globalPos())
+
+
+LIME_SEL = "#F4FCE8"     # a selected row / card (soft lime)
+
+
+class CheckBox(QWidget):
+    """Row / master checkbox drawn like the mock-up: white box, lime box with a check, lime box with '–' (some
+    rows selected). A row checkbox never takes the mouse itself: the row sees the press, so a drag may start on it."""
+    clicked = Signal()
+
+    def __init__(self, master=False, size=22):
+        super().__init__()
+        self.state = "none"
+        self.master = master
+        self.setFixedSize(size, size)
+        if master:
+            self.setCursor(Qt.PointingHandCursor)
+        else:
+            self.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+
+    def set_state(self, st):
+        st = {True: "all", False: "none"}.get(st, st)
+        if st != self.state:
+            self.state = st
+            self.update()
+
+    def mousePressEvent(self, e):
+        e.accept()
+
+    def mouseReleaseEvent(self, e):
+        if self.master and e.button() == Qt.LeftButton and self.rect().contains(e.position().toPoint()):
+            self.clicked.emit()
+        e.accept()
+
+    def paintEvent(self, e):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        r = self.rect().adjusted(2, 2, -2, -2)
+        if self.state == "none":
+            p.setPen(QPen(QColor("#9AA0A8"), 1.6))
+            p.setBrush(QColor("white"))
+            p.drawRoundedRect(QRectF(r), 4, 4)
+            return
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor("#9BEA2C"))
+        p.drawRoundedRect(QRectF(r), 4, 4)
+        pen = QPen(QColor("#111418"), 2.2)
+        pen.setCapStyle(Qt.RoundCap)
+        pen.setJoinStyle(Qt.RoundJoin)
+        p.setPen(pen)
+        w, h = r.width(), r.height()
+        x0, y0 = r.x(), r.y()
+        if self.state == "partial":
+            p.drawLine(QPointF(x0 + w * 0.27, y0 + h / 2), QPointF(x0 + w * 0.73, y0 + h / 2))
+        else:
+            path = QPainterPath(QPointF(x0 + w * 0.24, y0 + h * 0.52))
+            path.lineTo(QPointF(x0 + w * 0.43, y0 + h * 0.71))
+            path.lineTo(QPointF(x0 + w * 0.77, y0 + h * 0.31))
+            p.setBrush(Qt.NoBrush)
+            p.drawPath(path)
+
+
+class UsagePill(QFrame):
+    """Closed tab 'Usage left', compact like the mock-up: sun 'D 96%' + calendar 'M 0%' (left %), coloured by the
+    same rule as the Open card's badge; '—' without a saved reading."""
+
+    def __init__(self):
+        super().__init__()
+        self.setObjectName("closedUsage")
+        h = QHBoxLayout(self)
+        h.setContentsMargins(8, 3, 9, 3)
+        h.setSpacing(4)
+        self.i_d, self.t_d, self.i_m, self.t_m = QLabel(), QLabel(), QLabel(), QLabel()
+        self.dash = QLabel("\u2014")
+        for x in (self.i_d, self.t_d):
+            h.addWidget(x)
+        h.addSpacing(8)
+        for x in (self.i_m, self.t_m, self.dash):
+            h.addWidget(x)
+        self._text = "\u2014"
+
+    def text(self):
+        return self._text
+
+    def set_values(self, d, m, bg, fg):
+        self._text = f"D {d}% \u00b7 M {m}%"
+        self.setStyleSheet(f"QFrame#closedUsage{{background:{bg};border-radius:9px;}}"
+                           f"QLabel{{background:transparent;color:{fg};font-size:16px;font-weight:600;}}")
+        self.i_d.setPixmap(icons.pixmap("sun", 16, fg))
+        self.i_m.setPixmap(icons.pixmap("calendar", 16, fg))
+        self.t_d.setText(f"D {d}%")
+        self.t_m.setText(f"M {m}%")
+        for x in (self.i_d, self.t_d, self.i_m, self.t_m):
+            x.show()
+        self.dash.hide()
+        self.layout().setContentsMargins(8, 3, 9, 3)
+
+    def set_empty(self):
+        self._text = "\u2014"
+        self.setStyleSheet("QFrame#closedUsage{background:transparent;}"
+                           "QLabel{background:transparent;color:#9AA0A8;font-size:17px;}")
+        for x in (self.i_d, self.t_d, self.i_m, self.t_m):
+            x.hide()
+        self.dash.show()
+        self.layout().setContentsMargins(0, 0, 0, 0)
+
+
+class SelectionMenu(QWidget):
+    """The right-click menu of the Profiles page: white, rounded, soft shadow, icon + text items in the order
+    multiselect.menu_items gives. Select All / Unselect All keep it open, so 'Delete Profile (n)' and
+    'Stop Browser (n)' follow the live selection count."""
+    picked = Signal(str)
+
+    def __init__(self, page):
+        super().__init__(page, Qt.Popup | Qt.FramelessWindowHint | Qt.NoDropShadowWindowHint)
+        self.page = page
+        self.setAttribute(Qt.WA_TranslucentBackground, True)
+        self.setAttribute(Qt.WA_DeleteOnClose, True)
+        self.setAccessibleName("Profiles menu")
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(14, 10, 14, 18)
+        self.box = QFrame()
+        self.box.setObjectName("selMenu")
+        self.box.setStyleSheet(
+            "QFrame#selMenu{background:white;border:1px solid #E3E6EA;border-radius:12px;}"
+            "QPushButton#selItem{background:transparent;border:none;border-radius:8px;text-align:left;"
+            "padding:7px 14px 7px 10px;font-size:17px;color:#111418;}"
+            "QPushButton#selItem:hover{background:#F3F4F5;}"
+            "QPushButton#selItem:disabled{color:#A8AEB6;}"
+            "QFrame#selSep{background:#E3E6EA;border:none;}")
+        sh = QGraphicsDropShadowEffect(self.box)
+        sh.setBlurRadius(26)
+        sh.setOffset(0, 5)
+        sh.setColor(QColor(0, 0, 0, 55))
+        self.box.setGraphicsEffect(sh)
+        outer.addWidget(self.box)
+        self.v = QVBoxLayout(self.box)
+        self.v.setContentsMargins(8, 8, 8, 8)
+        self.v.setSpacing(1)
+        self.items = {}
+        self.order = []
+        self.build()
+        page.selection_changed.connect(self.update_counts)
+
+    def build(self):
+        clear_layout_widgets(self.v)
+        self.items, self.order = {}, []
+        for it in self.page.menu_entries():
+            if it is None:
+                s = QFrame()
+                s.setObjectName("selSep")
+                s.setFixedHeight(1)
+                wrap = QWidget()
+                wl = QVBoxLayout(wrap)
+                wl.setContentsMargins(6, 5, 6, 5)
+                wl.addWidget(s)
+                self.v.addWidget(wrap)
+                self.order.append(None)
+                continue
+            key, text, ic = it
+            b = QPushButton("  " + text)
+            b.setObjectName("selItem")
+            b.setIcon(icons.icon(ic, 22, "#111418"))
+            b.setIconSize(QSize(22, 22))
+            b.setCursor(Qt.PointingHandCursor)
+            b.setMinimumWidth(240)
+            b.setAccessibleName(text)
+            b.clicked.connect(lambda _=False, k=key: self.pick(k))
+            self.v.addWidget(b)
+            self.items[key] = b
+            self.order.append(key)
+        self.update_counts()
+        self.adjustSize()
+
+    def update_counts(self):
+        try:
+            ents = {it[0]: it for it in self.page.menu_entries() if it}
+        except RuntimeError:
+            return
+        if [k for k in self.order if k] != list(ents):
+            return self.build()
+        n = self.page.sel.count()
+        for k, b in self.items.items():
+            b.setText("  " + ents[k][1])
+            b.setAccessibleName(ents[k][1])
+            if k not in ("select_all", "unselect_all"):
+                b.setEnabled(n > 0 and (k != "stop" or bool(self.page.open_selected())))
+        self.adjustSize()
+
+    def labels(self):
+        return [None if k is None else self.items[k].accessibleName() for k in self.order]
+
+    def pick(self, k):
+        if k in ("select_all", "unselect_all"):
+            self.picked.emit(k)        # the menu stays: the counts below update live
+            return
+        pg = self.page                 # the menu deletes itself on close: call the page directly
+        self.close()
+        QTimer.singleShot(0, lambda: pg.on_menu(k))
+
+    def popup(self, gpos):
+        self.adjustSize()
+        scr = QGuiApplication.screenAt(gpos) or QGuiApplication.primaryScreen()
+        g = scr.availableGeometry()
+        x = min(gpos.x() - 14, g.right() - self.width())
+        y = min(gpos.y() - 10, g.bottom() - self.height())
+        self.move(max(g.left(), x), max(g.top(), y))
+        self.show()
+
+
+class DeleteDialog(QDialog):
+    """Confirm Delete Profile: lists the selected names; profiles that cannot be deleted are listed with why."""
+
+    def __init__(self, page, ok, refused):
+        super().__init__(page)
+        self.setWindowTitle("Delete profiles")
+        self.setModal(True)
+        self.ok_items, self.refused = ok, refused
+        v = QVBoxLayout(self)
+        v.setContentsMargins(24, 20, 24, 18)
+        v.setSpacing(12)
+        n = len(ok)
+        v.addWidget(label(f"Delete {n} profile{'s' if n != 1 else ''}?" if n else "Nothing can be deleted", size=21, bold=True))
+        if n:
+            v.addWidget(label("Ye profiles list se hatenge aur unka browser data folder disk se delete hoga "
+                              "(cookies, sign-in, history). Ye wapas nahi aayega.", wrap=True, size=14, color="#5B616B"))
+        self.names = QLabel("\n".join("\u2022  " + it["name"] for it in ok))
+        self.names.setObjectName("delNames")
+        self.names.setStyleSheet("QLabel#delNames{background:#F6F7F8;border:1px solid #E3E6EA;border-radius:10px;"
+                                 "padding:10px 14px;font-size:16px;font-weight:600;}")
+        self.names.setAccessibleName("Profiles to delete: " + ", ".join(it["name"] for it in ok))
+        v.addWidget(self.names)            # parented first: a parentless setVisible(True) would flash a window
+        self.names.setVisible(bool(ok))
+        if refused:
+            r = label("Delete nahi honge:\n" + "\n".join(f"\u2022  {it['name']}: {it['why']}" for it in refused),
+                      wrap=True, size=14, color="#C62828")
+            r.setAccessibleName("Not deleted: " + "; ".join(f"{it['name']}: {it['why']}" for it in refused))
+            v.addWidget(r)
+        h = QHBoxLayout()
+        h.addStretch(1)
+        self.cancel = button("Cancel", "plain")
+        self.cancel.clicked.connect(self.reject)
+        h.addWidget(self.cancel)
+        self.delete = QPushButton(f"Delete ({n})" if n else "Delete")
+        self.delete.setObjectName("danger")
+        self.delete.setCursor(Qt.PointingHandCursor)
+        self.delete.setStyleSheet("QPushButton#danger{background:#D93025;color:white;border:none;border-radius:9px;"
+                                  "padding:9px 20px;font-size:15px;font-weight:600;}"
+                                  "QPushButton#danger:disabled{background:#F2B8B3;}")
+        self.delete.setEnabled(bool(n))
+        self.delete.clicked.connect(self.accept)
+        h.addWidget(self.delete)
+        v.addLayout(h)
+        self.cancel.setDefault(True)
+        self.setMinimumWidth(440)
 
 
 class ProfileCard(Selectable, AlertPulse, QFrame):
@@ -126,6 +409,11 @@ class ProfileCard(Selectable, AlertPulse, QFrame):
         v.setContentsMargins(16, 12, 16, 14)
         v.setSpacing(8)
         top = QHBoxLayout()
+        top.setSpacing(6)
+        cb, num = self._make_sel_cells()
+        top.addWidget(cb, 0, Qt.AlignVCenter)
+        num.setFixedWidth(22)
+        top.addWidget(num, 0, Qt.AlignVCenter)
         self.name = label(p.name, size=21, bold=True)
         self.name.setToolTip(f"{p.browser_name} • {p.email or 'not signed in'} • {p.data_dir if p.managed else p.directory}")
         top.addWidget(self.name, 1)
@@ -178,6 +466,7 @@ class ProfileCard(Selectable, AlertPulse, QFrame):
             self.role.setAccessibleName(f"Team role {self.p.name}: worker {role}")
         self.role.setVisible(bool(role))
         self.show_result()
+        self.update_sel()
         hs = c.hello.status(self.p.tag)
         if hs in ("pending", "check", "sending", "failed"):
             # referral signup not complete until its 'Hi' is confirmed (Retry in the ••• menu when it failed)
@@ -263,6 +552,9 @@ class ProfileRow(Selectable, AlertPulse, QFrame):
         h = QHBoxLayout(self)
         h.setContentsMargins(16, 10, 16, 10)
         h.setSpacing(16)
+        cb, num = self._make_sel_cells()
+        h.addWidget(cb)
+        h.addWidget(num)
         self.prev = Preview()
         self.prev.setFixedSize(120, 72)
         self.prev.setMinimumHeight(72)
@@ -298,6 +590,7 @@ class ProfileRow(Selectable, AlertPulse, QFrame):
         self.setObjectName("cardSel" if self.selected() else ("cardAlert" if s == "Needs reply" else "card"))
         self.set_pulse(s == "Needs reply" and not self.selected())
         self.show_result()
+        self.update_sel()
         self._a11y()
         self.style().unpolish(self)
         self.style().polish(self)
@@ -312,22 +605,27 @@ def short_browser(name):
     return name
 
 
-USAGE_W = 216           # Closed tab 'Usage left' column: fits 'Daily 100% · Monthly 100%' at 15px
-ACTION_W = 140          # Closed tab Launch button / Action header (was 166: room for Usage left on the default window)
+USAGE_W = 200           # Closed tab 'Usage left' column: fits the compact 'D 100%  M 100%' pill + 'Checked 11:52 PM · 10 Dec'
+ACTION_W = 64           # Closed tab Action column: the small square lime Play button
+NAME_W = 170
+SEL_W = 22 + 12 + 26    # checkbox + spacing + row number
 
 
-class ClosedRow(QFrame):
-    """One row of the Closed tab: Profile, Last Project, Last Used, Usage left, Launch (opens the profile with its saved
-    browser + data folder)."""
+class ClosedRow(Selectable, QFrame):
+    """One row of the Closed tab: [checkbox] [row #] [avatar] [star] Profile, Last Project, Last Used, Usage left,
+    Action (a small lime Play: opens the profile with its saved browser + data folder)."""
 
     def __init__(self, page, p, last=False):
         super().__init__()
         self.page, self.p = page, p
+        self._last = last
         self.setObjectName("closedRow")
-        self.setStyleSheet("QFrame#closedRow{background:white;border:none;" + ("" if last else "border-bottom:1px solid #E3E6EA;") + "}")
         h = QHBoxLayout(self)
-        h.setContentsMargins(26, 10, 26, 10)
-        h.setSpacing(14)
+        h.setContentsMargins(18, 10, 22, 10)
+        h.setSpacing(12)
+        cb, num = self._make_sel_cells()
+        h.addWidget(cb)
+        h.addWidget(num)
         av = QLabel()
         av.setPixmap(icons.pixmap("user", 22, "#5B616B"))
         av.setFixedSize(38, 38)
@@ -342,10 +640,18 @@ class ClosedRow(QFrame):
         self.pin.setAccessibleName(("Unpin " if pinned else "Pin ") + p.name)
         self.pin.clicked.connect(self.toggle_pin)
         h.addWidget(self.pin)
+        nv = QVBoxLayout()
+        nv.setSpacing(2)
         self.name = label(p.name, size=18, bold=True)
         self.name.setToolTip(p.email or "")
-        self.name.setFixedWidth(170)
-        h.addWidget(self.name)
+        self.name.setFixedWidth(NAME_W)
+        nv.addWidget(self.name)
+        # result of a menu action on this closed profile (Check Usage / Limit: Closed, Install Hark Bridge progress)
+        res = self._make_result_row()
+        res.setFixedWidth(NAME_W)
+        self.badge.setStyleSheet("font-size:12px")
+        nv.addWidget(res)
+        h.addLayout(nv)
         # Last Project: exactly the Get Note reply Live Multi-View shows for this profile (its newest valid saved
         # note, looked up by the profile ID: no browser / active tab needed); '—' when it has none
         self.proj = label("", size=16)
@@ -362,14 +668,13 @@ class ClosedRow(QFrame):
         self._used = None
         self.refresh_used()
         # Usage left: the last saved bridge reading of THIS profile ID (usage.json), the same 'left' numbers the Open
-        # card showed, pill coloured by the same rule; 'Checked <time>' below; '—' when it has no saved reading
+        # card showed, compact pill (sun D / calendar M) coloured by the same rule; 'Checked <time>' below
         self.uwrap = QWidget()
         self.uwrap.setFixedWidth(USAGE_W)
         uv = QVBoxLayout(self.uwrap)
         uv.setContentsMargins(0, 0, 0, 0)
         uv.setSpacing(3)
-        self.upill = QLabel()
-        self.upill.setObjectName("closedUsage")
+        self.upill = UsagePill()
         self.uchk = QLabel()
         self.uchk.setObjectName("closedUsageChecked")
         self.uchk.setStyleSheet("font-size:14px;color:#8A9099;background:transparent;")
@@ -380,18 +685,45 @@ class ClosedRow(QFrame):
         h.addWidget(self.uwrap, 0, Qt.AlignVCenter)
         self._usage = None
         self.refresh_usage()
-        self.action = button("Launch", "primary", "play", 16)
-        self.action.setMinimumSize(ACTION_W, 40)
-        self.action.setStyleSheet("font-size:17px;")
+        # Action: a small square lime Play (the existing Launch path)
+        aw = QWidget()
+        aw.setFixedWidth(ACTION_W)
+        al = QHBoxLayout(aw)
+        al.setContentsMargins(0, 0, 0, 0)
+        self.action = QPushButton()
+        self.action.setObjectName("playBtn")
+        self.action.setIcon(icons.icon("playfill", 18, "#111418"))
+        self.action.setIconSize(QSize(18, 18))
+        self.action.setFixedSize(46, 40)
+        self.action.setCursor(Qt.PointingHandCursor)
+        self.action.setStyleSheet("QPushButton#playBtn{background:#9BEA2C;border:none;border-radius:8px;}"
+                                  "QPushButton#playBtn:hover{background:#8FE01F;}"
+                                  "QPushButton#playBtn:pressed{background:#7ccc12;}"
+                                  "QPushButton#playBtn:disabled{background:#EAF8D2;}")
+        self.action.setToolTip(f"Play: {p.name} kholein")
+        self.action.setAccessibleName(f"Play {p.name}")
         self.action.clicked.connect(self.launch)
-        h.addWidget(self.action, 0, Qt.AlignLeft)
+        al.addWidget(self.action, 0, Qt.AlignCenter)
+        h.addWidget(aw)
+        self.update_sel()
 
     mouseDoubleClickEvent = ProfileCard.mouseDoubleClickEvent
+
+    def _a11y(self):
+        self.setAccessibleName(f"Closed row {self.p.name}" + (" (selected)" if self.selected() else ""))
+
+    def update_sel(self):
+        Selectable.update_sel(self)
+        sel = self.selected()
+        self.setStyleSheet("QFrame#closedRow{background:" + (LIME_SEL if sel else "white") + ";border:none;"
+                           + ("" if self._last else "border-bottom:1px solid #E3E6EA;") + "}")
+        self._a11y()
 
     def launch(self):
         self._launch_t = time.time()
         self.action.setEnabled(False)
-        self.action.setText("Opening…")
+        self.action.setAccessibleName(f"Opening {self.p.name}\u2026")
+        self.action.setToolTip("Opening\u2026")
         self.page.ctl.launch(self.p)
 
     def refresh(self):
@@ -399,9 +731,11 @@ class ClosedRow(QFrame):
         self.refresh_note()
         self.refresh_used()
         self.refresh_usage()
+        self.update_sel()
         if not self.action.isEnabled() and time.time() - getattr(self, "_launch_t", 0) > 20:
             self.action.setEnabled(True)
-            self.action.setText("Launch")
+            self.action.setAccessibleName(f"Play {self.p.name}")
+            self.action.setToolTip(f"Play: {self.p.name} kholein")
 
     def refresh_used(self):
         ts, src = self.page.ctl.notes.closed(self.p.tag)
@@ -429,18 +763,18 @@ class ClosedRow(QFrame):
         self._usage = key
         text, chk = u.closed_text(self.p.tag), u.checked_text(self.p.tag)
         if u.has(self.p.tag):
-            bg, fg = usage_colors(*u.left(self.p.tag))
-            self.upill.setStyleSheet(f"QLabel#closedUsage{{background:{bg};color:{fg};border-radius:9px;font-size:15px;"
-                                     f"font-weight:600;padding:3px 8px;}}")
+            d, m = u.left(self.p.tag)
+            bg, fg = usage_colors(d, m)
+            self.upill.set_values(d, m, bg, fg)
             tip = "\n".join(f"{a}: {b}" for a, b in u.details(self.p.tag))
         else:
-            self.upill.setStyleSheet("QLabel#closedUsage{background:transparent;color:#9AA0A8;font-size:17px;padding:0;}")
+            self.upill.set_empty()
             tip = "\u2014  Is profile ki koi usage reading save nahi hai (browser khol kar usage check hone par save hogi)."
-        self.upill.setText(text)
         self.uchk.setText(chk)
         self.uchk.setVisible(bool(chk))
         self.uwrap.setToolTip(tip + f"\nProfile ID: {self.p.tag}")
-        self.upill.setAccessibleName(f"Usage left {self.p.name}: {text}" + (f", {chk}" if chk else ""))
+        self.upill.setAccessibleName(f"Usage left {self.p.name}: {text}" + (f" ({self.upill.text()})" if u.has(self.p.tag) else "")
+                                     + (f", {chk}" if chk else ""))
 
     def refresh_note(self):
         n = self.page.ctl.notes.latest(self.p.tag)
@@ -608,12 +942,21 @@ class ProfilesPage(QWidget):
     install_bridge = Signal(str)
     open_view = Signal(str)   # profile dir -> show its live browser window inside the Manager
     open_multiview = Signal()
+    selection_changed = Signal()
+
+    @property
+    def selected(self):
+        """Profile dirs selected (checkbox / drag / click / right-click) among the visible rows."""
+        return self.sel.keys
 
     def __init__(self, ctl):
         super().__init__()
         self.ctl = ctl
         self.items = {}
-        self.selected = set()      # profile dirs highlighted (drag / click / right-click)
+        self.sel = multiselect.Selection()   # visible order + selected keys (current tab + search filter only)
+        self._menu = None
+        self._usage_wait = {}      # profile dir -> time its Check Usage was queued (menu)
+        self._stopping = set()     # profile dirs whose Stop Browser is running
         self.results = {}          # profile dir -> (kind, text, detail) shown on its card
         self._drag = None
         self._checks = {}          # check id -> profile dir (waiting for the bridge)
@@ -625,6 +968,8 @@ class ProfilesPage(QWidget):
         ctl.limit_result.connect(self.on_limit)
         ctl.refresh_progress.connect(self.on_refresh_progress)
         ctl.refresh_done.connect(self.on_refresh_done)
+        ctl.stop_done.connect(self.on_stop_done)
+        ctl.delete_done.connect(self.on_delete_done)
         v = QVBoxLayout(self)
         v.setContentsMargins(24, 22, 24, 10)
         v.setSpacing(18)
@@ -721,6 +1066,18 @@ class ProfilesPage(QWidget):
         self.mvbtn = mv
         self.sel_label = label("", size=16)
         self.sel_label.setAccessibleName("Selection count")
+        # Open tab: master checkbox (the Closed tab has it in its table header)
+        self.master_open = CheckBox(master=True)
+        self.master_open.setToolTip("Sab visible profiles select / unselect")
+        self.master_open.setAccessibleName("Select all visible profiles")
+        self.master_open.clicked.connect(self.master_click)
+        self.selbox = QWidget()
+        sbl = QHBoxLayout(self.selbox)
+        sbl.setContentsMargins(4, 0, 0, 0)
+        sbl.setSpacing(10)
+        sbl.addWidget(self.master_open)
+        sbl.addWidget(self.sel_label, 1)
+        self.master_closed = None
         self._bar_narrow = None
         self._layout_bar(False)
         v.addLayout(self.bar)
@@ -917,6 +1274,9 @@ class ProfilesPage(QWidget):
         self.filter.setVisible(t == "open")
         self.seg.setVisible(t == "open")
         self.mvbtn.setVisible(t == "open")
+        self.master_open.setVisible(t == "open")
+        if self._menu is not None:
+            self._close_menu()
         self.rebuild()
 
     def is_open(self, p):
@@ -973,7 +1333,9 @@ class ProfilesPage(QWidget):
         ps = self.visible_profiles()
         self._sig = (self.tab, [p.directory for p in ps])
         self.update_counts()
-        self.selected &= {p.directory for p in ps} if self.tab == "open" else set()
+        self.sel.set_visible([p.directory for p in ps])     # selection = visible rows of this tab + filter only
+        self._shown_sel = set(self.selected)                 # the new rows are drawn with it
+        self.master_closed = None
         self._sel_text()
         self._cent_banner()
         if self.tab == "closed":
@@ -990,6 +1352,7 @@ class ProfilesPage(QWidget):
                 self.grid.addWidget(w, r, c)
             self.items[p.directory] = w
             w.refresh()
+        self._sel_text()
         if not ps:
             self.grid.addWidget(label("Koi profile khula nahi. Closed tab se Launch karein." if self.tab == "open" and not self.search.text().strip() else "Koi profile nahi mila.", obj="muted"), 0, 0)
         ncols = self.cols if mode == "grid" else 1
@@ -1051,15 +1414,24 @@ class ProfilesPage(QWidget):
         head.setObjectName("closedHead")
         head.setStyleSheet("QFrame#closedHead{background:#F3F4F5;border:none;border-bottom:1px solid #E3E6EA;border-top-left-radius:13px;border-top-right-radius:13px;}")
         hh = QHBoxLayout(head)
-        hh.setContentsMargins(26, 12, 26, 12)
-        hh.setSpacing(14)
+        hh.setContentsMargins(18, 12, 22, 12)
+        hh.setSpacing(12)
+        self.master_closed = CheckBox(master=True)
+        self.master_closed.setToolTip("Sab visible (search filter ke mutabiq) profiles select / unselect")
+        self.master_closed.setAccessibleName("Select all visible closed profiles")
+        self.master_closed.clicked.connect(self.master_click)
+        hh.addWidget(self.master_closed)
+        num_sp = QLabel()
+        num_sp.setFixedWidth(26)
+        hh.addWidget(num_sp)
         sp = QLabel()
         sp.setFixedWidth(38)
+        hh.addWidget(sp)
         pin_sp = QLabel()
         pin_sp.setFixedWidth(30)
         hh.addWidget(pin_sp)
         l_prof = label("Profile", size=17, bold=True)
-        l_prof.setFixedWidth(170)
+        l_prof.setFixedWidth(NAME_W)
         hh.addWidget(l_prof)
         hh.addWidget(label("Last Project", size=17, bold=True), 1)
         l_br = label("Last Used", size=17, bold=True)
@@ -1070,8 +1442,8 @@ class ProfilesPage(QWidget):
         hh.addWidget(l_us)
         l_act = label("Action", size=17, bold=True)
         l_act.setFixedWidth(ACTION_W)
+        l_act.setAlignment(Qt.AlignCenter)
         hh.addWidget(l_act)
-        hh.insertWidget(0, sp)
         tv.addWidget(head)
         for i, p in enumerate(ps):
             r = ClosedRow(self, p, last=(i == len(ps) - 1))
@@ -1083,6 +1455,7 @@ class ProfilesPage(QWidget):
             tv.addWidget(e)
         self.grid.addWidget(tbl, 0, 0)
         self.grid.setRowStretch(self.grid.rowCount(), 1)
+        self._sel_text()
 
     def refresh(self):
         if (self.tab, [p.directory for p in self.visible_profiles()]) != getattr(self, "_sig", None):
@@ -1106,7 +1479,7 @@ class ProfilesPage(QWidget):
         if narrow == self._bar_narrow:
             return
         self._bar_narrow = narrow
-        for w in (self.search, self.bfilter, self.filter, self.seg, self.addbtn, self.sel_label, self.mvbtn):
+        for w in (self.search, self.bfilter, self.filter, self.seg, self.addbtn, self.selbox, self.mvbtn):
             self.bar.removeWidget(w)
         for c in range(7):
             self.bar.setColumnStretch(c, 0)
@@ -1114,7 +1487,7 @@ class ProfilesPage(QWidget):
             self.bar.addWidget(self.search, 0, 0, 1, 5)
             self.bar.addWidget(self.filter, 1, 0)
             self.bar.addWidget(self.seg, 1, 1)
-            self.bar.addWidget(self.sel_label, 1, 2)
+            self.bar.addWidget(self.selbox, 1, 2)
             self.bar.addWidget(self.mvbtn, 1, 3)
             self.bar.addWidget(self.addbtn, 1, 4)
             self.bar.setColumnStretch(0, 1)
@@ -1123,7 +1496,7 @@ class ProfilesPage(QWidget):
             self.bar.addWidget(self.search, 0, 0, 1, 2)
             self.bar.addWidget(self.filter, 0, 2)
             self.bar.addWidget(self.seg, 0, 3)
-            self.bar.addWidget(self.sel_label, 0, 4)
+            self.bar.addWidget(self.selbox, 0, 4)
             self.bar.addWidget(self.mvbtn, 0, 5)
             self.bar.addWidget(self.addbtn, 0, 6)
             self.bar.setColumnStretch(0, 3)
@@ -1144,7 +1517,7 @@ class ProfilesPage(QWidget):
             self._update_cols()
         if obj is self.holder and e.type() in (QEvent.Resize, QEvent.LayoutRequest) and getattr(self, "overlay", None):
             QTimer.singleShot(0, self.overlay.relayout)
-        if obj is self.holder and self.tab == "open":
+        if obj is self.holder:
             t = e.type()
             if t == QEvent.MouseButtonPress and e.button() == Qt.LeftButton:
                 self.drag_press(e.globalPosition().toPoint(), None, e.modifiers())
@@ -1159,7 +1532,7 @@ class ProfilesPage(QWidget):
 
     # a drag may also start in the page margin next to the cards
     def _in_cards_area(self, e):
-        return self.tab == "open" and e.position().y() >= self.scroll.geometry().top()
+        return e.position().y() >= self.scroll.geometry().top()
 
     def mousePressEvent(self, e):
         if e.button() == Qt.LeftButton and self._in_cards_area(e):
@@ -1179,11 +1552,30 @@ class ProfilesPage(QWidget):
             return e.accept()
         super().mouseReleaseEvent(e)
 
-    # ---------- selection ----------
-    def drag_press(self, gpos, item, mods):
-        ctrl = bool(mods & (Qt.ControlModifier | Qt.ShiftModifier))
-        self._drag = {"o": self.holder.mapFromGlobal(gpos), "item": item, "ctrl": ctrl, "moved": False,
-                      "base": set(self.selected) if ctrl else set()}
+    # ---------- selection (v1.0.16: checkboxes, master tri-state, drag range, Ctrl / Shift click) ----------
+    def _row_rect(self, w):
+        return QRect(w.mapTo(self.holder, QPoint(0, 0)), w.size())
+
+    def _row_at(self, pt):
+        """The visible row / card under a holder point; for a table row (Closed) the nearest row by height."""
+        rows = [(k, self._row_rect(self.items[k])) for k in self.sel.order if k in self.items]
+        for k, r in rows:
+            if r.contains(pt):
+                return k
+        if self.tab == "closed" and rows:
+            if pt.y() < rows[0][1].top():
+                return rows[0][0]
+            if pt.y() > rows[-1][1].bottom():
+                return rows[-1][0]
+        return None
+
+    def drag_press(self, gpos, item, mods, on_cb=False):
+        ctrl = bool(mods & Qt.ControlModifier)
+        shift = bool(mods & Qt.ShiftModifier)
+        o = self.holder.mapFromGlobal(gpos)
+        start = item.p.directory if item is not None else (self._row_at(o) if self.tab == "closed" else None)
+        self._drag = {"o": o, "item": item, "ctrl": ctrl, "shift": shift, "cb": on_cb, "moved": False, "start": start,
+                      "base": set(self.selected) if (ctrl or on_cb) else set()}
 
     def drag_move(self, gpos):
         d = self._drag
@@ -1193,17 +1585,27 @@ class ProfilesPage(QWidget):
         if not d["moved"] and (pt - d["o"]).manhattanLength() < 8:
             return
         d["moved"] = True
+        if self.tab == "closed":
+            # table rows: everything between the row the drag started on and the row under the mouse
+            cur = self._row_at(pt)
+            if d["start"] and cur:
+                self.set_selection(self.sel.drag(d["base"], d["start"], cur))
+            return
         r = QRect(d["o"], pt).normalized()
         self.band.setGeometry(r.intersected(self.holder.rect()))
         self.band.show()
         self.band.raise_()
-        hit = {k for k, w in self.items.items() if isinstance(w, (ProfileCard, ProfileRow)) and w.geometry().intersects(r)}
+        hit = {k for k, w in self.items.items() if isinstance(w, (ProfileCard, ProfileRow)) and self._row_rect(w).intersects(r)}
         self.set_selection(d["base"] | hit)
 
     def drag_release(self, gpos):
         d, self._drag = self._drag, None
         self.band.hide()
-        if not d or d["moved"]:
+        if not d:
+            return
+        if d["moved"]:
+            if d["start"]:
+                self.sel.anchor = d["start"]
             return
         it = d["item"]
         if it is None:
@@ -1211,35 +1613,176 @@ class ProfilesPage(QWidget):
                 self.set_selection(set())
             return
         k = it.p.directory
-        if d["ctrl"]:
-            self.set_selection(self.selected ^ {k})
+        if d["shift"]:
+            self.set_selection(self.sel.shift_to(k, add=d["ctrl"] or d["cb"]))
+        elif d["ctrl"] or d["cb"]:
+            self.set_selection(self.selected ^ {k}, anchor=k)
         else:
-            self.set_selection({k})
+            self.set_selection({k}, anchor=k)
 
-    def set_selection(self, dirs):
-        dirs = {k for k in dirs if k in self.items and isinstance(self.items[k], (ProfileCard, ProfileRow))}
-        if dirs == self.selected:
+    def set_selection(self, dirs, anchor=None):
+        dirs = {k for k in dirs if k in self.items and isinstance(self.items[k], (ProfileCard, ProfileRow, ClosedRow))}
+        if anchor is not None:
+            self.sel.anchor = anchor
+        self.sel.set(dirs)
+        if self.selected == getattr(self, "_shown_sel", None):
             return
-        self.selected = dirs
+        self._shown_sel = set(self.selected)
         for k, w in self.items.items():
             if isinstance(w, (ProfileCard, ProfileRow)):
                 w.refresh()
+            elif isinstance(w, ClosedRow):
+                w.update_sel()
         self._sel_text()
+        self.selection_changed.emit()
+
+    def master_click(self):
+        self.set_selection(set() if self.sel.state() == multiselect.ALL else set(self.sel.order))
+
+    def select_all_visible(self):
+        self.set_selection(set(self.sel.order))
 
     def _sel_text(self):
         n = len(self.selected)
         self.sel_label.setText(f"{n} selected" if n else "")
+        st = self.sel.state()
+        for m in (self.master_open, self.master_closed):
+            try:
+                if m is not None:
+                    m.set_state(st)
+                    m.setAccessibleName(f"Select all visible profiles ({st})")
+            except RuntimeError:      # the old table header was deleted by a rebuild
+                pass
+
+    # ---------- right-click menu ----------
+    def open_selected(self):
+        """Selected profiles whose browser runs (Stop Browser applies to these)."""
+        return [k for k in sorted(self.selected) if self.ctl.windows.get(k) or k in self.ctl.embedded]
+
+    def menu_entries(self):
+        return multiselect.menu_items(len(self.selected), self.tab, len(self.open_selected()))
 
     def selection_menu(self, gpos):
-        n = len(self.selected)
-        if not n:
+        if not self.selected:
             return
-        m = QMenu(self)
-        dirs = sorted(self.selected)
-        # close the menu first, then run (also when the item is pressed through accessibility)
-        m.addAction("Check Limit", lambda: (m.close(), QTimer.singleShot(0, lambda: self.run_check(dirs))))
-        m.addAction("Install Hark Bridge", lambda: (m.close(), QTimer.singleShot(0, lambda: self.run_install(dirs))))
-        m.exec(gpos)
+        self._close_menu()
+        m = SelectionMenu(self)
+        m.picked.connect(self.on_menu)
+        m.destroyed.connect(lambda *_: setattr(self, "_menu", None))
+        self._menu = m
+        m.popup(gpos)
+
+    def _close_menu(self):
+        try:
+            if self._menu is not None:
+                self._menu.close()
+        except RuntimeError:
+            pass
+        self._menu = None
+
+    def on_menu(self, key):
+        dirs = [k for k in self.sel.order if k in self.selected]
+        if key == "select_all":
+            self.select_all_visible()
+        elif key == "unselect_all":
+            self.set_selection(set())
+        elif key == "usage":
+            self.run_usage(dirs)
+        elif key == "limit":
+            self.run_check(dirs)
+        elif key == "install":
+            self.run_install(dirs)
+        elif key == "stop":
+            self.stop_browsers(dirs)
+        elif key == "delete":
+            self.confirm_delete(dirs)
+
+    # ---------- Check Usage (the existing read-only usage check, per selected profile) ----------
+    def run_usage(self, dirs):
+        for k in dirs:
+            p = self.ctl.profile(k)
+            if not p:
+                continue
+            if not (self.ctl.windows.get(k) or k in self.ctl.embedded):
+                self.set_result(k, "info", "Closed", "Check Usage: Not checked")
+                continue
+            if self.ctl.is_planner(p):
+                self.set_result(k, "info", "Planner (ChatGPT)", "Hark usage check skip")
+                continue
+            self._usage_wait[k] = time.time()
+            self.ctl.usage_check(p, "menu Check Usage")
+            self.set_result(k, "run", "Checking usage\u2026", "Bridge se reading")
+        if self._usage_wait:
+            QTimer.singleShot(1000, self._usage_tick)
+
+    def _usage_tick(self):
+        now = time.time()
+        for k, t0 in list(self._usage_wait.items()):
+            p = self.ctl.profile(k)
+            if not p:
+                self._usage_wait.pop(k, None)
+                continue
+            r = self.ctl.usage.get(p.tag)
+            if (r.get("checked") or 0) >= t0 and self.ctl.usage.has(p.tag):
+                d, m = self.ctl.usage.left(p.tag)
+                self._usage_wait.pop(k, None)
+                self.set_result(k, "ok", "Usage updated", f"D {d}% \u00b7 M {m}% left")
+            elif (r.get("failed") or 0) >= t0:
+                self._usage_wait.pop(k, None)
+                self.set_result(k, "fail", "No usage reading", r.get("fail_why") or "")
+            elif now - t0 > 75:
+                self._usage_wait.pop(k, None)
+                self.set_result(k, "fail", "No answer", "Check Usage: bridge ne jawab nahi diya")
+        if self._usage_wait:
+            QTimer.singleShot(1000, self._usage_tick)
+
+    # ---------- Stop Browser (Open tab menu): only that profile's own Cent ----------
+    def stop_browsers(self, dirs):
+        for k in dirs:
+            p = self.ctl.profile(k)
+            if not p or k in self._stopping:
+                continue
+            if not (self.ctl.windows.get(k) or k in self.ctl.embedded):
+                continue
+            self._stopping.add(k)
+            self.set_result(k, "run", "Stopping\u2026", "Sirf is profile ka browser band ho raha hai")
+            self.ctl.stop_profile(p)
+
+    def on_stop_done(self, k, ok, msg):
+        self._stopping.discard(k)
+        self.ctl.refresh_windows()        # the last window is gone: Last Used saved, the row moves to Closed
+        if ok:
+            self.results.pop(k, None)     # a closed row starts clean
+            config.log(f"stop browser {k}: {msg}")
+        else:
+            self.set_result(k, "fail", "Stop failed", msg)
+        self.refresh()
+
+    # ---------- Delete Profile ----------
+    def confirm_delete(self, dirs):
+        ok, refused = self.ctl.plan_delete(dirs)
+        dlg = DeleteDialog(self, ok, refused)
+        self._del_dlg = dlg
+        dlg.accepted.connect(lambda: self._do_delete([it["key"] for it in ok]))
+        dlg.finished.connect(lambda *_: setattr(self, "_del_dlg", None))
+        dlg.open()
+        return dlg
+
+    def _do_delete(self, keys):
+        if not keys:
+            return
+        self.sel_label.setText(f"Deleting {len(keys)}\u2026")
+        self.ctl.delete_profiles(keys)
+
+    def on_delete_done(self, done, refused):
+        for it in done:
+            self.results.pop(it["key"], None)
+        for it in refused:
+            self.set_result(it["key"], "fail", "Not deleted", it["why"])
+        self.rebuild()
+        msg = f"Deleted {len(done)}" + (f" \u00b7 {len(refused)} not deleted" if refused else "")
+        self.sel_label.setText(msg)
+        self.last_delete = {"done": done, "refused": refused}
 
     def set_result(self, k, kind, text, sub):
         self.results[k] = (kind, text, sub)

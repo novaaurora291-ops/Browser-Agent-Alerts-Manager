@@ -7,7 +7,7 @@ ALERT_GRACE = 15  # an alert Hark no longer shows as waiting (live DOM) is clear
 
 from PySide6.QtCore import QObject, QTimer, Signal
 
-from . import chrome, notify, config, repo_team
+from . import chrome, notify, config, repo_team, multiselect
 from .alerts import AlertStore
 from .bridge import Bridge
 from .get_note import NoteRequests
@@ -75,10 +75,14 @@ class Controller(QObject):
     dispatch_update = Signal(str, dict)  # dispatch id, record
     refresh_progress = Signal(int, int)  # profiles fully answered, profiles asked (Profiles page Refresh)
     refresh_done = Signal(dict)          # profile_dir -> {"vpn", "activity", "limit"}: fresh value or "unknown"
+    stop_done = Signal(str, bool, str)   # profile_dir, closed, detail (Stop button: that profile's own Cent only)
+    delete_done = Signal(list, list)     # deleted [{key, name, ...}], refused / failed [{key, name, why}]
+    _del_finish = Signal(list, list)     # worker thread -> UI thread: folders removed / refused
 
     def __init__(self):
         super().__init__()
         self.settings = Settings()
+        self._del_finish.connect(self._finish_delete)
         self.alerts = AlertStore()
         self.bridge = Bridge()
         self.bridge.ext_version = EXT_VERSION
@@ -769,6 +773,147 @@ class Controller(QObject):
                 chrome.set_profile_name(q.data_dir, q.name)
             except Exception as e:
                 log(f"profile name {q.directory}: {e}")
+
+    # ---------- v1.0.16: Stop one profile / Delete profiles ----------
+    def profile_running(self, p):
+        """The profile's browser runs: a window of it is seen / docked, or a Cent process has its user-data-dir."""
+        if self.windows.get(p.directory) or p.directory in self.embedded:
+            return True
+        return bool(multiselect.pid_tree(multiselect.snapshot(), p.data_dir, self.cent_exe())[0])
+
+    def stop_profile(self, p, grace=6.0):
+        """Stop: close ONLY this profile's Cent (its own --user-data-dir process tree, never another Cent instance).
+        Its windows get WM_CLOSE first (a clean exit); whatever still runs after `grace` seconds is ended. The
+        Manager then sees the last window go (Last Used saved as on a normal close) and the row moves to Closed."""
+        k = p.directory
+        exe = self.cent_exe()
+        hosted = self.embedded.get(k)
+
+        def run():
+            ok, msg = False, ""
+            try:
+                pids, roots = multiselect.pid_tree(multiselect.snapshot(), p.data_dir, exe)
+                log(f"stop {p.tag}: {len(pids)} process(es) of {p.data_dir} (browser pid {sorted(roots)})")
+                if not pids:
+                    ok, msg = True, "already closed"
+                else:
+                    try:
+                        import win32gui
+                        import win32process
+                        import win32con
+                        hw = []
+
+                        def cb(h, _):
+                            try:
+                                if win32gui.GetClassName(h) == "Chrome_WidgetWin_1" and \
+                                        win32process.GetWindowThreadProcessId(h)[1] in roots:
+                                    hw.append(h)
+                            except Exception:
+                                pass
+                            return True
+                        win32gui.EnumWindows(cb, None)
+                        if hosted and chrome.is_window(hosted):
+                            hw.append(hosted)
+                        for h in hw:
+                            win32gui.PostMessage(h, win32con.WM_CLOSE, 0, 0)
+                    except Exception as e:
+                        log(f"stop {p.tag}: WM_CLOSE {e}")
+                    import psutil
+                    end = time.time() + grace
+                    while time.time() < end and any(psutil.pid_exists(x) for x in roots):
+                        time.sleep(0.3)
+                    left = [x for x in pids if psutil.pid_exists(x)]
+                    forced = False
+                    if left:
+                        # re-read the tree: only processes that STILL carry this user-data-dir (no reused PIDs)
+                        now, _ = multiselect.pid_tree(multiselect.snapshot(), p.data_dir, exe)
+                        for x in sorted(now):
+                            try:
+                                psutil.Process(x).kill()
+                                forced = True
+                            except Exception:
+                                pass
+                        end = time.time() + 10
+                        while time.time() < end and multiselect.pid_tree(multiselect.snapshot(), p.data_dir, exe)[0]:
+                            time.sleep(0.3)
+                    still = multiselect.pid_tree(multiselect.snapshot(), p.data_dir, exe)[0]
+                    if forced and not still:
+                        multiselect.mark_clean_exit(p.data_dir)
+                    ok = not still
+                    msg = ("closed" + (" (ended)" if forced else "")) if ok else f"{len(still)} process(es) still running"
+                log(f"stop {p.tag}: {msg}")
+            except Exception as e:
+                msg = f"stop failed: {e}"
+                log(f"stop {p.tag}: {e}")
+            self.stop_done.emit(k, ok, msg)
+        threading.Thread(target=run, daemon=True).start()
+
+    def delete_roots(self):
+        """The tool's own BrowserProfiles folder(s): Delete never touches a folder outside them."""
+        return [config.browser_profiles_dir(), os.path.join(config.LOCALDATA, "BrowserProfiles")]
+
+    def plan_delete(self, dirs):
+        ps = [self.profile(k) for k in dirs]
+        items = [{"key": p.directory, "tag": p.tag, "name": p.name, "data_dir": p.data_dir} for p in ps if p]
+        pid, wids = self.team_profile_ids()
+        protected = {x for x in [pid] + list(wids) if x}
+        return multiselect.plan_delete(items, self.delete_roots(), lambda it: self.profile_running(self.profile(it["key"])),
+                                       protected)
+
+    def delete_profiles(self, dirs, background=True):
+        """Delete exactly these profiles (after the user confirmed): each one is re-checked (inside BrowserProfiles,
+        no link / junction, not running), its OWN data folder is removed from disk (worker thread), then its entries:
+        settings (managed profile, alias, hidden), usage / notes + Last Used / setup / 'Hi' state keyed by its ID,
+        its alerts. delete_done reports what was deleted and what was refused (with the reason)."""
+        ok, refused = self.plan_delete(dirs)
+        roots = self.delete_roots()
+
+        def run():
+            done = []
+            for it in ok:
+                why = multiselect.delete_folder(it["data_dir"], roots)
+                if why:
+                    refused.append(dict(it, why=why))
+                    log(f"delete {it['tag']}: folder NOT deleted ({why})")
+                    continue
+                done.append(it)
+                log(f"delete {it['tag']} '{it['name']}': folder removed {it['data_dir']}")
+            self._del_finish.emit(done, refused)
+        if background:
+            threading.Thread(target=run, daemon=True).start()
+        else:
+            run()
+
+    def _finish_delete(self, done, refused):
+        if done:
+            tags = [it["tag"] for it in done]
+            keys = [it["key"] for it in done]
+            multiselect.purge_settings(self.settings.data, tags, keys)
+            self.settings.save()
+            for store in (self.usage, self.notes, self.hello):
+                if any(t in store.data for t in tags):
+                    for t in tags:
+                        store.data.pop(t, None)
+                    store.save()
+            with self.setup_state.lock:
+                if any(t in self.setup_state.data for t in tags):
+                    for t in tags:
+                        self.setup_state.data.pop(t, None)
+                    self.setup_state.save()
+            n = len(self.alerts.alerts)
+            self.alerts.alerts = [a for a in self.alerts.alerts if a.get("profile_dir") not in keys]
+            if len(self.alerts.alerts) != n:
+                self.alerts.save()
+            for k in keys:
+                self.windows.pop(k, None)
+                self.state.pop(k, None)
+                self.previews.pop(k, None)
+            for t in tags:
+                self.usage_asked.pop(t, None)
+            self.reload_profiles()
+        for it in refused:
+            log(f"delete {it.get('tag')}: refused ({it['why']})")
+        self.delete_done.emit(done, refused)
 
     def recheck_all(self, done=None, wait_ms=6000):
         """Refresh button: re-read the live Hark state of every Cent profile and sync cards + Needs reply.

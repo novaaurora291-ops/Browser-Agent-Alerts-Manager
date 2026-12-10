@@ -73,13 +73,13 @@ for t in ("tagA", "tagB"):
     bg = re.search(r"background:(#[0-9A-Fa-f]{6})", badge.styleSheet()).group(1)
     pbg = re.search(r"background:(#[0-9A-Fa-f]{6})", rows[t].upill.styleSheet()).group(1)
     check(f"Closed pill colour == Open badge colour ({t})", bg == pbg, (bg, pbg))
-check("row shows pill + Checked line", rows["tagA"].upill.text() == "Daily 71% \u00b7 Monthly 68%" and rows["tagA"].uchk.text() == "Checked 11:52 PM \u00b7 10 Dec",
+check("row shows compact pill (v1.0.16: sun D / calendar M) + Checked line", rows["tagA"].upill.text() == "D 71% \u00b7 M 68%" and rows["tagA"].uchk.text() == "Checked 11:52 PM \u00b7 10 Dec",
       (rows["tagA"].upill.text(), rows["tagA"].uchk.text()))
 check("row with no reading shows '—', no Checked line", rows["nope"].upill.text() == "\u2014" and rows["nope"].uchk.isHidden(), rows["nope"].upill.text())
 # width: the widest possible pill fits its fixed column (nothing truncates)
 rows["tagC"] = pages.ClosedRow(page, P("x", "tagC", "dir_c")); app.processEvents()
 need = max(rows["tagC"].upill.sizeHint().width(), rows["tagC"].uchk.sizeHint().width())
-check(f"'Daily 100% · Monthly 100%' fits the {pages.USAGE_W}px column", need <= pages.USAGE_W, need)
+check(f"compact pill 'D 100% · M 100%' + Checked line fit the {pages.USAGE_W}px column", need <= pages.USAGE_W, need)
 # a tall row (long wrapped Last Project) keeps the pill its natural height, centred with its Checked line
 tall = rows["tagA"]; tall.proj.setText("Building Creator Manager Pro, a Windows app for managing creators. " * 2)
 tall.resize(1100, 200); tall.layout().activate(); tall.uwrap.layout().activate(); app.processEvents()
@@ -87,11 +87,11 @@ check("tall row: pill keeps its own height (not stretched)", tall.upill.height()
       (tall.upill.height(), tall.upill.sizeHint().height(), tall.uwrap.height()))
 # stable ID across a rename: same tag, new display name -> same reading
 rows["tagA"].p.name = "cent 5 renamed"; rows["tagA"].refresh()
-check("rename keeps the reading (keyed by profile ID)", rows["tagA"].upill.text() == "Daily 71% \u00b7 Monthly 68%" and "cent 5 renamed" in rows["tagA"].upill.accessibleName(),
+check("rename keeps the reading (keyed by profile ID)", rows["tagA"].upill.text() == "D 71% \u00b7 M 68%" and "cent 5 renamed" in rows["tagA"].upill.accessibleName(),
       rows["tagA"].upill.accessibleName())
 # a fresh reading updates the row on refresh (no rebuild)
 u3.put("tagA", {"daily_used": 40, "monthly_used": 35}, at=T1 + 3600); rows["tagA"].refresh()
-check("fresh reading updates pill + check time", rows["tagA"].upill.text() == "Daily 60% \u00b7 Monthly 65%" and rows["tagA"].uchk.text() == "Checked " + last_used_text(T1 + 3600),
+check("fresh reading updates pill + check time", rows["tagA"].upill.text() == "D 60% \u00b7 M 65%" and rows["tagA"].uchk.text() == "Checked " + last_used_text(T1 + 3600),
       (rows["tagA"].upill.text(), rows["tagA"].uchk.text()))
 rows["tagA"].launch()
 check("Launch from the row launches that profile ID", page.ctl.launched == ["tagA"], page.ctl.launched)

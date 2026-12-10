@@ -367,7 +367,7 @@ else:
     ch.launch_managed = spy
     row = page.items[pa.directory]
     row.launch(); pump(0.3, ())
-    check("Closed row Launch opens that profile only (existing button + behaviour)", launched == [{"tag": A_ID, "data_dir": pa.data_dir}] and row.action.text().startswith("Opening"), launched)
+    check("Closed row Launch opens that profile only (existing button + behaviour)", launched == [{"tag": A_ID, "data_dir": pa.data_dir}] and not row.action.isEnabled() and row.action.accessibleName().startswith("Opening"), launched)
 
 ctl.getnote.t.stop()
 ctl.bridge.stop(); ctl.bridge.server.server_close()
