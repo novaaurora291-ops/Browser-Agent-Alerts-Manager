@@ -89,6 +89,8 @@ class Controller(QObject):
         self.worktrees_ok = {}  # alias -> (ok, reason) from the last git check
         self._load_dispatches()  # Sent / Unconfirmed survive a restart: the same prompt is never sent twice
         self.notes = ProjectNotes()          # Get Note: per profile + chat, survives browser close and restart
+        self._prev_snapshot = self._read_prev_snapshot()   # last run's open profiles -> Last Used for closes we missed
+        QTimer.singleShot(6000, self._seed_closed_from_snapshot)
         self.getnote = NoteRequests(self)
         self.getnote.changed.connect(lambda _tag: self.changed.emit())
         from .hello import HelloSender
@@ -399,6 +401,12 @@ class Controller(QObject):
             else:
                 self.embedded.pop(d, None)
         sig = lambda d: {k: [w[0] for w in v] for k, v in d.items()}
+        # Last Used: the profile's LAST window went away -> save the close time under its profile ID
+        now = time.time()
+        for p in self.profiles:
+            if self.windows.get(p.directory) and not new.get(p.directory):
+                if self.notes.set_closed(p.tag, now, "seen"):
+                    log(f"last used {p.tag}: browser closed at {time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(now))}")
         if sig(new) != sig(self.windows):
             self.windows = new
             self.changed.emit()
@@ -1199,6 +1207,28 @@ class Controller(QObject):
         if last:
             log(f"dispatch log: {len(last)} earlier dispatch(es) restored, "
                 f"{sum(1 for d in self.sent_keys.values() if self.dispatches[d]['status'] not in self.RETRYABLE)} not re-sendable")
+
+    def _read_prev_snapshot(self):
+        import json
+        try:
+            with open(os.path.join(config.APPDATA, "bridge_state.json"), encoding="utf-8") as f:
+                return json.load(f)
+        except Exception:
+            return {}
+
+    def _seed_closed_from_snapshot(self):
+        """A profile the last run saw open that is closed now was closed while the Manager was not running:
+        its Last Used is the bridge's last report in that run (snapshot time - age). Never overrides a newer time."""
+        snap, self._prev_snapshot = self._prev_snapshot or {}, None
+        t = snap.get("t") or 0
+        for tag, r in (snap.get("profiles") or {}).items():
+            p = self.by_tag.get(tag)
+            if not p or not r.get("open") or self.windows.get(p.directory) or p.directory in self.embedded:
+                continue
+            ts = t - (r.get("age") or 0) if r.get("age", 1e9) < 3600 else t
+            if t and self.notes.set_closed(tag, ts, "snapshot"):
+                log(f"last used {tag}: closed while the Manager was off, last seen {time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(ts))}")
+                self.changed.emit()
 
     def _write_snapshot(self):
         """Live tabs per managed profile (no secrets, no page text) for troubleshooting: bridge_state.json."""

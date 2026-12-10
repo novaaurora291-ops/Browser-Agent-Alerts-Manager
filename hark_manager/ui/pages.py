@@ -13,6 +13,7 @@ from . import icons
 from .widgets import card, label, button, StatusLabel, Toggle, SearchBox, Preview, IconLabel, Dot, VpnBadge, AlertPulse, clear_layout_widgets, UsageBadge
 from .style import ORANGE, GREEN, GRAY
 from .. import config, notify
+from ..project_notes import last_used_text
 from ..core import EXT_VERSION as EXT_VER
 from .. import chrome as chrome_mod
 
@@ -311,7 +312,7 @@ def short_browser(name):
 
 
 class ClosedRow(QFrame):
-    """One row of the Closed tab: Profile, Browser, Launch (opens the profile with its saved browser + data folder)."""
+    """One row of the Closed tab: Profile, Last Project, Last Used, Launch (opens the profile with its saved browser + data folder)."""
 
     def __init__(self, page, p, last=False):
         super().__init__()
@@ -347,9 +348,13 @@ class ClosedRow(QFrame):
         h.addWidget(self.proj, 1)
         self._note = None
         self.refresh_note()
-        br = label(short_browser(p.browser_name), size=17)
-        br.setFixedWidth(150)
-        h.addWidget(br)
+        # Last Used: when this profile's browser was last closed (saved by profile ID), '—' when never seen closing
+        self.used = label("", size=17)
+        self.used.setFixedWidth(150)
+        self.used.setObjectName("closedUsed")
+        h.addWidget(self.used)
+        self._used = None
+        self.refresh_used()
         self.action = button("Launch", "primary", "play", 16)
         self.action.setMinimumSize(166, 40)
         self.action.setStyleSheet("font-size:17px;")
@@ -367,9 +372,27 @@ class ClosedRow(QFrame):
     def refresh(self):
         self.name.setText(self.p.name)
         self.refresh_note()
+        self.refresh_used()
         if not self.action.isEnabled() and time.time() - getattr(self, "_launch_t", 0) > 20:
             self.action.setEnabled(True)
             self.action.setText("Launch")
+
+    def refresh_used(self):
+        ts, src = self.page.ctl.notes.closed(self.p.tag)
+        if (ts, src) == self._used:
+            return
+        self._used = (ts, src)
+        text = last_used_text(ts)
+        self.used.setText(text)
+        self.used.setStyleSheet("font-size:17px;" + ("" if ts else "color:#9AA0A8;"))
+        if ts:
+            tip = "Browser band hua: " + time.strftime("%Y-%m-%d %I:%M:%S %p", time.localtime(ts))
+            if src == "snapshot":
+                tip += "\n(Manager us waqt band tha: bridge ki aakhri report ka time)"
+        else:
+            tip = "\u2014  Is profile ka close time save nahi hai (ye version aane ke baad band hone par save hoga)."
+        self.used.setToolTip(tip + f"\nBrowser: {self.p.browser_name}\nProfile ID: {self.p.tag}")
+        self.used.setAccessibleName(f"Last Used {self.p.name}: {text}")
 
     def refresh_note(self):
         n = self.page.ctl.notes.latest(self.p.tag)
@@ -879,7 +902,8 @@ class ProfilesPage(QWidget):
         if self.tab == "closed":
             # pinned (continue tomorrow) first, then the most recently worked / noted, then by name
             n = self.ctl.notes
-            return sorted(out, key=lambda p: (not n.pinned(p.tag), -n.updated(p.tag), p.name.lower()))
+            # pinned first, then the most recently closed (Last Used), then the most recently noted, then by name
+            return sorted(out, key=lambda p: (not n.pinned(p.tag), -n.closed(p.tag)[0], -n.updated(p.tag), p.name.lower()))
         rank = {"Needs reply": 0, "Running": 1, "Idle": 2, "Closed": 3}
         _, wids = self.ctl.team_profile_ids()
         # team workers go last, in team order, so their linked cards sit together under the planner
@@ -989,7 +1013,7 @@ class ProfilesPage(QWidget):
         l_prof.setFixedWidth(170)
         hh.addWidget(l_prof)
         hh.addWidget(label("Last Project", size=17, bold=True), 1)
-        l_br = label("Browser", size=17, bold=True)
+        l_br = label("Last Used", size=17, bold=True)
         l_br.setFixedWidth(150)
         hh.addWidget(l_br)
         l_act = label("Action", size=17, bold=True)

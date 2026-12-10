@@ -168,6 +168,33 @@ class ProjectNotes:
         title, purpose = self.live_parts(tag) if live else self.last_parts(tag)
         return SEP.join(x for x in (name, title, purpose) if x)
 
+    # ---- Last Used: when the profile's browser was last closed (saved by profile ID) ----
+    def set_closed(self, tag, ts, src="seen"):
+        """src 'seen' = the Manager saw the last window go; 'snapshot' = the Manager was not running then, the time
+        is the bridge's last report before it (from the previous run's bridge_state.json)."""
+        r = self.data.setdefault(tag, {})
+        if (r.get("closed_at") or 0) >= ts:
+            return False
+        r["closed_at"], r["closed_src"] = round(ts, 1), src
+        self.save()
+        return True
+
+    def closed(self, tag):
+        r = self.rec(tag)
+        return r.get("closed_at") or 0, r.get("closed_src") or ""
+
     def updated(self, tag):
         r = self.rec(tag)
         return max([r.get("seen") or 0] + [c.get("at") or 0 for c in (r.get("chats") or {}).values()])
+
+
+_MON = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+
+
+def last_used_text(ts):
+    """'4:42 PM · 10 Dec' in Windows local time (fixed English month, no leading zeros); '—' when unknown."""
+    if not ts:
+        return "\u2014"
+    t = time.localtime(ts)
+    h = t.tm_hour % 12 or 12
+    return f"{h}:{t.tm_min:02d} {'AM' if t.tm_hour < 12 else 'PM'} \u00b7 {t.tm_mday} {_MON[t.tm_mon - 1]}"
