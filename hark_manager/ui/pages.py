@@ -374,11 +374,25 @@ class DeleteDialog(QDialog):
         self.names.setAccessibleName("Profiles to delete: " + ", ".join(it["name"] for it in ok))
         v.addWidget(self.names)            # parented first: a parentless setVisible(True) would flash a window
         self.names.setVisible(bool(ok))
+        bg = [it for it in ok if it.get("background")]
+        self.bg_note = None
+        if bg:              # v1.0.20: closed, only its own leftover background Cent processes: ended on Delete
+            self.bg_note = label("\n".join(f"\u2022  {it['name']}: {it.get('note') or multiselect.BG_NOTE}" for it in bg),
+                                 wrap=True, size=13, color="#5B616B")
+            self.bg_note.setAccessibleName("Background: " + "; ".join(it["name"] for it in bg))
+            v.addWidget(self.bg_note)
+        self.refused_lbl = self.help_lbl = None
         if refused:
             r = label("Delete nahi honge:\n" + "\n".join(f"\u2022  {it['name']}: {it['why']}" for it in refused),
                       wrap=True, size=14, color="#C62828")
             r.setAccessibleName("Not deleted: " + "; ".join(f"{it['name']}: {it['why']}" for it in refused))
             v.addWidget(r)
+            self.refused_lbl = r
+            tips = multiselect.refused_help(refused)
+            if tips:
+                self.help_lbl = label("\n".join(tips), wrap=True, size=13, color="#5B616B")
+                self.help_lbl.setAccessibleName("How to fix: " + " ".join(tips))
+                v.addWidget(self.help_lbl)
         h = QHBoxLayout()
         h.addStretch(1)
         self.cancel = button("Cancel", "plain")

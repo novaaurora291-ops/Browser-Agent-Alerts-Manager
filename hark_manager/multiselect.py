@@ -154,22 +154,69 @@ def path_inside(path, roots):
     return "outside the tool's BrowserProfiles folder"
 
 
+OPEN, BACKGROUND = "open", "background"
+BG_NOTE = "band hai, background Cent process khud band ho jayega"
+RUNNING_WHY = "running: Stop it first"
+
+
+def run_state(window_seen, tree_pids, window_pids=()):
+    """v1.0.20: 'open' = a window of the profile is seen / docked (or one of its own processes shows a visible
+    window); 'background' = no window, only leftover Cent processes of ITS OWN user-data-dir (Cent running in the
+    background, crashpad / helpers still exiting); '' = closed (nothing of it runs)."""
+    if window_seen or window_pids:
+        return OPEN
+    return BACKGROUND if tree_pids else ""
+
+
 def plan_delete(profiles, roots, running, protected=()):
-    """profiles: [{key, tag, name, data_dir}]. running(profile) -> True while its browser runs. Returns
-    (ok, refused) lists; refused items carry 'why'. Nothing is changed here."""
+    """profiles: [{key, tag, name, data_dir}]. running(profile) -> 'open' (or True) while a window of it is open:
+    refused ('Stop it first'); 'background' when only its own leftover Cent processes run: deletable (they are
+    ended first, the item carries background=True + note); ''/False/None when closed. Returns (ok, refused) lists;
+    refused items carry 'why'. Nothing is changed here."""
     ok, refused = [], []
     for p in profiles:
-        why = path_inside(p.get("data_dir") or "", roots)
+        why, bg = path_inside(p.get("data_dir") or "", roots), False
         if not why and p.get("tag") in protected:
             why = "part of the Shared Repo Team (remove it from the team first)"
         if not why:
             try:
-                if running(p):
-                    why = "running: Stop it first"
+                st = running(p)
+                if st is True or st == OPEN:
+                    why = RUNNING_WHY
+                elif st == BACKGROUND:
+                    bg = True
             except Exception as e:
                 why = f"running check failed ({e})"
-        (refused if why else ok).append(dict(p, why=why) if why else dict(p))
+        if why:
+            refused.append(dict(p, why=why))
+        else:
+            ok.append(dict(p, background=True, note=BG_NOTE) if bg else dict(p))
     return ok, refused
+
+
+def refused_help(refused):
+    """What the user can do about each kind of refusal (shown under the list, most of all when nothing can be
+    deleted): one Roman Urdu line per distinct reason."""
+    out = []
+
+    def add(t):
+        if t not in out:
+            out.append(t)
+    for it in refused or []:
+        w = it.get("why") or ""
+        if w.startswith("running"):
+            add("Window abhi khuli hai: Open tab mein us profile par right-click > Stop Browser karein, phir Delete.")
+        elif "Shared Repo Team" in w:
+            add("Shared Repo Team ka profile: pehle Team se hatayein, phir Delete.")
+        elif w.startswith("file lock"):
+            add("Koi program abhi bhi profile ki file khole hue hai: thori der baad dobara Delete karein.")
+        elif "background" in w:
+            add("Background Cent process band nahi hua: thori der baad dobara Delete karein.")
+        elif "outside" in w or "link" in w or "resolves" in w or "absolute" in w or "no data folder" in w:
+            add("Safety: sirf tool ke apne BrowserProfiles folder ke andar ke profiles delete hote hain.")
+        else:
+            add("Wajah upar likhi hai; masla theek kar ke dobara Delete karein.")
+    return out
 
 
 def _long(p):
@@ -214,22 +261,32 @@ def rm_tree(path):
         os.rmdir(path)
 
 
-def delete_folder(path, roots):
-    """Re-checks the path right before deleting. Returns '' on success (folder gone) or the reason."""
+def delete_folder(path, roots, wait=5.0):
+    """Re-checks the path right before deleting. Returns '' on success (folder gone) or the reason. A just-closed
+    browser can hold a file for a moment: retried for ~`wait` seconds, then 'file lock: <path>' names the file."""
     why = path_inside(path, roots)
     if why:
         return why
     if not os.path.exists(path):
         return ""
-    last = ""
-    for i in range(3):          # a just-closed browser can hold a file for a moment
+    last, locked = "", ""
+    end = time.time() + wait
+    while True:
         try:
             rm_tree(path)
         except OSError as e:
-            last = str(e)
+            last = e.strerror or str(e)
+            locked = getattr(e, "filename", None) or locked
         if not os.path.exists(path):
             return ""
-        time.sleep(1 + i)
+        if time.time() >= end:
+            break
+        time.sleep(0.5)
+    if locked:
+        lp = str(locked)
+        if lp.startswith("\\\\?\\"):
+            lp = lp[4:]
+        return f"file lock: {lp} ({last[:80]})"
     return f"could not delete the folder: {last[:120]}"
 
 
@@ -327,3 +384,62 @@ def mark_clean_exit(data_dir):
         return True
     except (OSError, ValueError):
         return False
+
+
+def _kill_pid(pid):
+    try:
+        import psutil
+        psutil.Process(pid).kill()
+        return True
+    except Exception:
+        return False
+
+
+def end_tree(data_dir, exe, snap=None, wait=6.0, tries=2, kill=None):
+    """v1.0.20 Delete of a background-only profile: end ONLY this user-data-dir's own Cent processes (pid_tree,
+    re-read from a fresh snapshot before every kill: never another profile, never personal Chrome), wait up to
+    `wait` s for them to exit, retry once. Returns (still_running_pids, killed_pids)."""
+    snap = snap or snapshot
+    kill = kill or _kill_pid
+    killed = set()
+    for _ in range(max(1, tries)):
+        pids, _r = pid_tree(snap(), data_dir, exe)
+        if not pids:
+            return [], killed
+        for x in sorted(pids):
+            if kill(x):
+                killed.add(x)
+        end = time.time() + wait
+        while time.time() < end:
+            if not pid_tree(snap(), data_dir, exe)[0]:
+                return [], killed
+            time.sleep(0.25)
+    return sorted(pid_tree(snap(), data_dir, exe)[0]), killed
+
+
+def visible_window_pids(pids):
+    """PIDs among `pids` that own a VISIBLE top-level Chrome window (a real browser window, minimized too)."""
+    pids = set(pids or ())
+    if not pids:
+        return set()
+    try:
+        import win32gui
+        import win32process
+    except Exception:
+        return set()
+    out = set()
+
+    def cb(h, _):
+        try:
+            if win32gui.IsWindowVisible(h) and win32gui.GetClassName(h) == "Chrome_WidgetWin_1":
+                pid = win32process.GetWindowThreadProcessId(h)[1]
+                if pid in pids:
+                    out.add(pid)
+        except Exception:
+            pass
+        return True
+    try:
+        win32gui.EnumWindows(cb, None)
+    except Exception:
+        pass
+    return out

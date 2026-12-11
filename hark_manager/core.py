@@ -783,11 +783,25 @@ class Controller(QObject):
                 log(f"profile name {q.directory}: {e}")
 
     # ---------- v1.0.16: Stop one profile / Delete profiles ----------
+    def profile_state(self, p, snap=None):
+        """v1.0.20: 'open' = a window of it is seen / docked (or one of its own processes shows a visible window);
+        'background' = no window, only leftover Cent processes of ITS OWN user-data-dir (Cent kept running in the
+        background / helpers still exiting); '' = closed. Reads a fresh process snapshot unless one is given."""
+        k = p.directory
+        seen = bool(self.windows.get(k) or k in self.embedded)
+        if seen:
+            return multiselect.OPEN
+        pids, _r = multiselect.pid_tree(multiselect.snapshot() if snap is None else snap, p.data_dir, self.cent_exe())
+        st = multiselect.run_state(False, pids, multiselect.visible_window_pids(pids) if pids else ())
+        if st == multiselect.BACKGROUND:
+            me = multiselect._norm(p.data_dir)
+            if any(q.directory != k and q.data_dir and multiselect._norm(q.data_dir) == me for q in self.profiles):
+                return multiselect.OPEN     # its user-data-dir is shared with another profile: never end it
+        return st
+
     def profile_running(self, p):
         """The profile's browser runs: a window of it is seen / docked, or a Cent process has its user-data-dir."""
-        if self.windows.get(p.directory) or p.directory in self.embedded:
-            return True
-        return bool(multiselect.pid_tree(multiselect.snapshot(), p.data_dir, self.cent_exe())[0])
+        return bool(self.profile_state(p))
 
     def stop_profile(self, p, grace=6.0):
         """Stop: close ONLY this profile's Cent (its own --user-data-dir process tree, never another Cent instance).
@@ -865,7 +879,8 @@ class Controller(QObject):
         items = [{"key": p.directory, "tag": p.tag, "name": p.name, "data_dir": p.data_dir} for p in ps if p]
         pid, wids = self.team_profile_ids()
         protected = {x for x in [pid] + list(wids) if x}
-        return multiselect.plan_delete(items, self.delete_roots(), lambda it: self.profile_running(self.profile(it["key"])),
+        snap = multiselect.snapshot()       # one fresh snapshot right before deciding (a profile closed seconds ago)
+        return multiselect.plan_delete(items, self.delete_roots(), lambda it: self.profile_state(self.profile(it["key"]), snap),
                                        protected)
 
     def delete_profiles(self, dirs, background=True):
@@ -876,9 +891,31 @@ class Controller(QObject):
         ok, refused = self.plan_delete(dirs)
         roots = self.delete_roots()
 
+        exe = self.cent_exe()
+
         def run():
             done = []
             for it in ok:
+                # v1.0.20: re-check right before deleting; a background-only profile's OWN leftover Cent processes
+                # are ended first (never another user-data-dir, never personal Chrome); a window = refused.
+                p = self.profile(it["key"])
+                try:
+                    st = self.profile_state(p) if p else ""
+                except Exception as e:
+                    st = f"check failed ({e})"
+                if st == multiselect.OPEN:
+                    refused.append(dict(it, why=multiselect.RUNNING_WHY))
+                    log(f"delete {it['tag']}: refused, a window is open now")
+                    continue
+                if st and st != multiselect.BACKGROUND:
+                    refused.append(dict(it, why=f"running {st}"))
+                    continue
+                if st == multiselect.BACKGROUND:
+                    left, killed = multiselect.end_tree(it["data_dir"], exe)
+                    log(f"delete {it['tag']}: background Cent ended {sorted(killed)}" + (f", still running {left}" if left else ""))
+                    if left:
+                        refused.append(dict(it, why=f"background Cent process band nahi hua (pid {', '.join(map(str, left))})"))
+                        continue
                 why = multiselect.delete_folder(it["data_dir"], roots)
                 if why:
                     refused.append(dict(it, why=why))
