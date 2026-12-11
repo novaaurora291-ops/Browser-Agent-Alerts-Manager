@@ -38,6 +38,8 @@ class NoteRequests(QObject):
     REPLY_MAX = 240.0              # s to wait for Hark's reply after the prompt was confirmed in the page
     REPLY_MAX_BUSY = 600.0         # s when it was sent while Hark was busy (it answers after the running work)
     REPLY_STABLE = 2.5             # s the reply text must stay unchanged (Hark idle) before it is saved
+    STUCK_MAX = 610.0              # s one step may last at most (the 10-min wait), then the request fails (spinner off)
+    BRIDGE_GAP = 120               # s without a bridge report while a request runs = bridge disconnected -> failed
 
     def __init__(self, ctl):
         super().__init__()
@@ -95,6 +97,13 @@ class NoteRequests(QObject):
         self.tick()
         return rec, ""
 
+    def cancel_for(self, tag, why="profile band"):
+        """End this profile's running request (spinner off). Nothing is sent after this."""
+        r = self.active_for(tag)
+        if r:
+            self._set(r, "failed", why)
+        return r
+
     def request_many(self, profiles):
         return [self.request(p) for p in profiles]
 
@@ -114,13 +123,15 @@ class NoteRequests(QObject):
         now = time.time()
         rec = {"id": rid, "tag": p.tag, "dir": p.directory, "url": url, "title": title, "status": status,
                "reason": reason, "t": now, "next": now, "vid": "", "did": "", "msg_id": "", "tab_id": None,
-               "sent_at": 0, "cand": None, "cand_t": 0, "send_url": url}
+               "sent_at": 0, "cand": None, "cand_t": 0, "send_url": url, "st_t": now}
         self.reqs[rid] = rec
         self.changed.emit(p.tag)
         return rec
 
     def _set(self, r, status, reason=""):
         if (r["status"], r["reason"]) != (status, reason):
+            if r["status"] != status:
+                r["st_t"] = time.time()
             r["status"], r["reason"] = status, reason
             log(f"get note {r['id'][:8]} {r['tag']}: {status} {reason}".rstrip())
             self.changed.emit(r["tag"])
@@ -128,6 +139,18 @@ class NoteRequests(QObject):
     def tick(self):
         now = time.time()
         for r in list(self.reqs.values()):
+            # never stuck (v1.0.18 spinner): a closed browser, a silent bridge or a step over the 10-min wait ends it
+            if r["status"] in ACTIVE:
+                p = self.ctl.by_tag.get(r["tag"])
+                if p is not None and not (self.ctl.windows.get(p.directory) or p.directory in self.ctl.embedded):
+                    self._set(r, "failed", "browser band ho gaya" + (" (bheja ja chuka, jawab nahi padha)" if r.get("did") else ", kuch nahi bheja"))
+                    continue
+                if p is not None and now - r["t"] > 5 and not self.ctl.bridge_seen(p, self.BRIDGE_GAP):
+                    self._set(r, "failed", "bridge disconnected")
+                    continue
+                if now - r.get("st_t", r["t"]) > self.STUCK_MAX:
+                    self._set(r, "failed", "timeout (10 min), Get Note band")
+                    continue
             if r["status"] in ("queued", "waiting") and now >= r["next"]:
                 if now - r["t"] > self.BUSY_MAX:
                     self._set(r, "failed", "agent busy raha, kuch nahi bheja")

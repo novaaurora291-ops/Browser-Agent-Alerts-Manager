@@ -2,7 +2,7 @@
 import threading
 import os
 import time
-EXT_VERSION = "1.0.23"   # must equal extension/manifest.json "version"
+EXT_VERSION = "1.0.24"   # must equal extension/manifest.json "version"
 ALERT_GRACE = 15  # an alert Hark no longer shows as waiting (live DOM) is cleared after this many seconds
 
 from PySide6.QtCore import QObject, QTimer, Signal
@@ -78,7 +78,7 @@ class Controller(QObject):
     refresh_done = Signal(dict)          # profile_dir -> {"vpn", "activity", "limit"}: fresh value or "unknown"
     stop_done = Signal(str, bool, str)   # profile_dir, closed, detail (Stop button: that profile's own Cent only)
     delete_done = Signal(list, list)     # deleted [{key, name, ...}], refused / failed [{key, name, why}]
-    low_usage_alert = Signal(str, dict)  # profile_dir, {tag, name, left, text}: Low Usage Sound popup (horn already played)
+    low_usage_alert = Signal(str, dict)  # profile_dir, {tag, name, left, text}: Low Usage Alert popup (horn already played)
     _del_finish = Signal(list, list)     # worker thread -> UI thread: folders removed / refused
 
     def __init__(self):
@@ -107,6 +107,9 @@ class Controller(QObject):
         self.usage = UsageStore()            # Live Usage Monitor: last reading per profile, survives close + restart
         self.usage_asked = {}                # profile tag -> time the last usage_check was queued
         self.low_usage = low_usage.LowUsageAlerts()   # Low Usage Sound: alerted state per profile ID, survives restart
+        from .auto_handoff import AutoHandoff
+        self.handoff = AutoHandoff(self, self.low_usage)   # Auto Handoff: the handoff prompt once per low episode
+        self.handoff.changed.connect(lambda _tag: self.changed.emit())
         self.cent_error = ""
         self.fr = {}          # last Profiles-page Refresh: {"t0", "end", "running", "res": {dir: {check: value}}}
         self.profiles = []
@@ -116,6 +119,7 @@ class Controller(QObject):
         self.windows = {}     # profile_dir -> [(hwnd,title,aumid,minimized)]
         self.embedded = Hosted(self)  # profile_dir -> hwnd of its browser window currently hosted inside the Manager
         self.no_dock = set()  # profile dirs whose windows must stay on the desktop for now (setup, bridge install)
+        self.bot_dirs = set() # v1.0.18: profiles shown in the Live Multi-View (their bridge shows the running bot)
 
         self.previews = {}    # profile_dir -> png bytes
         self.tg_ok = False
@@ -539,7 +543,8 @@ class Controller(QObject):
             if self.settings["usage_monitor"] and time.time() - st["t"] >= RECONNECT_GAP:
                 QTimer.singleShot(0, lambda p=p: self.usage_check(p, "bridge reconnected"))
         st["t"] = rep["_t"]
-        st["full_t"] = rep["_t"]                     # a tab / Hark state report (not a VPN or Check Limit answer)
+        st["full_t"] = rep["_t"]
+        self.sync_bot(p)                     # a tab / Hark state report (not a VPN or Check Limit answer)
         st["tabs"] = rep.get("tabs", [])
         live_tabs = {t["id"] for t in st["tabs"]}
         st["hark"] = {k: v for k, v in st["hark"].items() if k in live_tabs}
@@ -964,6 +969,39 @@ class Controller(QObject):
                 done(summary)
         QTimer.singleShot(wait_ms, finish)
 
+    # ---------- running bot (v1.0.18) ----------
+    def bot_wanted(self, p):
+        """The mint running-bot is enabled in this profile's Hark pages only while it is a Live Multi-View tile (the
+        page itself shows it only while its agent runs)."""
+        return p.directory in self.bot_dirs
+
+    def sync_bot(self, p, force=False):
+        """Tell the profile's bridge (command 'bot') when the wanted state differs from what it was last told. Runs on
+        every report, so a bridge that restarted / reloaded and a Manager restart converge (a fresh session first sends
+        OFF to every profile that is not a tile)."""
+        st = self.state.setdefault(p.directory, {"t": 0, "tabs": [], "hark": {}})
+        want = self.bot_wanted(p)
+        if force or st.get("bot_sent") != want:
+            key = self.bridge_key(p)
+            self.bridge.drop_command(key, lambda c: c.get("type") == "bot")
+            self.bridge.queue_command(key, {"type": "bot", "on": want})
+            st["bot_sent"] = want
+            log(f"running bot {p.tag}: {'ON' if want else 'OFF'} (multi-view tile: {want})")
+            return True
+        return False
+
+    def set_bot_dirs(self, dirs):
+        """The Live Multi-View's current tiles (empty when it closes)."""
+        dirs = set(dirs)
+        if dirs == self.bot_dirs:
+            return
+        changed = dirs ^ self.bot_dirs
+        self.bot_dirs = dirs
+        for d in changed:
+            p = self.profile(d)
+            if p is not None:
+                self.sync_bot(p)
+
     # ---------- Live Usage Monitor ----------
     def usage_open_profiles(self):
         return [p for p in self.profiles if (self.windows.get(p.directory) or p.directory in self.embedded)
@@ -1026,21 +1064,58 @@ class Controller(QObject):
         return bool(asked) and now - asked <= low_usage.FRESH_S + 120
 
     def low_usage_check(self, p, r, res):
-        """After every usage reading: horn + popup once when a RUNNING profile's fresh reading is below 15 % daily left."""
+        """After every usage reading: horn + Low Usage Alert popup once when a RUNNING profile's fresh reading shows
+        Daily OR Monthly left at 15 % or below (per metric, once); then the separate Auto Handoff decision."""
         try:
             fresh = bool(r) and not res.get("err") and self.usage_fresh(p, res)
             running = self.status(p) == "Running"
             on = bool(self.settings["low_usage_sound"])
             alert, why = self.low_usage.evaluate(p.tag, r, running, on, fresh)
-            if r and (alert or r.get("daily_used", 0) > 100 - low_usage.THRESHOLD):
+            if r and (alert or max(r.get("daily_used", 0), r.get("monthly_used", 0)) >= 100 - low_usage.THRESHOLD):
                 log(f"low usage {p.tag}: {why} (running={running}, sound={'ON' if on else 'OFF'}, fresh={fresh})")
             if alert:
                 left = low_usage.daily_left(r)
-                low_usage.play_horn(f"{p.tag} daily {left}% left")
-                self.low_usage_alert.emit(p.directory, {"tag": p.tag, "name": p.name, "left": left,
-                                                        "text": low_usage.alert_text(p.name, left)})
+                mleft = low_usage.monthly_left(r)
+                fired = self.low_usage.fired or ("daily",)
+                what = " + ".join(f"{m} {left if m == 'daily' else mleft}%" for m in fired)
+                low_usage.play_horn(f"{p.tag} {what} left")
+                info = {"tag": p.tag, "name": p.name, "left": left,
+                        "text": low_usage.alert_text(p.name, left, mleft, fired)}
+                if fired != ("daily",):
+                    info.update(monthly=mleft, metrics=list(fired))
+                self.low_usage_alert.emit(p.directory, info)
         except Exception as e:
             log(f"low usage {getattr(p, 'tag', '?')}: check error {e}")
+        fn = getattr(self, "auto_handoff_check", None)
+        if fn is not None:
+            fn(p, r, res)
+
+    def auto_handoff_check(self, p, r, res):
+        """Auto Handoff (own toggle): a new low episode (Daily OR Monthly left < 15 %) of a RUNNING profile's fresh
+        reading sends the handoff prompt once (auto_handoff.AutoHandoff)."""
+        h = getattr(self, "handoff", None)
+        if h is None:
+            return
+        try:
+            fresh = bool(r) and not res.get("err") and self.usage_fresh(p, res)
+            running = self.status(p) == "Running"
+            on = bool(self.settings["auto_handoff"])
+            start, why = self.low_usage.handoff_evaluate(p.tag, r, running, on, fresh)
+            if r and (start or min(100 - r.get("daily_used", 0), 100 - r.get("monthly_used", 0)) < low_usage.HANDOFF_BELOW):
+                log(f"auto handoff {p.tag}: {why} (running={running}, auto handoff={'ON' if on else 'OFF'}, fresh={fresh})")
+            if start:
+                h.start(p)
+        except Exception as e:
+            log(f"auto handoff {getattr(p, 'tag', '?')}: check error {e}")
+
+    def set_auto_handoff(self, on):
+        """Settings toggle: saved at once (restored after a restart); independent of Low Usage Sound."""
+        on = bool(on)
+        if bool(self.settings["auto_handoff"]) != on:
+            self.settings["auto_handoff"] = on
+            self.settings.save()
+        log(f"auto handoff {'ON' if on else 'OFF'}")
+        self.changed.emit()
 
     def set_low_usage_sound(self, on):
         """Settings toggle: saved at once (restored after a restart)."""

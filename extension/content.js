@@ -306,12 +306,134 @@
       send({ url: location.href, text: document.body.innerText.slice(-4000), tree: compact(main, 0) });
     }
   });
+  // ---- Running bot (v1.0.18): a small mint robot at the top right of the chat, left of the user avatar, ONLY while
+  // this page's Hark agent is running (the same liveRun() check that guards Safe Dispatch / Get Note) and only when
+  // the Manager shows this profile in its Live Multi-View (chrome.storage.local hbm_bot, set by the bridge command
+  // "bot"). Fixed + pointer-events:none in its own shadow root: no layout shift, no clicks taken, the chat untouched.
+  // CSS transform / opacity animation (compositor, low CPU), inline SVG, nothing fetched.
+  const BOT_ID = "hbm-running-bot";
+  let botEnabled = false, botHost = null, botShown = false, botPosT = 0;
+  const botLoadT = Date.now();
+  let botLast = { key: "", t: 0 };
+  // running = what Get Note / Safe Dispatch treat as busy: liveRun() (Stop button, live-run pill, waiting chip, running
+  // badge), the user's message still last (Hark has not answered yet), or Hark's last message still growing (streaming)
+  function botReasons() {
+    const r = liveRun();
+    const list = document.querySelector("[data-testid=message-list]");
+    if (!list) return r;
+    const es = Array.from(list.querySelectorAll("[data-entry-kind]")).filter(e => !e.parentElement.closest("[data-entry-kind]"));
+    if (!es.length) return r;
+    const last = es[es.length - 1];
+    if (isUser(last)) { r.push("user-last"); return r; }
+    const key = (last.getAttribute("data-message-id") || last.getAttribute("data-entry-id") || "") + ":" + (last.textContent || "").length;
+    if (key !== botLast.key) {
+      if (botLast.key && Date.now() - botLoadT > 3000) botLast.t = Date.now();      // not the first render of the page
+      botLast.key = key;
+    }
+    if (Date.now() - botLast.t < 900) r.push("streaming");     // ~1 s after the last token: idle
+    return r;
+  }
+  const BOT_SVG = '<svg viewBox="0 0 64 64" width="44" height="44" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">' +
+    '<g class="bob">' +
+    '<line x1="32" y1="15" x2="32" y2="7" stroke="#3FC79E" stroke-width="2.4" stroke-linecap="round"/>' +
+    '<circle class="ant" cx="32" cy="5.5" r="3.4" fill="#7CF5D2" stroke="#3FC79E" stroke-width="1.2"/>' +
+    '<circle cx="11" cy="32" r="4" fill="#A8F0DA" stroke="#3FC79E" stroke-width="1.4"/>' +
+    '<circle cx="53" cy="32" r="4" fill="#A8F0DA" stroke="#3FC79E" stroke-width="1.4"/>' +
+    '<rect x="13" y="14" width="38" height="36" rx="18" fill="#EFFFF9" stroke="#3FC79E" stroke-width="2.2"/>' +
+    '<rect x="18.5" y="24" width="27" height="14" rx="7" fill="#1E3A40"/>' +
+    '<g class="eyes"><rect x="24" y="28" width="5" height="6" rx="2.5" fill="#7CF5D2"/><rect x="35" y="28" width="5" height="6" rx="2.5" fill="#7CF5D2"/></g>' +
+    '<path d="M27 43.5 Q32 46.5 37 43.5" stroke="#3FC79E" stroke-width="1.8" fill="none" stroke-linecap="round"/>' +
+    '</g>' +
+    '<ellipse class="shadow" cx="32" cy="59" rx="11" ry="2.6" fill="#3FC79E" opacity=".28"/>' +
+    '<path class="spark" d="M55 4 L56.6 8.4 L61 10 L56.6 11.6 L55 16 L53.4 11.6 L49 10 L53.4 8.4 Z" fill="#7CF5D2" stroke="#3FC79E" stroke-width=".8"/>' +
+    '</svg>';
+  const BOT_CSS = ":host{all:initial}" +
+    "svg{display:block;overflow:visible}" +
+    ".bob{animation:hbmBob 1.6s ease-in-out infinite alternate;transform-box:fill-box;transform-origin:center}" +
+    ".shadow{animation:hbmShadow 1.6s ease-in-out infinite alternate;transform-box:fill-box;transform-origin:center}" +
+    ".ant{animation:hbmBlink 1.2s ease-in-out infinite}" +
+    ".spark{animation:hbmSpark 1.4s ease-in-out infinite;transform-box:fill-box;transform-origin:center}" +
+    ".eyes{animation:hbmEyes 3.6s ease-in-out infinite;transform-box:fill-box;transform-origin:center}" +
+    "@keyframes hbmBob{from{transform:translateY(1.5px)}to{transform:translateY(-2.5px)}}" +
+    "@keyframes hbmShadow{from{transform:scaleX(1);opacity:.32}to{transform:scaleX(.8);opacity:.18}}" +
+    "@keyframes hbmBlink{0%,100%{opacity:1}50%{opacity:.3}}" +
+    "@keyframes hbmSpark{0%,100%{transform:scale(.55) rotate(0deg);opacity:.35}50%{transform:scale(1.1) rotate(20deg);opacity:1}}" +
+    "@keyframes hbmEyes{0%,90%,100%{transform:scaleY(1)}94%{transform:scaleY(.15)}}";
+  function botAvatar() {
+    // the user avatar: the right-most small round control in the top bar of the page
+    const W = window.innerWidth || document.documentElement.clientWidth || 0;
+    let best = null;
+    document.querySelectorAll("img, button, [role=button], a, [data-testid*=avatar i]").forEach(e => {
+      if (botHost && botHost.contains(e)) return;
+      const r = e.getBoundingClientRect();
+      if (r.width < 18 || r.width > 64 || r.height < 18 || r.height > 64 || r.top > 90 || r.bottom <= 0 || r.right < W - 170) return;
+      if (!best || r.right > best.right) best = r;
+    });
+    return best;
+  }
+  function botPlace() {
+    if (!botHost) return;
+    const W = window.innerWidth || document.documentElement.clientWidth || 0;
+    const a = botAvatar();
+    const top = a ? Math.max(2, Math.round(a.top + a.height / 2 - 24)) : 10;
+    const right = a ? Math.max(4, Math.round(W - a.left + 6)) : 64;
+    botHost.style.top = top + "px";
+    botHost.style.right = right + "px";
+    botPosT = Date.now();
+  }
+  function botMake() {
+    if (botHost && botHost.isConnected) return botHost;
+    botHost = document.getElementById(BOT_ID) || document.createElement("div");
+    botHost.id = BOT_ID;
+    botHost.setAttribute("aria-hidden", "true");
+    botHost.style.cssText = "position:fixed;top:10px;right:64px;width:44px;height:48px;margin:0;padding:0;border:0;" +
+      "pointer-events:none;z-index:2147483646;display:none;contain:layout style;background:transparent";
+    if (!botHost.shadowRoot) {
+      const sr = botHost.attachShadow({ mode: "open" });
+      sr.innerHTML = "<style>" + BOT_CSS + "</style>" + BOT_SVG;
+    }
+    if (!botHost.isConnected) document.documentElement.appendChild(botHost);
+    return botHost;
+  }
+  // the pure decision (unit tested): shown only when the Manager enabled it AND the agent is running on a signed-in page
+  window.__hbmBotWant = function (enabled, reasons, path) {
+    return !!enabled && Array.isArray(reasons) && reasons.length > 0 && !/sign-?in|login/i.test(path || "");
+  };
+  function botUpdate() {
+    let reasons = [];
+    try { reasons = botEnabled ? botReasons() : []; } catch (e) { reasons = []; }
+    const want = window.__hbmBotWant(botEnabled, reasons, location.pathname);
+    if (want) {
+      botMake();
+      if (!botShown || Date.now() - botPosT > 3000) botPlace();
+      if (botHost.style.display !== "block") botHost.style.display = "block";
+    } else if (botHost && botHost.style.display !== "none") {
+      botHost.style.display = "none";
+    }
+    botShown = want;
+    return want;
+  }
+  window.__hbmBot = function () {
+    return { enabled: botEnabled, shown: botShown, host: !!(botHost && botHost.isConnected), reasons: botEnabled ? botReasons() : [] };
+  };
+  try {
+    if (chrome.storage && chrome.storage.local) {
+      chrome.storage.local.get("hbm_bot").then(v => { botEnabled = !!(v && v.hbm_bot); botUpdate(); }).catch(() => {});
+      chrome.storage.onChanged.addListener((ch, area) => {
+        if (area === "local" && ch.hbm_bot) { botEnabled = !!ch.hbm_bot.newValue; botUpdate(); }
+      });
+    }
+  } catch (e) {}
+  window.__hbmBotSet = function (on) { botEnabled = !!on; return botUpdate(); };     // test hook
+  setInterval(() => { if (botEnabled || botShown) botUpdate(); }, 400);              // hidden within ~0.5 s after idle
+  window.addEventListener("resize", () => { if (botShown) botPlace(); });
   setInterval(() => tick(false), 2000);
   let lastMut = 0;
   new MutationObserver(() => {
     const now = Date.now();
     if (now - lastMut > 700) { lastMut = now; tick(false); }  // run inline: timers are throttled in background tabs
     clearTimeout(window.__hbmT); window.__hbmT = setTimeout(() => tick(false), 800);
+    if (botEnabled || botShown) { clearTimeout(window.__hbmBT); window.__hbmBT = setTimeout(botUpdate, 120); }
   })
     .observe(document.documentElement, { subtree: true, childList: true, characterData: true });
   tick(true);

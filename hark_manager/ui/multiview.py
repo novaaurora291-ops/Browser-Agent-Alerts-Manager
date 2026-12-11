@@ -10,8 +10,8 @@ import json
 import math
 import time
 
-from PySide6.QtCore import Qt, QTimer, QSettings, QPoint, QRect
-from PySide6.QtGui import QKeySequence, QShortcut
+from PySide6.QtCore import Qt, QTimer, QSettings, QPoint, QRect, QRectF, QElapsedTimer, QVariantAnimation, QSize
+from PySide6.QtGui import QKeySequence, QShortcut, QPainter, QPen, QColor, QPixmap, QPainterPath, QIcon
 from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QFrame, QLabel, QComboBox, QSlider, QSplitter,
                                QScrollArea, QScrollBar, QPushButton, QApplication, QDialog, QCheckBox,
                                QDialogButtonBox, QSizePolicy)
@@ -40,6 +40,263 @@ def grid_for(layout, n):
         return 3, 3, 2
     cols = math.ceil(math.sqrt(n))                      # Auto Fit: everything on one screen
     return cols, cols, math.ceil(n / cols)
+
+
+class NoteButton(QPushButton):
+    """The tile header's Get Note notepad icon. While this profile's Get Note request runs (queued -> verifying ->
+    sending -> reading, until the note is saved, fails or times out) a thin lime ring spins AROUND the icon (the
+    icon stays in the centre). Fixed size: the header never shifts when the ring appears."""
+    RING = QColor("#7BD21A")
+    FPS_MS = 16                        # ~60 fps
+
+    def __init__(self):
+        super().__init__()
+        self._spin = False
+        self._clock = QElapsedTimer()
+        self.frames = 0                    # test hook: frames painted with the ring
+        self._t = QTimer(self, interval=self.FPS_MS, timeout=self.update)
+        self._t.setTimerType(Qt.PreciseTimer)
+
+    def spinning(self):
+        return self._spin
+
+    def set_spinning(self, on):
+        on = bool(on)
+        if on == self._spin:
+            return
+        self._spin = on
+        if on:
+            self._clock.restart()
+            self._t.start()
+        else:
+            self._t.stop()
+        self.setProperty("spinning", on)
+        self.update()
+
+    def angle(self):
+        return (self._clock.elapsed() * 0.36) % 360.0 if self._spin else 0.0     # one turn per second
+
+    def paintEvent(self, e):
+        super().paintEvent(e)
+        if not self._spin:
+            return
+        self.frames += 1
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing, True)
+        d = min(self.width(), self.height()) - 3.0
+        r = QRectF((self.width() - d) / 2.0, (self.height() - d) / 2.0, d, d)
+        track = QColor(self.RING)
+        track.setAlpha(55)
+        pen = QPen(track, 2.2)
+        p.setPen(pen)
+        p.drawEllipse(r)
+        pen = QPen(self.RING, 2.4)
+        pen.setCapStyle(Qt.RoundCap)
+        p.setPen(pen)
+        p.drawArc(r, int(-self.angle() * 16), int(110 * 16))
+        p.end()
+
+    def hideEvent(self, e):
+        self._t.stop()
+        super().hideEvent(e)
+
+    def showEvent(self, e):
+        super().showEvent(e)
+        if self._spin:
+            self._t.start()
+
+
+class TileHighlight(QWidget):
+    """Focus / Show Profile highlight of ONE Multi-View tile (v1.0.18): a thin lime dotted grid, rounded corners on all
+    four sides, a lime outline and a soft green outer glow over the whole tile (header to message box).
+
+    The docked Cent is a NATIVE child window of the tile: a Qt child overlay would be painted under it. So this is a
+    separate frameless, translucent, click-through top-level layered window owned by the Multi-View window
+    (WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, WA_TransparentForMouseEvents, never
+    activated / never takes the keys), kept over the tile's on-screen rect (it follows scrolling, clipped to the grid).
+    Two smooth pulses (only the overlay opacity animates: everything fades in -> out together, twice), then it is
+    removed; by HOLD_MS at the latest. start() again restarts from the beginning (one overlay, no stacking)."""
+    PULSE_MS = 4400                    # 2 pulses
+    HOLD_MS = 4900                     # hard stop: gone before 5 s
+    GLOW = 14                          # px of soft glow outside the tile
+    RADIUS = 12
+    DOT_STEP = 13
+    LIME = QColor("#9BEA2C")
+    EDGE = QColor("#8FE01F")
+
+    def __init__(self, mv):
+        super().__init__(mv, Qt.Tool | Qt.FramelessWindowHint | Qt.WindowDoesNotAcceptFocus |
+                         Qt.WindowTransparentForInput | Qt.NoDropShadowWindowHint)
+        self.mv = mv
+        self.setAttribute(Qt.WA_TranslucentBackground, True)
+        self.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+        self.setAttribute(Qt.WA_ShowWithoutActivating, True)
+        self.setFocusPolicy(Qt.NoFocus)
+        self.setObjectName("tileHighlight")
+        self.pane = None
+        self.op = 0.0
+        self.starts = 0                    # test hooks
+        self.started_at = 0.0
+        self.stopped_at = 0.0
+        self.peaks = []                    # times (s since start) where the opacity peaked
+        self._last_op = 0.0
+        self._rising = False
+        self._pm = None
+        self._pm_key = None
+        self._tile = QRect()               # the tile rect in global coords
+        self.anim = QVariantAnimation(self)
+        self.anim.setStartValue(0.0)
+        self.anim.setEndValue(1.0)
+        self.anim.setDuration(self.PULSE_MS)
+        self.anim.valueChanged.connect(self._on_value)
+        self.anim.finished.connect(self.stop)
+        self.t_end = QTimer(self, singleShot=True, interval=self.HOLD_MS, timeout=self.stop)
+        self.t_track = QTimer(self, interval=16, timeout=self.track)
+
+    @staticmethod
+    def opacity_at(v):
+        """v 0..1 over PULSE_MS -> opacity: two smooth pulses, 0 at the start, the middle and the end."""
+        return math.sin(2.0 * math.pi * v) ** 2
+
+    def active(self):
+        return self.isVisible() and self.anim.state() == QVariantAnimation.Running
+
+    def start(self, pane):
+        self.anim.stop()
+        self.t_end.stop()
+        self.pane = pane
+        self.op = 0.0
+        self._last_op, self._rising = 0.0, True
+        self.peaks = []
+        self.starts += 1
+        self.started_at = time.time()
+        self.stopped_at = 0.0
+        self.track()
+        self.show()
+        self._native_flags()
+        self.raise_()
+        self.anim.start()
+        self.t_end.start()
+        self.t_track.start()
+        log(f"multiview highlight {pane.dir}: start #{self.starts}")
+
+    def stop(self):
+        if self.anim.state() == QVariantAnimation.Running:
+            self.anim.stop()
+        self.t_end.stop()
+        self.t_track.stop()
+        self.op = 0.0
+        if self.isVisible():
+            self.hide()
+            self.stopped_at = time.time()
+            log(f"multiview highlight: removed after {self.stopped_at - self.started_at:.2f} s")
+
+    def _on_value(self, v):
+        op = self.opacity_at(float(v))
+        if op < self._last_op and self._rising:
+            self.peaks.append(round(time.time() - self.started_at, 3))
+            self._rising = False
+        elif op > self._last_op:
+            self._rising = True
+        self._last_op = op
+        self.op = op
+        self.update()
+
+    def ex_style(self):
+        try:
+            return chrome.user32.GetWindowLongPtrW(int(self.winId()), -20)
+        except Exception:
+            return 0
+
+    def _native_flags(self):
+        try:
+            hwnd = int(self.winId())
+            ex = chrome.user32.GetWindowLongPtrW(hwnd, -20)
+            want = ex | 0x00080000 | 0x00000020 | 0x08000000 | 0x00000080   # LAYERED | TRANSPARENT | NOACTIVATE | TOOLWINDOW
+            if want != ex:
+                chrome.user32.SetWindowLongPtrW(hwnd, -20, want)
+        except Exception as e:
+            log(f"multiview highlight: ex style: {e}")
+
+    def track(self):
+        """Follow the tile (grid scroll / resize); clip to the grid's visible area (+ the glow)."""
+        p = self.pane
+        try:
+            if p is None or p not in self.mv.panes or not p.isVisible() or not self.mv.isVisible() or self.mv.isMinimized():
+                return self.stop()
+        except RuntimeError:
+            return self.stop()
+        tile = QRect(p.mapToGlobal(QPoint(0, 0)), p.size())
+        vp = self.mv.scroll.viewport()
+        view = QRect(vp.mapToGlobal(QPoint(0, 0)), vp.size())
+        g = self.GLOW
+        area = tile.adjusted(-g, -g, g, g).intersected(view.adjusted(-g, -g, g, g))
+        if area.isEmpty():
+            self.hide()
+            return
+        if not self.isVisible() and self.anim.state() == QVariantAnimation.Running:
+            self.show()
+        self._tile = tile
+        if self.geometry() != area:
+            self.setGeometry(area)
+        self.update()
+
+    def _pixmap(self):
+        """The static overlay (glow + dots + outline) for the current tile size, drawn once."""
+        t = self._tile
+        dpr = self.devicePixelRatioF()
+        key = (t.width(), t.height(), dpr)
+        if self._pm is not None and self._pm_key == key:
+            return self._pm
+        g, rad = self.GLOW, self.RADIUS
+        pm = QPixmap(int((t.width() + 2 * g) * dpr), int((t.height() + 2 * g) * dpr))
+        pm.setDevicePixelRatio(dpr)
+        pm.fill(Qt.transparent)
+        qp = QPainter(pm)
+        qp.setRenderHint(QPainter.Antialiasing, True)
+        r = QRectF(g, g, t.width(), t.height())
+        # soft green outer glow
+        for i in range(g, 0, -1):
+            c = QColor(self.LIME)
+            c.setAlpha(int(70 * (1.0 - i / float(g)) ** 2) + 4)
+            qp.setPen(QPen(c, 2.0))
+            qp.setBrush(Qt.NoBrush)
+            qp.drawRoundedRect(r.adjusted(-i, -i, i, i), rad + i, rad + i)
+        # thin dotted grid, clipped to the rounded tile
+        path = QPainterPath()
+        path.addRoundedRect(r.adjusted(2, 2, -2, -2), rad, rad)
+        qp.save()
+        qp.setClipPath(path)
+        qp.fillRect(r, QColor(155, 234, 44, 18))
+        dot = QColor(self.LIME)
+        dot.setAlpha(255)
+        qp.setPen(Qt.NoPen)
+        qp.setBrush(dot)
+        st = self.DOT_STEP
+        y = r.top() + st / 2.0
+        while y < r.bottom():
+            x = r.left() + st / 2.0
+            while x < r.right():
+                qp.drawEllipse(QRectF(x - 1.8, y - 1.8, 3.6, 3.6))
+                x += st
+            y += st
+        qp.restore()
+        # lime outline, rounded on all four sides
+        qp.setBrush(Qt.NoBrush)
+        qp.setPen(QPen(self.EDGE, 4.0))
+        qp.drawRoundedRect(r.adjusted(2, 2, -2, -2), rad, rad)
+        qp.end()
+        self._pm, self._pm_key = pm, key
+        return pm
+
+    def paintEvent(self, e):
+        if self.op <= 0.001 or self._tile.isEmpty():
+            return
+        qp = QPainter(self)
+        qp.setOpacity(self.op)
+        org = self._tile.topLeft() - QPoint(self.GLOW, self.GLOW) - self.geometry().topLeft()
+        qp.drawPixmap(org, self._pixmap())
+        qp.end()
 
 
 class PaneHeader(QFrame):
@@ -206,13 +463,15 @@ class Pane(QFrame):
         self.proj.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         h.addWidget(self.proj, 1)
         # right side, in this order: Get Note (notepad icon), usage 'D 55% • M 81%', VPN badge, expand
-        self.b_note = QPushButton()
+        self.b_note = NoteButton()
         self.b_note.setObjectName("noteBtn")
-        self.b_note.setIcon(icons.icon("note", 22, "#2B3036"))
+        _ni = icons.icon("note", 22, "#2B3036")
+        _ni.addPixmap(icons.pixmap("note", 22, "#2B3036"), QIcon.Disabled)    # the icon stays as it is while it spins
+        self.b_note.setIcon(_ni)
         self.b_note.setProperty("hbm_icon", "note:22")
         self.b_note.setCursor(Qt.PointingHandCursor)
         self.b_note.setStyleSheet("QPushButton#noteBtn{border:none;border-radius:8px;background:transparent;padding:3px;}"
-                                  "QPushButton#noteBtn:hover{background:#EAF8D2;}QPushButton#noteBtn:disabled{background:#F0F2F4;}")
+                                  "QPushButton#noteBtn:hover{background:#EAF8D2;}QPushButton#noteBtn:disabled{background:transparent;}")
         self.b_note.setFixedSize(36, 32)
         self.b_note.setToolTip("Get Note: is profile ki active Hark chat se project ka maqsad lo")
         self.b_note.setAccessibleName("Get Note")
@@ -261,6 +520,7 @@ class Pane(QFrame):
         self.proj.setText(("|  " + reply) if reply else "")
         self.proj.setToolTip("\n".join(x for x in (reply, status) if x))
         self.b_note.setEnabled(not busy)
+        self.b_note.set_spinning(bool(busy))         # the ring runs exactly while this profile's request runs
         self.b_note.setToolTip(("Get Note chal raha hai\u2026 " + status) if busy else
                                "Get Note: is profile ki active Hark chat se project ka maqsad lo")
         self.b_note.setAccessibleName(f"Get Note {p.name}" + (" (busy)" if busy else ""))
@@ -610,6 +870,8 @@ class MultiView(QWidget):
         self.scroll.verticalScrollBar().valueChanged.connect(self.on_scrolled)
         self.scroll.horizontalScrollBar().valueChanged.connect(self.on_scrolled)
         self.outer = None
+        self.highlight = None           # TileHighlight (created on the first Focus / Show Profile)
+        self.last_focus = None
 
         lay = self.qs.value("multiview/layout", DEFAULT_LAYOUT)
         self.layout_box.setCurrentText(lay if lay in LAYOUTS else DEFAULT_LAYOUT)
@@ -693,7 +955,12 @@ class MultiView(QWidget):
         return False
 
     def closeEvent(self, e):
+        if self.highlight is not None:
+            self.highlight.stop()
         self.release_all()
+        fn = getattr(self.ctl, "set_bot_dirs", None)
+        if fn:
+            fn(set())
         self.tick.stop()
         self.t_status.stop()
         super().closeEvent(e)
@@ -895,6 +1162,63 @@ class MultiView(QWidget):
             self.ctl.getnote.request_many([p for p in ps if p])
             self.refresh_status()
 
+    # ---------- Focus / Show Profile: scroll the tile into view (same size) + highlight it ----------
+    def pane_for(self, directory):
+        return next((p for p in self.panes if p.dir == directory), None)
+
+    def focus_tile(self, directory):
+        """Bring the Multi-View up and highlight THIS profile's tile. A tile off-screen is scrolled into view; nothing
+        is resized or re-laid out (an expanded other tile is collapsed back first, the grid as it was). Pressing it
+        again restarts the highlight. Returns True when the tile was found."""
+        pane = self.pane_for(directory)
+        if pane is None:
+            log(f"multiview focus {directory}: no tile")
+            return False
+        if self.expanded is not None and self.expanded is not pane:
+            self.toggle_expand(self.expanded)
+        if not self.isVisible():
+            self.open()
+        elif self.isMinimized():
+            self.showMaximized()
+        if not self.testAttribute(Qt.WA_DontShowOnScreen):
+            self.raise_()
+            self.activateWindow()
+            try:
+                chrome.focus_hwnd(int(self.winId()))
+            except Exception:
+                pass
+        before = QRect(pane.mapTo(self.canvas, QPoint(0, 0)), pane.size())
+        v0, h0 = self.scroll.verticalScrollBar().value(), self.scroll.horizontalScrollBar().value()
+        self.scroll_to(pane)
+        after = QRect(pane.mapTo(self.canvas, QPoint(0, 0)), pane.size())
+        self.last_focus = {"dir": directory, "before": before, "after": after, "scroll": (v0, self.scroll.verticalScrollBar().value()),
+                           "hscroll": (h0, self.scroll.horizontalScrollBar().value())}
+        if self.highlight is None:
+            self.highlight = TileHighlight(self)
+        hl = self.highlight
+        QTimer.singleShot(60, lambda: pane in self.panes and hl.start(pane))     # after the docked windows followed
+        log(f"multiview focus {directory}: tile {before.width()}x{before.height()}, scroll {v0} -> "
+            f"{self.scroll.verticalScrollBar().value()}")
+        return True
+
+    def scroll_to(self, pane):
+        """Smallest grid scroll that shows the whole tile (its top when it is taller than the view)."""
+        vb, hb = self.scroll.verticalScrollBar(), self.scroll.horizontalScrollBar()
+        r = QRect(pane.mapTo(self.canvas, QPoint(0, 0)), pane.size())
+        vw, vh = self.scroll.viewport().width(), self.scroll.viewport().height()
+        y = vb.value()
+        if r.top() < y or r.height() > vh:
+            y = r.top()
+        elif r.bottom() + 1 > y + vh:
+            y = r.bottom() + 1 - vh
+        x = hb.value()
+        if r.left() < x or r.width() > vw:
+            x = r.left()
+        elif r.right() + 1 > x + vw:
+            x = r.right() + 1 - vw
+        vb.setValue(max(vb.minimum(), min(vb.maximum(), y)))
+        hb.setValue(max(hb.minimum(), min(hb.maximum(), x)))
+
     def update_title(self):
         n = len(self.panes)
         self.title.setText(f"Live Multi-View Grid ({n} Open Profile{'s' if n != 1 else ''})")
@@ -968,9 +1292,19 @@ class MultiView(QWidget):
         if fg and any(p.hwnd == fg for p in self.panes):
             self.kb_hwnd = fg            # the pane the user is working in (activated by a click in it)
         self.clip_popups()
+        self.sync_bot()
         if time.time() - getattr(self, "_auto_t", 0) > 2:
             self._auto_t = time.time()
             self.auto_add()
+
+    def sync_bot(self):
+        """v1.0.18: the running bot is enabled for exactly the profiles shown as tiles right now."""
+        try:
+            fn = getattr(self.ctl, "set_bot_dirs", None)
+            if fn:
+                fn({p.dir for p in self.panes if p.hwnd} if self.isVisible() else set())
+        except Exception as e:
+            log(f"multiview bot sync: {e}")
 
     def drop_closed(self):
         """Panes whose Cent window was closed go at once; the rest re-tile, and the counts update."""

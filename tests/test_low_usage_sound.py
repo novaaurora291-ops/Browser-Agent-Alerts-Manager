@@ -1,4 +1,5 @@
-"""Low Usage Sound (v1.0.17): horn + popup once when a RUNNING profile's FRESH reading shows Daily left < 15 %.
+"""Low Usage Sound (v1.0.17, threshold updated in v1.0.18): horn + popup once when a RUNNING profile's FRESH reading
+shows Daily left at or below 15 % (v1.0.17: strictly below 15 %; v1.0.18 also Monthly, see test_low_usage_popup.py).
 Unit tests (no browser, no Hark traffic, no audio: HBM_MUTE_SOUND=1, the horn is detected by its hook/log).
 usage: python tests/test_low_usage_sound.py [code_root]"""
 import json, os, sys, tempfile, time, types, wave
@@ -29,19 +30,19 @@ P = os.path.join(d, "low_usage.json")
 s = LowUsageAlerts(P)
 ev = lambda tag, r, running=True, on=True, fresh=True, now=T0: s.evaluate(tag, r, running, on, fresh, now=now)
 
-check("threshold is strictly below 15", THRESHOLD == 15)
+check("threshold 15 (v1.0.18: at or below)", THRESHOLD == 15)
 check("16% left: no alert", ev("A", rd(16))[0] is False)
-check("15% left: no alert (strictly < 15)", ev("A", rd(15))[0] is False)
-a, why = ev("A", rd(14))
-check("16% -> 14% Running + ON + fresh: ALERT", a is True, why)
-check("alerted state saved to disk per profile ID", json.load(open(P))["profiles"]["A"]["alerted"] is True and json.load(open(P))["profiles"]["A"]["left"] == 14)
+a, why = ev("A", rd(15))
+check("16% -> 15% Running + ON + fresh: ALERT (v1.0.18: <= 15 %)", a is True, why)
+check("alerted state saved to disk per profile ID", json.load(open(P))["profiles"]["A"]["alerted"] is True and json.load(open(P))["profiles"]["A"]["left"] == 15)
+check("15% -> 14%: no repeat", ev("A", rd(14), now=T0 + 30)[0] is False)
 check("14% -> 13%: no repeat", ev("A", rd(13), now=T0 + 60)[0] is False)
 check("13% -> 5%: no repeat", ev("A", rd(5), now=T0 + 120)[0] is False)
 s2 = LowUsageAlerts(P)                                   # Manager restart
 check("restart: state loaded, still alerted", s2.alerted("A"))
 check("restart: next low reading does not repeat", s2.evaluate("A", rd(12), True, True, True, now=T0 + 600)[0] is False)
 # back to >= 15 then down again re-arms
-check("back to 15%: re-armed, no alert", s2.evaluate("A", rd(15), True, True, True, now=T0 + 700) == (False, "re-armed at 15% left") and not s2.alerted("A"))
+check("back to 16%: re-armed, no alert", s2.evaluate("A", rd(16), True, True, True, now=T0 + 700)[0] is False and not s2.alerted("A"))
 check("then 14% again: ALERT again", s2.evaluate("A", rd(14), True, True, True, now=T0 + 800)[0] is True)
 check("and no repeat after that", s2.evaluate("A", rd(14), True, True, True, now=T0 + 900)[0] is False)
 # daily reset passed while still low -> new period alerts again
@@ -88,7 +89,8 @@ F.low_usage_alert = Sig()
 RUN = {"t1"}
 F.status = lambda p: "Running" if p.tag in RUN else "Idle"
 F.usage_fresh = lambda p, res, now=None: core.Controller.usage_fresh(F, p, res, now)
-chk = lambda p, left, at=None, err=None: core.Controller.low_usage_check(F, p, rd(left) if left is not None else None,
+FUTURE = time.strftime("%a %Y-%m-%d ", time.localtime(time.time() + 86400)) + "3:00 PM"     # next day's reset (this PC's local time)
+chk = lambda p, left, at=None, err=None: core.Controller.low_usage_check(F, p, rd(left, FUTURE) if left is not None else None,
                                                                          {"at": (at or time.time()) * 1000, **({"err": err} if err else {})})
 p1, p2 = Prof("t1", "ref 2"), Prof("t2", "ref 3")
 n0 = len(low_usage.PLAYED)

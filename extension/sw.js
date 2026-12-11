@@ -274,6 +274,9 @@ async function runCommands(cmds) {
         await verifyTab(c);
       } else if (c.type === "send_text") {
         await sendText(c);
+      } else if (c.type === "bot") {
+        // v1.0.18 running bot: ON only while the Manager shows this profile in its Live Multi-View
+        await chrome.storage.local.set({ hbm_bot: !!c.on });
       }
     } catch (e) { console.warn("cmd failed", c, e); }
   }

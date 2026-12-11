@@ -608,12 +608,82 @@ def short_browser(name):
 USAGE_W = 200           # Closed tab 'Usage left' column: fits the compact 'D 100%  M 100%' pill + 'Checked 11:52 PM · 10 Dec'
 ACTION_W = 64           # Closed tab Action column: the small square lime Play button
 NAME_W = 170
+
+
+class TwoLineLabel(QLabel):
+    """Closed tab 'Last Project': wraps to at most MAX_LINES lines; a longer text ends in '\u2026' (the full text is
+    in the tooltip, set by the row)."""
+    MAX_LINES = 2
+
+    def __init__(self, size=16):
+        super().__init__("")
+        self._full = ""
+        self._size = size
+        self.setWordWrap(True)
+        self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+        self.setMinimumWidth(40)
+        self.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+        self._fix_h()
+
+    def _fix_h(self):
+        # a fixed 2-line height: the row height never depends on the column width (no relayout / scrollbar loop)
+        self.setFixedHeight(self.fontMetrics().lineSpacing() * self.MAX_LINES + 4)
+
+    def changeEvent(self, e):
+        super().changeEvent(e)
+        if e.type() in (QEvent.FontChange, QEvent.StyleChange):
+            self._fix_h()
+
+    def setText(self, t):
+        self._full = t or ""
+        self._fit()
+
+    def text(self):
+        return self._full
+
+    def shown(self):
+        return QLabel.text(self)
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        self._fit()
+
+    def lines_for(self, text, w):
+        """The text laid out at width w as display lines (word wrap, like the label)."""
+        from PySide6.QtGui import QTextLayout
+        lay = QTextLayout(text, self.font())
+        lay.beginLayout()
+        out = []
+        while True:
+            ln = lay.createLine()
+            if not ln.isValid():
+                break
+            ln.setLineWidth(w)
+            out.append(text[ln.textStart():ln.textStart() + ln.textLength()])
+        lay.endLayout()
+        return out
+
+    def _fit(self):
+        w = max(40, self.contentsRect().width())
+        lines = self.lines_for(self._full, w)
+        if len(lines) <= self.MAX_LINES:
+            shown = self._full
+        else:
+            head = "".join(lines[:self.MAX_LINES - 1])
+            rest = "".join(lines[self.MAX_LINES - 1:]).strip()
+            last = self.fontMetrics().elidedText(rest, Qt.ElideRight, w)
+            if not last.endswith("\u2026"):
+                last = last.rstrip() + "\u2026"
+            shown = head.rstrip() + "\n" + last
+        if QLabel.text(self) != shown:
+            QLabel.setText(self, shown)
 SEL_W = 22 + 12 + 26    # checkbox + spacing + row number
 
 
 class ClosedRow(Selectable, QFrame):
-    """One row of the Closed tab: [checkbox] [row #] [avatar] [star] Profile, Last Project, Last Used, Usage left,
-    Action (a small lime Play: opens the profile with its saved browser + data folder)."""
+    """One row of the Closed tab: [checkbox] [row #] Profile, Last Project (max 2 lines + '\u2026'), Last Used, Usage left,
+    Action (a small lime Play: opens the profile with its saved browser + data folder). v1.0.18: no avatar and no star
+    here (their columns are gone too); a pinned profile still sorts first (pin data / sort unchanged)."""
 
     def __init__(self, page, p, last=False):
         super().__init__()
@@ -626,20 +696,6 @@ class ClosedRow(Selectable, QFrame):
         cb, num = self._make_sel_cells()
         h.addWidget(cb)
         h.addWidget(num)
-        av = QLabel()
-        av.setPixmap(icons.pixmap("user", 22, "#5B616B"))
-        av.setFixedSize(38, 38)
-        av.setAlignment(Qt.AlignCenter)
-        av.setStyleSheet("background:#EEF0F2;border-radius:19px;")
-        h.addWidget(av)
-        notes = page.ctl.notes
-        pinned = notes.pinned(p.tag)
-        self.pin = button("\U0001F4CC" if pinned else "\u2606", "link")
-        self.pin.setFixedSize(30, 30)
-        self.pin.setToolTip("Unpin" if pinned else "Pin: kal yahin se continue karna hai (list mein upar)")
-        self.pin.setAccessibleName(("Unpin " if pinned else "Pin ") + p.name)
-        self.pin.clicked.connect(self.toggle_pin)
-        h.addWidget(self.pin)
         nv = QVBoxLayout()
         nv.setSpacing(2)
         self.name = label(p.name, size=18, bold=True)
@@ -654,8 +710,7 @@ class ClosedRow(Selectable, QFrame):
         h.addLayout(nv)
         # Last Project: exactly the Get Note reply Live Multi-View shows for this profile (its newest valid saved
         # note, looked up by the profile ID: no browser / active tab needed); '—' when it has none
-        self.proj = label("", size=16)
-        self.proj.setWordWrap(True)
+        self.proj = TwoLineLabel(16)
         self.proj.setObjectName("closedNote")
         h.addWidget(self.proj, 1)
         self._note = None
@@ -1424,16 +1479,14 @@ class ProfilesPage(QWidget):
         num_sp = QLabel()
         num_sp.setFixedWidth(26)
         hh.addWidget(num_sp)
-        sp = QLabel()
-        sp.setFixedWidth(38)
-        hh.addWidget(sp)
-        pin_sp = QLabel()
-        pin_sp.setFixedWidth(30)
-        hh.addWidget(pin_sp)
         l_prof = label("Profile", size=17, bold=True)
+        l_prof.setObjectName("closedHeadProfile")
         l_prof.setFixedWidth(NAME_W)
         hh.addWidget(l_prof)
-        hh.addWidget(label("Last Project", size=17, bold=True), 1)
+        l_lp = label("Last Project", size=17, bold=True)
+        l_lp.setObjectName("closedHeadProject")
+        l_lp.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        hh.addWidget(l_lp, 1)
         l_br = label("Last Used", size=17, bold=True)
         l_br.setFixedWidth(150)
         hh.addWidget(l_br)
@@ -1509,8 +1562,8 @@ class ProfilesPage(QWidget):
         cols = self._calc_cols()
         if cols != self.cols:
             self.cols = cols
-            if self.ctl.settings["view_mode"] == "grid":
-                self.rebuild()
+            if self.ctl.settings["view_mode"] == "grid" and self.tab != "closed":
+                self.rebuild()            # the Closed table does not depend on the card columns (no needless rebuild)
 
     def eventFilter(self, obj, e):
         if obj is self.scroll.viewport() and e.type() == QEvent.Resize:
@@ -2288,6 +2341,15 @@ class SettingsPage(QWidget):
         lsh.addWidget(self.test_sound_b)
         lsh.addWidget(self.t_lowsound)
         v1.addWidget(row("Low Usage Sound", ls_w))
+        # Auto Handoff (v1.0.18): its own toggle, independent of the sound
+        v1.addWidget(hline())
+        self.t_handoff = Toggle()
+        self.t_handoff.setAccessibleName("Auto Handoff")
+        self.t_handoff.setToolTip("ON: jab kisi Running profile ki fresh usage reading mein Daily ya Monthly left 15% se kam ho,\n"
+                                  "us profile ki ACTIVE Hark chat mein handoff prompt (Copy Prompt wala) EK dafa khud bhej diya jayega.\n"
+                                  "Har low episode mein sirf ek dafa: daily/monthly reset ya 15%+ par wapas aane ke baad hi dobara.")
+        self.t_handoff.toggled.connect(lambda on: self.ctl.set_auto_handoff(on) if not getattr(self, "_loading", False) else None)
+        v1.addWidget(row("Auto Handoff", self.t_handoff))
         v1.addStretch(1)
         g.addWidget(c1, 0, 0)
 
@@ -2426,6 +2488,7 @@ class SettingsPage(QWidget):
         self._loading = True
         self.t_usage.setChecked(bool(s["usage_monitor"]))
         self.t_lowsound.setChecked(bool(s["low_usage_sound"]))
+        self.t_handoff.setChecked(bool(s["auto_handoff"]))
         self._loading = False
         self.t_tg.setChecked(bool(s["telegram_enabled"]))
         tok = config.get_bot_token()

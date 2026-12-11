@@ -360,8 +360,17 @@ def focus_hwnd(hwnd):
         # Alt-key trick lets a background process hand focus over reliably.
         user32.keybd_event(0x12, 0, 0, 0)
         user32.keybd_event(0x12, 0, 2, 0)
-        win32gui.SetForegroundWindow(hwnd)
+        try:
+            user32.AllowSetForegroundWindow(-1)          # ASFW_ANY
+        except Exception:
+            pass
+        try:
+            win32gui.SetForegroundWindow(hwnd)
+        except Exception:
+            pass
         win32gui.BringWindowToTop(hwnd)
+        if user32.GetForegroundWindow() != hwnd:
+            _attach_foreground(hwnd)
         return True
     except Exception as e:
         log(f"focus_hwnd {hwnd}: {e}")
@@ -370,6 +379,32 @@ def focus_hwnd(hwnd):
             return True
         except Exception:
             return False
+
+
+def _attach_foreground(hwnd):
+    """Windows refuses SetForegroundWindow from a background process: join the input of the current foreground
+    window's thread for a moment (AttachThreadInput), then hand the foreground over."""
+    import ctypes
+    try:
+        k32 = ctypes.windll.kernel32
+        fg = user32.GetForegroundWindow()
+        me = k32.GetCurrentThreadId()
+        fg_t = user32.GetWindowThreadProcessId(fg, None) if fg else 0
+        tg_t = user32.GetWindowThreadProcessId(hwnd, None)
+        att = [t for t in {fg_t, tg_t} if t and t != me]
+        for t in att:
+            user32.AttachThreadInput(me, t, True)
+        try:
+            user32.ShowWindow(hwnd, 9 if user32.IsIconic(hwnd) else 5)     # SW_RESTORE / SW_SHOW
+            user32.BringWindowToTop(hwnd)
+            user32.SetForegroundWindow(hwnd)
+            user32.SetActiveWindow(hwnd)
+        finally:
+            for t in att:
+                user32.AttachThreadInput(me, t, False)
+    except Exception as e:
+        log(f"focus_hwnd {hwnd}: AttachThreadInput fallback: {e}")
+    return user32.GetForegroundWindow() == hwnd
 
 
 def focus_profile(profile, prefer_title=None):

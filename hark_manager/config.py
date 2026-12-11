@@ -61,7 +61,8 @@ DEFAULTS = {
     "repo_team": None,            # Shared Repo Team (see repo_team.py): repo, base commit, planner + workers
     "settings_version": 2,
     "usage_monitor": False,       # Live Usage Monitor (Settings): background usage check every 60 s while ON
-    "low_usage_sound": False,     # Low Usage Sound (Settings > Live Usage Monitor): horn + popup once at Daily left < 15 %
+    "low_usage_sound": False,     # Low Usage Sound (Settings > Live Usage Monitor): horn + Low Usage Alert popup once at Daily or Monthly left <= 15 %
+    "auto_handoff": False,        # Auto Handoff (Settings > Live Usage Monitor): the handoff prompt once per low episode (< 15 %)
     "parallel_setup": False,      # Add Profile > Multiple profiles: OFF = one at a time, ON = parallel_count at once
     "parallel_count": 2,          # 2 (default) or 3 profiles set up at the same time when Parallel Setup is ON
     "theme": "light",             # "light" / "dark": the whole Manager UI (Settings > Theme)

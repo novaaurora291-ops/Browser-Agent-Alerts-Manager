@@ -1,3 +1,4 @@
+import time
 from PySide6.QtCore import Qt, QTimer, QSize
 from PySide6.QtWidgets import (QMainWindow, QWidget, QHBoxLayout, QVBoxLayout, QPushButton, QLabel, QStackedWidget,
                                QScrollArea, QSystemTrayIcon, QMenu, QApplication, QMessageBox)
@@ -270,13 +271,14 @@ class MainWindow(QMainWindow):
             self.go(0)
 
     def show_view(self, directory, prefer=""):
+        f = getattr(self, "_mv_focus", None)
+        if f and f.get("dir") == directory and time.time() < f.get("until", 0):
+            return                    # Focus Profile is bringing it up in the Live Multi-View (focus_docked) already
         if self.mv is not None and self.mv.isVisible():
             for pane in self.mv.panes:
                 if pane.dir == directory and pane.hwnd:
-                    # already live in the Multi-View: bring that pane up instead of moving the window
-                    self.mv.open()
-                    if self.mv.expanded is not pane:
-                        self.mv.toggle_expand(pane)
+                    # already live in the Multi-View: scroll its tile into view (same size) and highlight it
+                    self.mv.focus_tile(directory)
                     return
         if not self.isVisible() or self.isMinimized():
             self.show_normal()
@@ -314,6 +316,12 @@ class MainWindow(QMainWindow):
         pop = self.low_popups.get(directory)
         if pop is None:
             pop = LowUsagePopup(self.ctl, directory, info, on_focus=self._front_for_docked)
+            # its own popup per profile, cascaded so a second profile's alert never covers / replaces the first
+            open_n = sum(1 for d, x in self.low_popups.items() if x.isVisible())
+            scr = (self.screen() or QApplication.primaryScreen()).availableGeometry()
+            x = scr.center().x() - pop.width() // 2 + 40 * open_n
+            y = scr.center().y() - pop.height() // 2 + 40 * open_n
+            pop.move(max(scr.left(), x), max(scr.top(), y))
             self.low_popups[directory] = pop
         else:
             pop.set_info(info)
@@ -323,20 +331,35 @@ class MainWindow(QMainWindow):
         config.log(f"low usage popup: {info.get('text')}")
 
     def _front_for_docked(self, directory):
-        """A docked profile lives inside the Manager (or the Multi-View): bring that window to the front."""
+        """Low Usage Alert > Focus Profile on a DOCKED profile: Live Multi-View opens (or comes up) and that profile's
+        tile is scrolled into view and highlighted (Feature 2). Used by the popup's on_focus hook."""
+        self.focus_docked(directory)
+
+    def focus_docked(self, directory, timeout=20.0):
         if self.mv is not None and self.mv.isVisible() and any(pn.dir == directory and pn.hwnd for pn in self.mv.panes):
-            w = self.mv
-        else:
-            w = self
-        if not w.isVisible() or w.isMinimized():
-            w.showNormal()
-        w.raise_()
-        w.activateWindow()
-        try:
-            from .. import chrome
-            chrome.focus_hwnd(int(w.winId()))     # Windows only hands the foreground over with this
-        except Exception as e:
-            config.log(f"low usage popup: raise Manager: {e}")
+            # the popup's ctl.focus_profile() that follows asks show_view for the same profile: done here already
+            self._mv_focus = {"dir": directory, "until": time.time() + 1.5}
+            return self.mv.focus_tile(directory)
+        # not in an open grid yet: open the Live Multi-View (it takes the docked window) and highlight the tile once
+        # its pane holds the window
+        self._mv_focus = {"dir": directory, "until": time.time() + timeout}
+        self.open_multiview()
+
+        def wait():
+            f = getattr(self, "_mv_focus", None)
+            if not f or f.get("dir") != directory:
+                return
+            if self.mv is not None and any(pn.dir == directory and pn.hwnd for pn in self.mv.panes):
+                self._mv_focus = {"dir": directory, "until": time.time() + 1.5}
+                QTimer.singleShot(250, lambda: self.mv.focus_tile(directory))
+                return
+            if time.time() > f["until"]:
+                self._mv_focus = None
+                config.log(f"focus docked {directory}: its Multi-View pane did not get the window in time")
+                return
+            QTimer.singleShot(200, wait)
+        QTimer.singleShot(200, wait)
+        return True
 
     def on_message_clicked(self):
         a = self.last_alert

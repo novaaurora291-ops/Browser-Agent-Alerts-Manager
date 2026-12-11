@@ -1,0 +1,16 @@
+Usage kam bachi hai. Naya kaam shuru na karo.
+
+1. Jo step chal raha hai use safe point tak le jao: koi file adhi likhi, command adhi chali, ya change adha commit na rahe.
+2. Agar bachi usage mein kaam poora karke verify ho sakta hai, to complete karo aur result batao.
+3. Warna project ka existing handoff note update karo, ya woh na ho to HANDOFF.md banao (kaam ke folder/repo ke root mein; file access na ho to isi chat mein copy-ready do). Ismein yeh likho:
+   • Maqsad: task ek do line mein
+   • User ki zaroori instructions aur rules, unke apne lafzon mein
+   • Kahan kaam ho raha hai: machine, folder, repo, branch, worktree, commit SHA, URLs, accounts (passwords ya keys kabhi nahi)
+   • Mukammal kaam: kya hua aur kaise verify hua
+   • Files aur outputs: exact paths
+   • Uncommitted ya adhoori changes: kya hai aur kis haal mein
+   • Pending items: priority ke hisaab se
+   • Verification results: PASS / FAIL, kya test nahi hua
+   • Risks ya known issues
+   • Next agent ka exact pehla step: chalane wali command ya kholne wali file
+4. Aakhir mein ek line likho: handoff kahan save hua.

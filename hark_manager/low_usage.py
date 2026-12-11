@@ -1,10 +1,15 @@
-"""Low Usage Sound (Settings > Live Usage Monitor): one short horn + a popup when a RUNNING profile's FRESH bridge
-reading shows Daily left < 15 % (strictly below). The horn sounds ONCE per profile: the alerted state is saved per
-stable profile ID (tag) in %APPDATA%\\HarkBrowserManager\\low_usage.json, so further usage checks and Manager restarts
-do not repeat it. A profile is re-armed only by
-  * a new daily reset period (the reset time saved with the alert has passed), or
-  * a fresh reading back at >= 15 % left (the next drop below 15 % alerts again).
-Idle / closed profiles, the toggle OFF, and stale / failed / partial readings never sound (and never mark anything)."""
+"""Low Usage Alert (Settings > Live Usage Monitor > Low Usage Sound): one short horn + the Low Usage Alert popup when a
+RUNNING profile's FRESH bridge reading shows Daily left OR Monthly left at 15 % or below (v1.0.18; v1.0.17 was Daily
+only and strictly below 15 %). The horn sounds ONCE per profile and metric: the alerted state is saved per stable
+profile ID (tag) in %APPDATA%\\HarkBrowserManager\\low_usage.json (Daily at the top level as in v1.0.17, Monthly under
+"monthly"), so further usage checks and Manager restarts do not repeat it. A metric is re-armed only by
+  * a new period of THAT metric (the daily / monthly reset time saved with its alert has passed), or
+  * a fresh reading of that metric back above 15 % (the next drop to 15 % or below alerts again).
+Idle / closed profiles, the toggle OFF, and stale / failed / partial readings never sound (and never mark anything).
+
+Auto Handoff (v1.0.18, its own toggle) keeps its own state under "handoff" in the same file: once per profile ID per
+low episode (Daily OR Monthly left STRICTLY below 15 %), re-armed only by the reset of the metric(s) that started the
+episode or a fresh reading with both back at >= 15 %. See auto_handoff.py for the sending."""
 import datetime
 import json
 import os
@@ -17,14 +22,16 @@ from . import config
 from .usage import valid_reading
 
 PATH = os.path.join(config.APPDATA, "low_usage.json")
-THRESHOLD = 15            # Daily left STRICTLY below this sounds the horn (14 % yes, 15 % no)
+THRESHOLD = 15            # popup + horn: Daily OR Monthly left AT OR BELOW this (15 % yes, 16 % no)
+HANDOFF_BELOW = 15        # Auto Handoff: Daily OR Monthly left STRICTLY below this (14 % yes, 15 % no)
 FRESH_S = 180             # a reading counts as fresh only if it arrived within this many seconds of being taken
+METRICS = ("daily", "monthly")
 
 _RESET_RE = re.compile(r"(\d{4})-(\d{2})-(\d{2})\s+(\d{1,2}):(\d{2})\s*([AP]M)", re.I)
 
 
 def reset_ts(s):
-    """Epoch seconds of a daily reset time as the bridge gives it (ISO from Hark's API, or the
+    """Epoch seconds of a reset time as the bridge gives it (ISO from Hark's API, or the
     'Thu 2026-12-10 3:12 PM PKT' form); None when it cannot be read."""
     s = (s or "").strip()
     if not s:
@@ -54,17 +61,42 @@ def daily_left(reading):
     return 100 - int(reading["daily_used"])
 
 
-def alert_text(name, left):
-    """Popup line, e.g. 'ref 2 \u00b7 Daily 14% left'."""
-    return f"{name} \u00b7 Daily {int(left)}% left"
+def monthly_left(reading):
+    return 100 - int(reading["monthly_used"])
+
+
+def metric_left(reading, m):
+    return daily_left(reading) if m == "daily" else monthly_left(reading)
+
+
+def alert_text(name, left, monthly=None, metrics=("daily",)):
+    """Popup / log line for the metric(s) that triggered: 'ref 2 \u00b7 Daily 14% left', 'ref 2 \u00b7 Monthly 9% left',
+    'ref 2 \u00b7 Daily 14% \u00b7 Monthly 9% left'."""
+    parts = []
+    if "daily" in metrics:
+        parts.append(f"Daily {int(left)}%")
+    if "monthly" in metrics and monthly is not None:
+        parts.append(f"Monthly {int(monthly)}%")
+    return f"{name} \u00b7 " + " \u00b7 ".join(parts or [f"Daily {int(left)}%"]) + " left"
+
+
+def local_time_text(s):
+    """A reset time as the bridge gives it -> this PC's local time 'Fri 11 Dec, 3:00 PM'; '\u2014' when unknown."""
+    ts = reset_ts(s)
+    if ts is None:
+        return "\u2014"
+    lt = time.localtime(ts)
+    return time.strftime("%a %d %b, ", lt) + time.strftime("%I:%M %p", lt).lstrip("0")
 
 
 class LowUsageAlerts:
-    """Per profile ID: {"alerted": bool, "left": int, "at": epoch, "reset": str, "reset_ts": epoch|None}."""
+    """Per profile ID: Daily {"alerted", "left", "at", "reset", "reset_ts"} at the top level (the v1.0.17 record),
+    "monthly": {same keys}, "handoff": Auto Handoff state (auto_handoff.py)."""
 
     def __init__(self, path=None):
         self.path = path or PATH
         self.data = {}
+        self.fired = ()            # the metric(s) that triggered the last True evaluate()
         self.load()
 
     def load(self):
@@ -79,29 +111,107 @@ class LowUsageAlerts:
         os.makedirs(os.path.dirname(self.path), exist_ok=True)
         tmp = self.path + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
-            json.dump({"v": 1, "profiles": self.data}, f, indent=1)
+            json.dump({"v": 2, "profiles": self.data}, f, indent=1)
         os.replace(tmp, self.path)
 
     def get(self, tag):
         return self.data.get(tag) or {}
 
-    def alerted(self, tag):
-        return bool(self.get(tag).get("alerted"))
+    def metric(self, tag, m):
+        r = self.get(tag)
+        return r if m == "daily" else (r.get("monthly") or {})
+
+    def _put_metric(self, tag, m, rec):
+        r = dict(self.get(tag))
+        if m == "daily":
+            r.update(rec)
+        else:
+            r["monthly"] = dict(r.get("monthly") or {}, **rec)
+        self.data[tag] = r
+
+    def alerted(self, tag, m=None):
+        if m:
+            return bool(self.metric(tag, m).get("alerted"))
+        return any(self.metric(tag, x).get("alerted") for x in METRICS)
 
     def forget(self, tag):
         if self.data.pop(tag, None) is not None:
             self.save()
 
-    def _rearm(self, tag, why):
-        r = dict(self.get(tag))
-        r.update(alerted=False, rearmed=time.time(), rearm_why=why)
-        self.data[tag] = r
+    def _rearm(self, tag, m, why):
+        self._put_metric(tag, m, {"alerted": False, "rearmed": time.time(), "rearm_why": why})
         self.save()
-        config.log(f"low usage {tag}: re-armed ({why})")
+        config.log(f"low usage {tag}: {m} re-armed ({why})")
+
+    @staticmethod
+    def _new_period(st, reading, m, now):
+        rts = st.get("reset_ts")
+        if rts is None:
+            old, new = st.get("reset") or "", reading.get(f"{m}_reset") or ""
+            return bool(old and new and old != new)
+        return now >= rts
 
     def evaluate(self, tag, reading, running, enabled, fresh, now=None):
         """Decide for ONE reading. Returns (alert, why): alert is True only when the horn + popup must happen now
-        (the state is then saved as alerted). `why` says what was decided (for the log / tests)."""
+        (the triggering metrics are then saved as alerted and listed in self.fired). `why` says what was decided."""
+        now = now or time.time()
+        self.fired = ()
+        if not tag:
+            return False, "no profile id"
+        if not fresh:
+            return False, "stale reading"
+        if not valid_reading(reading):
+            return False, "failed / partial reading"
+        whys, fire = [], []
+        for m in METRICS:
+            left = metric_left(reading, m)
+            st = self.metric(tag, m)
+            if st.get("alerted"):
+                if self._new_period(st, reading, m, now):
+                    self._rearm(tag, m, f"{m} reset")
+                    st = self.metric(tag, m)
+                elif left > THRESHOLD:
+                    self._rearm(tag, m, f"back to {left}% left")
+                    whys.append(f"{m} re-armed at {left}% left")
+                    continue
+            if left > THRESHOLD:
+                whys.append(f"{m} {left}% left (above {THRESHOLD}%)")
+                continue
+            if st.get("alerted"):
+                whys.append(f"{m} already alerted")
+                continue
+            fire.append((m, left))
+        if not fire:
+            return False, "; ".join(whys) or "nothing low"
+        if not enabled:
+            return False, "Low Usage Sound OFF"
+        if not running:
+            return False, "profile not Running"
+        for m, left in fire:
+            rs = reading.get(f"{m}_reset") or ""
+            self._put_metric(tag, m, {"alerted": True, "left": left, "at": now, "reset": rs, "reset_ts": reset_ts(rs)})
+        self.save()
+        self.fired = tuple(m for m, _ in fire)
+        return True, "alert at " + ", ".join(f"{m} {left}% left" for m, left in fire)
+
+    # ---------- Auto Handoff episode state (sending: auto_handoff.py) ----------
+    def handoff(self, tag):
+        return self.get(tag).get("handoff") or {}
+
+    def set_handoff(self, tag, **kw):
+        r = dict(self.get(tag))
+        h = dict(r.get("handoff") or {})
+        h.update(kw)
+        r["handoff"] = h
+        self.data[tag] = r
+        self.save()
+        return h
+
+    def handoff_evaluate(self, tag, reading, running, enabled, fresh, now=None):
+        """Auto Handoff decision for ONE reading. Returns (start, why): start is True when a NEW low episode begins
+        and the prompt must be sent now (the episode is then saved as 'pending'; the sender takes it from there).
+        Daily OR Monthly left strictly below HANDOFF_BELOW. Once per episode; re-armed only by the reset time of the
+        metric(s) that started it, or a fresh reading with both metrics back at >= HANDOFF_BELOW."""
         now = now or time.time()
         if not tag:
             return False, "no profile id"
@@ -109,36 +219,33 @@ class LowUsageAlerts:
             return False, "stale reading"
         if not valid_reading(reading):
             return False, "failed / partial reading"
-        left = daily_left(reading)
-        st = self.get(tag)
-        if st.get("alerted"):
-            # a new daily period: the reset time saved with the alert has passed
-            rts = st.get("reset_ts")
-            if rts is None:
-                old, new = st.get("reset") or "", reading.get("daily_reset") or ""
-                new_period = bool(old and new and old != new)
+        d, mo = daily_left(reading), monthly_left(reading)
+        low = [m for m, v in (("daily", d), ("monthly", mo)) if v < HANDOFF_BELOW]
+        h = self.handoff(tag)
+        if h.get("episode"):
+            resets = h.get("resets") or {}
+            passed = [m for m, ts in resets.items() if ts is not None and now >= ts]
+            if not low:
+                self.set_handoff(tag, episode=False, rearmed=now, rearm_why=f"back to D {d}% / M {mo}%")
+                config.log(f"auto handoff {tag}: re-armed (back to D {d}% / M {mo}% left)")
+                return False, "re-armed (back to >= 15%)"
+            if passed:
+                self.set_handoff(tag, episode=False, rearmed=now, rearm_why=f"{'/'.join(passed)} reset")
+                config.log(f"auto handoff {tag}: re-armed ({'/'.join(passed)} reset passed)")
+                h = self.handoff(tag)
             else:
-                new_period = now >= rts
-            if new_period:
-                self._rearm(tag, "daily reset")
-                st = self.get(tag)
-            elif left >= THRESHOLD:
-                self._rearm(tag, f"back to {left}% left")
-                return False, f"re-armed at {left}% left"
-        if left >= THRESHOLD:
-            return False, f"{left}% left (not below {THRESHOLD}%)"
-        if st.get("alerted"):
-            return False, "already alerted"
+                return False, f"already handled this episode ({h.get('status')})"
+        if not low:
+            return False, f"D {d}% / M {mo}% left (not below {HANDOFF_BELOW}%)"
         if not enabled:
-            return False, "Low Usage Sound OFF"
+            return False, "Auto Handoff OFF"
         if not running:
             return False, "profile not Running"
-        r = dict(st)
-        rs = reading.get("daily_reset") or ""
-        r.update(alerted=True, left=left, at=now, reset=rs, reset_ts=reset_ts(rs))
-        self.data[tag] = r
-        self.save()
-        return True, f"alert at {left}% left"
+        self.set_handoff(tag, episode=True, status="pending", reason="", started=now, metrics=low,
+                         left={"daily": d, "monthly": mo},
+                         resets={m: reset_ts(reading.get(f"{m}_reset") or "") for m in low},
+                         did="", msg_id="", sent_at=0, tries=0)
+        return True, "episode start: " + ", ".join(f"{m} {d if m == 'daily' else mo}% left" for m in low)
 
 
 # ---------- the horn ----------
