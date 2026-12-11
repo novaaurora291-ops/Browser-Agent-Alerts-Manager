@@ -10,7 +10,7 @@ import json
 import math
 import time
 
-from PySide6.QtCore import Qt, QTimer, QSettings, QPoint, QRect, QRectF, QElapsedTimer, QVariantAnimation, QSize
+from PySide6.QtCore import Qt, QTimer, QSettings, QEvent, QPoint, QRect, QRectF, QElapsedTimer, QVariantAnimation, QSize
 from PySide6.QtGui import QKeySequence, QShortcut, QPainter, QPen, QColor, QPixmap, QPainterPath, QIcon
 from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QFrame, QLabel, QComboBox, QSlider, QSplitter,
                                QScrollArea, QScrollBar, QPushButton, QApplication, QDialog, QCheckBox,
@@ -25,6 +25,17 @@ from ..config import log
 
 LAYOUTS = ["2 Columns (Portrait)", "3 Columns (Portrait)", "2 Rows (Horizontal)", "2x3 Grid (6 Panels)", "Auto Fit"]
 DEFAULT_LAYOUT = "2x3 Grid (6 Panels)"
+
+
+def mv_settings():
+    """The Multi-View layout settings. HBM_QSETTINGS_INI=<file.ini> keeps them in that file (tests and isolated test
+    copies), so nothing but the real app ever writes the registry key HKCU\\Software\\Hark\\HarkBrowserManager."""
+    import os
+    from PySide6.QtCore import QSettings as _QS
+    ini = os.environ.get("HBM_QSETTINGS_INI", "").strip()
+    if ini:
+        return QSettings(ini, _QS.IniFormat)
+    return QSettings("Hark", "HarkBrowserManager")
 
 
 def grid_for(layout, n):
@@ -459,8 +470,11 @@ class Pane(QFrame):
         self.proj = ElideLabel()
         self.proj.setObjectName("paneNote")
         self.proj.setStyleSheet("QLabel#paneNote{color:#4A5058;font-size:15px;}")
-        self.proj.setMinimumWidth(0)       # takes the hover (full reply tooltip); clicks still reach the header
+        self.proj.setMinimumWidth(0)       # takes the hover (full note tooltip); clicks still reach the header
         self.proj.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        # the tooltip reads THIS profile's full saved note at hover time (never the elided label text)
+        self.proj.note_source = lambda: (lambda p: self.mv.ctl.notes.latest_reply(p.tag) if p else "")(
+            self.mv.ctl.profile(self.dir))
         h.addWidget(self.proj, 1)
         # right side, in this order: Get Note (notepad icon), usage 'D 55% • M 81%', VPN badge, expand
         self.b_note = NoteButton()
@@ -517,8 +531,7 @@ class Pane(QFrame):
         busy = ctl.getnote.active_for(p.tag)
         reply = ctl.notes.latest_reply(p.tag)          # only Hark's saved Get Note reply, no project title / prefix
         status = ctl.getnote.status_text(p.tag)
-        self.proj.setText(("|  " + reply) if reply else "")
-        self.proj.setToolTip("\n".join(x for x in (reply, status) if x))
+        self.proj.setText(("|  " + reply) if reply else "")    # elided to the header width (ElideLabel)
         self.b_note.setEnabled(not busy)
         self.b_note.set_spinning(bool(busy))         # the ring runs exactly while this profile's request runs
         self.b_note.setToolTip(("Get Note chal raha hai\u2026 " + status) if busy else
@@ -683,26 +696,193 @@ class Pane(QFrame):
         chrome.clip_popups(popups, self.visible_rect())
 
 
+NOTE_TIP_MAX_W = 420           # the header note's hover tooltip wraps at this width (px)
+
+
+def note_tip_html(note):
+    """The full note as tooltip rich text: HTML-escaped, line breaks kept, very long unbroken runs given break points."""
+    import html
+    import re
+    t = re.sub(r"(\S{40})(?=\S)", "\\1\u200b", (note or "").strip())   # a 60-char URL still wraps inside the max width
+    t = html.escape(t)
+    return t.replace("\r\n", "\n").replace("\n", "<br>")
+
+
+class NoteTip(QLabel):
+    """The header note's hover tooltip: ONE frameless top-level Qt.ToolTip window (never a child, so a docked Cent
+    window, which is a native child of the tile, can never cover it), word-wrapped at NOTE_TIP_MAX_W px, click-through
+    and never activated. Shared by every tile; owner = the note label it is showing for."""
+    _inst = None
+
+    @classmethod
+    def get(cls):
+        if cls._inst is None:
+            cls._inst = NoteTip()
+        return cls._inst
+
+    def __init__(self):
+        super().__init__(None, Qt.ToolTip | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint |
+                         Qt.WindowDoesNotAcceptFocus)
+        self.setObjectName("hbmNoteTip")
+        self.setAttribute(Qt.WA_ShowWithoutActivating, True)
+        self.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+        self.setAttribute(Qt.WA_StyledBackground, True)
+        self.setTextFormat(Qt.RichText)
+        self.setWordWrap(True)
+        self.setMaximumWidth(NOTE_TIP_MAX_W)
+        self.setAlignment(Qt.AlignLeft | Qt.AlignTop)
+        self.setStyleSheet("QLabel#hbmNoteTip{background:#FFFFFF;color:#111418;border:1px solid #CDD1D6;"
+                           "border-radius:6px;padding:7px 10px;font-size:14px;}")
+        self.owner = None
+        self.note = ""
+
+    def show_for(self, owner, note, gpos):
+        note = (note or "").strip()
+        if not note:
+            self.hide_tip()
+            return False
+        self.owner, self.note = owner, note
+        self.setText(note_tip_html(note))
+        self.setMaximumWidth(NOTE_TIP_MAX_W)
+        self.setMinimumSize(0, 0)
+        m = self.contentsMargins()
+        pad = m.left() + m.right() + 22                     # stylesheet padding + border
+        natural = max(self.fontMetrics().horizontalAdvance(line) for line in note.splitlines() or [note])
+        w = max(60, min(NOTE_TIP_MAX_W, natural + pad))
+        h = self.heightForWidth(w)
+        self.setFixedSize(w, h if h > 0 else self.sizeHint().height())
+        scr = QApplication.screenAt(gpos) or QApplication.primaryScreen()
+        x, y = gpos.x() + 12, gpos.y() + 22
+        if scr:
+            g = scr.availableGeometry()
+            x = max(g.left() + 4, min(x, g.right() - w - 4))
+            if y + self.height() > g.bottom() - 4:
+                y = gpos.y() - self.height() - 10
+        self.move(x, y)
+        self.show()
+        self.raise_()
+        return True
+
+    def hide_tip(self, owner=None):
+        if owner is None or owner is self.owner:
+            self.hide()
+            self.owner = None
+
+
 class ElideLabel(QLabel):
-    """One line that ends in '…' when the tile is too narrow (the full text stays in the tooltip)."""
+    """One line that ends in '…' (Qt elidedText, ElideRight) when the tile is too narrow; re-elided on every resize,
+    plain text only and never wider than the space the header gives it, so the header never grows or shifts.
+    Hovering the TEXT (not the empty space after it) opens NoteTip with the FULL saved note read from `note_source`
+    at that moment (not the elided label text); it hides the moment the mouse leaves the text / label."""
+    HOVER_MS = 450
+
     def __init__(self):
         super().__init__("")
         self._full = ""
+        self.note_source = None        # callable -> this profile's full saved note ('' = no tooltip)
+        self.setTextFormat(Qt.PlainText)
+        self.setWordWrap(False)
+        self.setMouseTracking(True)
+        self._hover = QTimer(self)
+        self._hover.setSingleShot(True)
+        self._hover.timeout.connect(self._hover_fire)
 
     def setText(self, t):
         self._full = t or ""
         self._elide()
+        tip = NoteTip._inst
+        if tip is not None and tip.owner is self and tip.isVisible():
+            if self.full_note():
+                tip.show_for(self, self.full_note(), tip.pos() - QPoint(12, 22))   # note changed while open
+            else:
+                tip.hide_tip(self)
 
     def text(self):
         return self._full
+
+    def shown_text(self):
+        return QLabel.text(self)
+
+    def sizeHint(self):
+        return QSize(0, super().sizeHint().height())
+
+    def minimumSizeHint(self):
+        return QSize(0, super().minimumSizeHint().height())
 
     def resizeEvent(self, e):
         super().resizeEvent(e)
         self._elide()
 
+    def changeEvent(self, e):
+        super().changeEvent(e)
+        if e.type() in (QEvent.FontChange, QEvent.StyleChange):
+            self._elide()
+
+    def avail_width(self):
+        return max(0, self.contentsRect().width() - 2)
+
     def _elide(self):
-        w = max(0, self.width() - 2)
-        QLabel.setText(self, self.fontMetrics().elidedText(self._full, Qt.ElideRight, w) if w else self._full)
+        w = self.avail_width()
+        QLabel.setText(self, self.fontMetrics().elidedText(self._full, Qt.ElideRight, w) if w else "")
+
+    # ---------- hover tooltip ----------
+    def full_note(self):
+        try:
+            return (self.note_source() if self.note_source else "") or ""
+        except Exception:
+            return ""
+
+    def text_rect(self):
+        shown = self.shown_text()
+        if not shown:
+            return QRect()
+        cr = self.contentsRect()
+        return QRect(cr.left(), cr.top(), min(cr.width(), self.fontMetrics().horizontalAdvance(shown) + 2), cr.height())
+
+    def over_text(self, pos):
+        return self.text_rect().contains(pos)
+
+    def show_tip(self, gpos=None):
+        from PySide6.QtGui import QCursor
+        gpos = gpos if gpos is not None else QCursor.pos()
+        note = self.full_note()
+        if not note or not self.shown_text():
+            NoteTip.get().hide_tip(self)
+            return False
+        return NoteTip.get().show_for(self, note, gpos)
+
+    def hide_tip(self):
+        self._hover.stop()
+        if NoteTip._inst is not None:
+            NoteTip._inst.hide_tip(self)
+
+    def tip_visible(self):
+        return NoteTip._inst is not None and NoteTip._inst.owner is self and NoteTip._inst.isVisible()
+
+    def _hover_fire(self):
+        from PySide6.QtGui import QCursor
+        if self.underMouse() and self.over_text(self.mapFromGlobal(QCursor.pos())):
+            self.show_tip(QCursor.pos())
+
+    def event(self, e):
+        t = e.type()
+        if t == QEvent.ToolTip:                      # no Qt QToolTip (it could sit under a docked native window)
+            if self.over_text(e.pos()):
+                self.show_tip(e.globalPos())
+            else:
+                self.hide_tip()
+            return True
+        if t == QEvent.MouseMove:
+            if self.over_text(e.position().toPoint()):
+                if not self.tip_visible() and not self._hover.isActive():
+                    self._hover.start(self.HOVER_MS)
+            else:
+                self.hide_tip()
+        elif t == QEvent.Enter:
+            self._hover.start(self.HOVER_MS)
+        elif t in (QEvent.Leave, QEvent.Hide, QEvent.MouseButtonPress, QEvent.WindowDeactivate):
+            self.hide_tip()
+        return super().event(e)
 
 
 class GetNotesDialog(QDialog):
@@ -759,7 +939,7 @@ class MultiView(QWidget):
         self.panes = []
         self.expanded = None
         self.rows = []
-        self.qs = QSettings("Hark", "HarkBrowserManager")
+        self.qs = mv_settings()
         self.setWindowTitle("Hark Browser Manager — Live Multi-View")
         self.setWindowIcon(icons.icon("logo", 32))
         self.setStyleSheet(build_qss() + """

@@ -3,13 +3,16 @@ prefix), the profile's own reply, empty when none, full reply in the hover toolt
 import os, sys, tempfile, time
 ROOT = sys.argv[1] if len(sys.argv) > 1 else os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
-os.environ.setdefault("APPDATA", tempfile.mkdtemp())
+_T = tempfile.mkdtemp(prefix="hbm_hn_")          # isolated: never the live %APPDATA% / registry Multi-View settings
+os.environ["APPDATA"] = os.path.join(_T, "Roaming"); os.environ["LOCALAPPDATA"] = os.path.join(_T, "Local")
+os.environ["HBM_QSETTINGS_INI"] = os.path.join(_T, "multiview_qsettings.ini")
 from PySide6.QtCore import Qt, QPoint, QEvent
 from PySide6.QtGui import QHelpEvent
 from PySide6.QtWidgets import QApplication, QToolTip
 from PySide6.QtTest import QTest
 app = QApplication.instance() or QApplication([])
 from hark_manager.project_notes import ProjectNotes
+from hark_manager.usage import UsageStore
 from hark_manager.ui import multiview
 
 R = []
@@ -40,7 +43,7 @@ class GN:
     def request(s, p): pass
 class Ctl:
     def __init__(s):
-        s.notes, s.getnote = n, GN()
+        s.notes, s.getnote, s.usage = n, GN(), UsageStore(os.path.join(_T, "usage.json"))
         s.ps = {"d1": P("ref 1", "t1"), "d2": P("ref 2", "t2"), "d3": P("ref 3", "t3")}
     def profile(s, d): return s.ps.get(d)
     def vpn(s, p): return ("on", "US")
@@ -58,14 +61,16 @@ check("ref 1 header = name + newest saved reply only", a.name.text() == "ref 1" 
 check("no project title / '\u00b7' prefix in header", "\u091a\u0948\u0928\u0932" not in a.proj.text() and "\u00b7" not in a.proj.text() and "Some other" not in a.proj.text(), a.proj.text())
 check("reply shown exactly as saved", n.latest_reply("t1") == NEW, n.latest_reply("t1"))
 check("each profile shows its own reply", b.proj.text() == "|  " + B_REPLY, b.proj.text())
-check("no saved note -> context empty", c.proj.text() == "" and c.proj.toolTip() == "", (c.proj.text(), c.proj.toolTip()))
-a.resize(380, 400); app.processEvents()
+check("no saved note -> context empty", c.proj.text() == "" and c.proj.full_note() == "", (c.proj.text(), c.proj.full_note()))
+a.resize(700, 400); app.processEvents()      # room left for the note beside usage pill + VPN badge
 shown = super(multiview.ElideLabel, a.proj).text()
 check("narrow tile: header elided", shown.endswith("\u2026") and len(shown) < len(a.proj.text()), shown)
-check("tooltip = full reply", a.proj.toolTip() == NEW, a.proj.toolTip())
+check("tooltip = full reply", a.proj.full_note() == NEW, a.proj.full_note())
 QApplication.sendEvent(a.proj, QHelpEvent(QEvent.ToolTip, QPoint(10, 5), a.proj.mapToGlobal(QPoint(10, 5))))
 app.processEvents()
-check("hover raises the full-reply tooltip", QToolTip.text() == NEW, QToolTip.text())
+_tip = multiview.NoteTip._inst                         # v1.0.19: own wrapped top-level tip instead of QToolTip
+check("hover raises the full-reply tooltip", _tip is not None and _tip.isVisible() and _tip.note == NEW, _tip and _tip.note)
+QApplication.sendEvent(a.proj, QEvent(QEvent.Leave)); app.processEvents()
 hits = []
 orig = multiview.PaneHeader.mousePressEvent
 def spy(self, e): hits.append(self); orig(self, e)
@@ -76,7 +81,8 @@ check("click on the note still reaches the header (drag/swap)", bool(hits) and h
 mv.ctl.getnote.st["t3"] = "Bridge live nahi"; c.refresh()
 check("status text never fills an empty context", c.proj.text() == "", c.proj.text())
 mv.ctl.getnote.busy.add("t1"); a.refresh()
-check("while Getting\u2026 header keeps saved reply, button says Getting\u2026", a.proj.text() == "|  " + NEW and a.b_note.text().startswith("Getting"), (a.proj.text(), a.b_note.text()))
+check("while Get Note runs the header keeps the saved reply, the note icon spins (disabled)",
+      a.proj.text() == "|  " + NEW and a.b_note.spinning() and not a.b_note.isEnabled(), (a.proj.text(), a.b_note.spinning()))
 pil = r"D:\hbm_pilot\appdata\Roaming\HarkBrowserManager\project_notes.json"
 if os.path.exists(pil):
     pn = ProjectNotes(pil)
