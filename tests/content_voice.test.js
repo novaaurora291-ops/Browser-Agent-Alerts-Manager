@@ -64,6 +64,17 @@ function page(opts) {
   const emit = (name, it, st) => pos.slice().forEach(o => o.cb({ getEntries: () => [{ name, initiatorType: it, startTime: w.performance.now(), responseStatus: st || 200 }] }));
   hark.ignored = 0; hark.uploaded = true;
   const sendb = d.getElementById("sendb");
+  // v1.0.25: the box holds SEVERAL attachments (a new file is added to the carousel, as the real page does), Send
+  // posts ONE message with every attached file + the typed text
+  const box = []; hark.box = box;
+  const ta = d.querySelector("textarea");
+  const drawBox = () => {
+    const slot = d.getElementById("carousel-slot");
+    slot.innerHTML = box.length ? `<div data-testid="carousel">${box.map(f => `<div role="button" aria-label="Open preview for ${f.name}">${f.name}</div><button type="button" aria-label="Remove ${f.name}">x</button>`).join("")}</div>` : "";
+    box.forEach(f => slot.querySelector(`[aria-label="Remove ${f.name}"]`).addEventListener("click", () => { box.splice(box.indexOf(f), 1); hark.removed = (hark.removed || 0) + 1; drawBox(); }));
+    sendb.setAttribute("aria-label", box.length || (opts.textEnablesSend && ta.value.trim()) ? "Send message" : "Start dictation");
+  };
+  hark.drawBox = drawBox;
   file.addEventListener("change", () => {
     if (opts.noChip) return;
     const f = files[0];
@@ -72,21 +83,21 @@ function page(opts) {
     setTimeout(() => emit("https://hark.com/api/files/upload/u1/presign", "fetch", 200), 30);
     setTimeout(() => { emit("https://store.example/u1/files/123_" + encodeURIComponent(f.name), "xmlhttprequest", opts.putFail || 200); if (!opts.putFail) hark.uploaded = true; }, 60 + (opts.upMs || 50));
     setTimeout(() => { if (!opts.putFail) emit("https://hark.com/api/files/u1/abc/finalize", "fetch", 200); }, 90 + (opts.upMs || 50));
-    d.getElementById("carousel-slot").innerHTML = `<div data-testid="carousel"><div role="button" aria-label="Open preview for ${f.name}">${f.name}</div><button type="button" aria-label="Remove ${f.name}">x</button></div>`;
-    d.querySelector(`[aria-label="Remove ${f.name}"]`).addEventListener("click", () => { d.getElementById("carousel-slot").innerHTML = ""; sendb.setAttribute("aria-label", "Start dictation"); });
-    sendb.setAttribute("aria-label", "Send message");
+    if (opts.replaceBox) box.length = 0;
+    box.push(f); hark.attaches = (hark.attaches || 0) + 1;
+    drawBox();
     hark.lastFile = f;
   });
   sendb.addEventListener("click", () => {
     if (sendb.getAttribute("aria-label") !== "Send message") { hark.dictation = (hark.dictation || 0) + 1; return; }
     if (!hark.uploaded || opts.ignoreSend) { hark.ignored++; return; }          // still uploading: the real page does nothing
-    const f = hark.lastFile, id = "m" + (hark.posts.length + 1);
-    hark.posts.push({ id, name: f.name, size: f.size, type: f.type, file: f });
-    d.getElementById("carousel-slot").innerHTML = "";
-    sendb.setAttribute("aria-label", "Start dictation");
+    const fs = box.slice(), id = "m" + (hark.posts.length + 1), text = ta.value;
+    const f = fs[0] || { name: "", size: 0, type: "" };
+    hark.posts.push({ id, name: f.name, size: f.size, type: f.type, file: f, names: fs.map(x => x.name), text });
+    box.length = 0; ta.value = ""; drawBox();
     setTimeout(() => {
       const row = d.createElement("div"); row.setAttribute("data-row-slot", "");
-      row.innerHTML = `<div data-entry-kind="message" data-message-id="${id}"><div data-testid="message-bubble"><button type="button" data-attachment-file aria-label="Open preview for ${f.name}">${f.name}</button></div></div>`;
+      row.innerHTML = `<div data-entry-kind="message" data-message-id="${id}"><div data-testid="message-bubble">${fs.map(x => `<button type="button" data-attachment-file aria-label="Open preview for ${x.name}">${x.name}</button>`).join("")}<p>${text}</p></div></div>`;
       d.querySelector("[data-testid=message-list]").appendChild(row);
     }, 300);
   });
@@ -94,7 +105,7 @@ function page(opts) {
   const store = opts.store || {};
   store.hbm_bot = opts.enabled !== false;
   const pick = k => { const o = {}; (k == null ? Object.keys(store) : [].concat(k)).forEach(x => { if (store[x] !== undefined) o[x] = JSON.parse(JSON.stringify(store[x])); }); return o; };
-  w.chrome = { runtime: { id: "hbmtestext", getManifest: () => ({ version: opts.ver || "1.0.27" }), lastError: null,
+  w.chrome = { runtime: { id: "hbmtestext", getManifest: () => ({ version: opts.ver || "1.0.28" }), lastError: null,
                           sendMessage: (m, cb) => { msgs.push(m); if (m.type === "hbm_who" && cb) setTimeout(() => cb({ tag: opts.tag || "umb001" }), 5); },
                           onMessage: { addListener() {} } },
                storage: { local: { get: k => Promise.resolve(pick(k)), set: o => { Object.assign(store, JSON.parse(JSON.stringify(o))); return Promise.resolve(); },
@@ -360,9 +371,9 @@ function page(opts) {
   ok("save: in-page switch to another chat hides the draft (still saved)", S2.A("data-state") === "idle" && !!ST[KEY]);
   S2.w.history.pushState({}, "", "/chat"); await S2.until(() => S2.A("data-state") === "paused", 2000);
   ok("save: back to its chat -> the draft is back (3.072 s)", S2.A("data-state") === "paused" && S2.A("data-samples") === "49152");
-  S2.d.querySelector("textarea").value = "typed";
-  S2.q(".pill .send").click(); await S2.until(() => S2.A("data-state") === "paused" && !!S2.A("data-err"), 3000);
-  ok("save: failed send -> error, draft kept + still saved", /message box has text/.test(S2.A("data-err")) && !!ST[KEY] && ST[KEY].samples === 49152 && S2.hark.posts.length === 0, S2.A("data-err"));
+  S2.file.dispatchEvent = () => true;                     // Hark never takes the file -> the send fails
+  S2.q(".pill .send").click(); await S2.until(() => S2.A("data-state") === "paused" && !!S2.A("data-err"), 20000);
+  ok("save: failed send -> error, draft kept + still saved", /Upload failed/.test(S2.A("data-err")) && !!ST[KEY] && ST[KEY].samples === 49152 && S2.hark.posts.length === 0, S2.A("data-err"));
   const S3 = page({ store: ST }); await S3.until(() => S3.A("data-state") === "paused");
   ok("save: reload after the failed send -> draft restored (3.072 s, 2 parts)", S3.A("data-state") === "paused" && S3.A("data-samples") === "49152" && S3.A("data-segs") === "2");
   S3.q(".pill .send").click(); await S3.until(() => S3.A("data-state") === "sent", 8000);
@@ -498,7 +509,7 @@ function page(opts) {
   const Lg = page({ before: legacy }); await sleep(80);
   const old1 = Lg.d.getElementById("hbm-voice-note-retired");
   ok("upgrade: the old script's UI is retired (renamed, emptied, inert) and NOT reused; the new UI has the lock target + Pause button", !Lg.d.getElementById("hbm-voice-note") && !!old1 && old1.shadowRoot.childElementCount === 0
-     && old1.style.getPropertyValue("pointer-events") === "none" && !!Lg.d.getElementById("hbm-running-bot-retired") && !!Lg.q(".lock") && !!Lg.q(".pausebtn") && Lg.host().getAttribute("data-ver") === "1.0.27",
+     && old1.style.getPropertyValue("pointer-events") === "none" && !!Lg.d.getElementById("hbm-running-bot-retired") && !!Lg.q(".lock") && !!Lg.q(".pausebtn") && Lg.host().getAttribute("data-ver") === "1.0.28",
      [!!old1, old1 && old1.shadowRoot.childElementCount, !!Lg.q(".lock")]);
   await Lg.hold(); Lg.mic.feed(12); await sleep(120); await Lg.release();
   Lg.q(".pill .restart").click(); await sleep(50);
@@ -508,16 +519,142 @@ function page(opts) {
   const inst1 = Lg.host().getAttribute("data-inst");
   Lg.w.eval(src);                                    // same version, still alive: no second copy
   ok("guard: the same live version injected again does nothing", Lg.host().getAttribute("data-inst") === inst1 && Lg.d.querySelectorAll("#hbm-vnote").length === 1);
-  Lg.w.chrome.runtime.getManifest = () => ({ version: "1.0.28" });
+  Lg.w.chrome.runtime.getManifest = () => ({ version: "1.0.29" });
   Lg.w.eval(src); await sleep(80); Lg.setEnabled(true); await sleep(600);
   const hs = Array.from(Lg.d.querySelectorAll("[id^=hbm-vnote]"));
-  ok("takeover: a newer copy -> the older copy stops and removes its UI; exactly one voice UI (the new one)", hs.length === 1 && hs[0].getAttribute("data-ver") === "1.0.28" && hs[0].getAttribute("data-inst") !== inst1,
+  ok("takeover: a newer copy -> the older copy stops and removes its UI; exactly one voice UI (the new one)", hs.length === 1 && hs[0].getAttribute("data-ver") === "1.0.29" && hs[0].getAttribute("data-inst") !== inst1,
      hs.map(h => [h.id, h.getAttribute("data-ver")]));
   // orphaned (extension reloaded, nothing injected): the copy stops itself and takes its UI away
   const Or = page(); await sleep(80);
   ok("orphan: UI shown while the extension is alive", !!Or.host() && Or.host().style.display === "block");
   delete Or.w.chrome.runtime.id; await sleep(1800);
   ok("orphan: extension context gone -> this copy stops and removes its voice UI", !Or.d.querySelector("[id^=hbm-vnote]"));
+  // ================= v1.0.25: Send with the user's attachment(s) / text already in the box = ADD only =================
+  {
+    let a = R(R(R(R(null, {}), { t: "press", id: "z1", tag: "umb001", url: "https://hark.com/chat" }), { t: "started" }), { t: "release", seg: 2 });
+    const as = R(a, { t: "send" });
+    const at = R(as, { t: "attach_ok", key: "z1.1", name: "voice-note-z1-1.ogg", bytes: 7000 });
+    ok("sm 25: attach_ok -> 'attached', draft KEPT, key not yet remembered", at.st === "attached" && at.draft.id === "z1" && at.attached.name === "voice-note-z1-1.ogg" && !at.sentIds.includes("z1.1") && !at.sending, at);
+    ok("sm 25: Send / hold / Restart while attached do nothing", R(at, { t: "send" }) === at && R(at, { t: "press", id: "x" }) === at && R(at, { t: "restart" }) === at);
+    ok("sm 25: a stale attach_ok (other key) is ignored", R(as, { t: "attach_ok", key: "zz.1", name: "x" }) === as);
+    const pd = R(at, { t: "posted", name: "voice-note-z1-1.ogg", msgId: "m9" });
+    ok("sm 25: posted (seen in the chat) -> sent, msg id, key remembered, draft cleared", pd.st === "sent" && pd.sent.msgId === "m9" && pd.sent.together && pd.sentIds.includes("z1.1") && !pd.draft && !pd.attached, pd);
+    ok("sm 25: posted for another file name is ignored", R(at, { t: "posted", name: "other.ogg" }) === at);
+    const dt = R(at, { t: "detach", err: "taken out" });
+    ok("sm 25: detach -> Paused, same draft, can Send again", dt.st === "paused" && dt.draft.id === "z1" && dt.err === "taken out" && R(dt, { t: "send" }).st === "sending");
+    ok("sm 25: another chat hides an attached draft (stash -> idle)", R(at, { t: "stash" }).st === "idle" && !R(at, { t: "stash" }).attached);
+    const se = R(a, { t: "attach_seen", name: "voice-note-z1-1.wav" });
+    ok("sm 25: our file seen in the box while Paused -> attached (no second attach)", se.st === "attached" && se.attached.key === "z1.1");
+  }
+  const imgFile = (w, name) => new w.File([new Uint8Array(500)], name || "photo.png", { type: "image/png" });
+  const userAttach = async (P, name) => { const dt = new P.w.DataTransfer(); dt.items.add(imgFile(P.w, name)); P.file.files = dt.files; P.file.dispatchEvent(new P.w.Event("change", { bubbles: true })); await sleep(200); };
+  const boxNames = P => P.hark.box.map(f => f.name);
+  // (a) an image already in the box, then voice Send
+  const ST25 = {}, K25 = "hbmvn:umb001|https://hark.com/chat";
+  const A5 = page({ before: fakeEnc, store: ST25 }); await sleep(60);
+  await userAttach(A5, "photo.png");
+  await A5.hold(); A5.mic.feed(24); await sleep(120); await A5.release();
+  await A5.until(() => ST25[K25] && ST25[K25].nseg === 1);
+  const clicks0 = A5.w.__hbmVoiceClicks || 0;
+  A5.q(".pill .send").click(); A5.q(".pill .send") && A5.q(".pill .send").click();        // double press
+  await A5.until(() => A5.A("data-state") === "attached" || !!A5.A("data-err"), 8000);
+  const nm5 = A5.A("data-attached");
+  ok("25a: image in the box + Send -> voice note ADDED next to it (both chips), NOT posted, Hark's Send never pressed", A5.A("data-state") === "attached" && boxNames(A5).length === 2
+     && boxNames(A5)[0] === "photo.png" && /^voice-note-.+-1\.ogg$/.test(boxNames(A5)[1]) && nm5 === boxNames(A5)[1] && A5.hark.posts.length === 0 && (A5.w.__hbmVoiceClicks || 0) === clicks0
+     && !A5.hark.dictation && A5.hark.ignored === 0, [A5.A("data-state"), boxNames(A5), A5.A("data-err"), A5.hark.posts.length]);
+  ok("25a: double press attached the voice note ONCE (2 file changes total: image + 1 voice)", A5.hark.attaches === 2, A5.hark.attaches);
+  ok("25a: tile shows '📎 Attached' + 'Press Send in Hark to post it', ✕ to take it out, real size, no Send / Restart", /Attached/.test(A5.q(".tagok").textContent) && A5.q(".pill .sub").textContent === "Press Send in Hark to post it"
+     && !!A5.q(".pill .detach") && !A5.q(".pill .send") && !A5.q(".pill .restart") && !/≈/.test(A5.q(".pill .size").textContent) && !A5.A("data-err"), [A5.q(".pill").textContent]);
+  ok("25a: the draft stays saved while only attached (not posted yet)", !!ST25[K25] && ST25[K25].nseg === 1);
+  const vr5 = A5.msgs.filter(m => m.type === "voice_result").pop();
+  ok("25a: bridge told: ok + attached (1 other attachment), not posted", vr5 && vr5.result.ok && vr5.result.attached && vr5.result.others === 1 && !vr5.result.msgId, vr5 && vr5.result);
+  A5.w.__hbmVoiceSendCall = true; A5.q(".mic").dispatchEvent(new A5.w.Event("pointerdown", { bubbles: true })); await sleep(100);
+  ok("25a: holding the mic while attached does nothing (no new recording)", A5.A("data-state") === "attached" && A5.mic.opened === 1, [A5.A("data-state"), A5.mic.opened]);
+  A5.d.getElementById("sendb").click();                                         // the user's own Hark Send
+  await A5.until(() => A5.A("data-state") === "sent", 4000);
+  ok("25a: the user's Hark Send posts ONE message with BOTH files -> tile 'Sent' (msg id), saved draft deleted", A5.hark.posts.length === 1 && A5.hark.posts[0].names.length === 2
+     && A5.hark.posts[0].names[0] === "photo.png" && A5.hark.posts[0].names[1] === nm5 && A5.A("data-state") === "sent" && A5.A("data-sent-msg") === "m1" && A5.A("data-together") === "1",
+     [A5.hark.posts, A5.A("data-state")]);
+  await A5.until(() => !ST25[K25], 2000);
+  ok("25a: saved draft gone after the post; bridge told 'posted'", !ST25[K25] && A5.msgs.some(m => m.type === "voice_result" && m.result.posted && m.result.msgId === "m1"));
+  await sleep(600);
+  ok("25a: nothing more posted later", A5.hark.posts.length === 1);
+  // (b) typed text, no attachment
+  const B5 = page({ before: fakeEnc, textEnablesSend: true }); await sleep(60);
+  B5.d.querySelector("textarea").value = "hello with a note"; B5.hark.drawBox();
+  await B5.hold(); B5.mic.feed(12); await sleep(120); await B5.release();
+  B5.q(".pill .send").click(); await B5.until(() => B5.A("data-state") === "attached" || !!B5.A("data-err"), 8000);
+  ok("25b: text typed (no attachment) + Send -> note attached, text kept, NOT sent", B5.A("data-state") === "attached" && boxNames(B5).length === 1 && /\.ogg$/.test(boxNames(B5)[0])
+     && B5.d.querySelector("textarea").value === "hello with a note" && B5.hark.posts.length === 0, [B5.A("data-state"), B5.A("data-err"), B5.hark.posts.length]);
+  B5.d.getElementById("sendb").click(); await B5.until(() => B5.A("data-state") === "sent", 4000);
+  ok("25b: the user's Send -> one message with the text + the note; tile Sent", B5.hark.posts.length === 1 && B5.hark.posts[0].text === "hello with a note" && B5.hark.posts[0].names.length === 1 && B5.A("data-state") === "sent");
+  // (c) empty box: unchanged auto-send (also covered above), once
+  const C5 = page({ before: fakeEnc }); await sleep(60);
+  await C5.hold(); C5.mic.feed(12); await sleep(120); await C5.release();
+  C5.q(".pill .send").click(); C5.q(".pill .send") && C5.q(".pill .send").click();
+  await C5.until(() => C5.A("data-state") === "sent", 8000); await sleep(500);
+  ok("25c: empty box -> auto-sent ONCE, confirmed by message id", C5.hark.posts.length === 1 && C5.A("data-sent-msg") === "m1" && C5.hark.attaches === 1, [C5.hark.posts.length, C5.hark.attaches]);
+  // ✕ takes it out -> Paused, then Send attaches again (once)
+  const X5 = page({ before: fakeEnc }); await sleep(60);
+  await userAttach(X5, "doc.pdf");
+  await X5.hold(); X5.mic.feed(12); await sleep(120); await X5.release();
+  X5.q(".pill .send").click(); await X5.until(() => X5.A("data-state") === "attached", 8000);
+  X5.q(".pill .detach").click(); await sleep(100);
+  ok("25 ✕: take it out -> Paused (draft kept), only the user's file stays in the box", X5.A("data-state") === "paused" && boxNames(X5).join() === "doc.pdf" && X5.A("data-dur") === "1.024" && !X5.A("data-err"), [X5.A("data-state"), boxNames(X5)]);
+  X5.q(".pill .send").click(); await X5.until(() => X5.A("data-state") === "attached", 8000);
+  ok("25 ✕: Send again -> attached again, exactly one voice chip", X5.A("data-state") === "attached" && boxNames(X5).length === 2 && X5.hark.posts.length === 0);
+  // the user removes our chip with Hark's own x -> after 10 s Paused + specific message, draft kept
+  X5.d.querySelector(`[aria-label="Remove ${X5.A("data-attached")}"]`).click();
+  await X5.until(() => X5.A("data-state") === "paused", 13000);
+  ok("25 removed in Hark: -> Paused with 'taken out of Hark's message box (not posted)', draft kept", X5.A("data-state") === "paused" && /taken out of Hark's message box \(not posted\)/.test(X5.A("data-err")) && X5.A("data-samples") === "16384", X5.A("data-err"));
+  // reload with our file still in the box (Hark kept it): restored -> Attached, Send never attaches twice
+  const ST2 = {};
+  const Y1 = page({ before: fakeEnc, store: ST2 }); await sleep(60);
+  await userAttach(Y1, "photo.png");
+  await Y1.hold(); Y1.mic.feed(12); await sleep(120); await Y1.release(); await Y1.until(() => ST2[K25]);
+  Y1.q(".pill .send").click(); await Y1.until(() => Y1.A("data-state") === "attached", 8000);
+  const keep = Y1.hark.box.slice();
+  const Y2 = page({ before: (w, d) => { fakeEnc(w); }, store: ST2 }); await sleep(30);
+  keep.forEach(f => Y2.hark.box.push(f)); Y2.hark.drawBox();
+  await Y2.until(() => Y2.A("data-state") === "attached", 4000);
+  ok("25 twice: our file already in the box after a reload -> 'Attached' found by NAME, nothing attached again", Y2.A("data-state") === "attached" && Y2.A("data-attached") === keep[1].name && (Y2.hark.attaches || 0) === 0 && Y2.hark.box.length === 2,
+     [Y2.A("data-state"), Y2.hark.attaches]);
+  // Send pressed in the race window (paused, own file in the box): vnDeliver finds it by name -> no second chip
+  const Z1 = page({ before: fakeEnc }); await sleep(60);
+  await userAttach(Z1, "photo.png");
+  await Z1.hold(); Z1.mic.feed(12); await sleep(120); await Z1.release();
+  const dz = Z1.w.__hbmVoice().draft;
+  Z1.hark.box.push(new Z1.w.File([new Uint8Array(10)], "voice-note-" + dz.id + "-1.ogg", { type: "audio/ogg" })); Z1.hark.drawBox();
+  Z1.q(".pill .send").click(); await Z1.until(() => Z1.A("data-state") === "attached", 4000);
+  ok("25 twice: Send with our own file of this draft already in the box -> attached by name, no second file", Z1.A("data-state") === "attached" && Z1.hark.box.length === 2 && (Z1.hark.attaches || 0) === 1, [Z1.hark.box.map(f => f.name), Z1.hark.attaches]);
+  // a box Hark REPLACES (drops the user's file): specific warning on the tile
+  const Q5 = page({ before: fakeEnc, replaceBox: true }); await sleep(60);
+  await userAttach(Q5, "photo.png");
+  await Q5.hold(); Q5.mic.feed(12); await sleep(120); await Q5.release();
+  Q5.q(".pill .send").click(); await Q5.until(() => Q5.A("data-state") === "attached" || !!Q5.A("data-err"), 8000);
+  ok("25 warn: Hark dropped the user's file when ours was added -> specific warning (not sent)", Q5.A("data-state") === "attached" && /dropped photo\.png/.test(Q5.A("data-err")) && Q5.hark.posts.length === 0, Q5.A("data-err"));
+  // the agent is busy but the user is composing: attaching is fine (Send is the user's), no busy error
+  const H5 = page({ before: (w, d) => { fakeEnc(w); const b = d.createElement("button"); b.setAttribute("aria-label", "Stop"); b.type = "button"; d.getElementById("pill").appendChild(b); } }); await sleep(60);
+  await userAttach(H5, "photo.png");
+  await H5.hold(); H5.mic.feed(12); await sleep(120); await H5.release();
+  H5.q(".pill .send").click(); await H5.until(() => H5.A("data-state") === "attached" || !!H5.A("data-err"), 8000);
+  ok("25 busy: agent running + user's attachment -> still only attached (no busy error, nothing sent)", H5.A("data-state") === "attached" && !H5.A("data-err") && H5.hark.posts.length === 0, H5.A("data-err"));
+  // errors stay on that tile and are specific
+  const E5 = page({ before: fakeEnc, putFail: 403 }); await sleep(60);
+  await userAttach(E5, "photo.png");
+  E5.hark.uploaded = true;
+  await E5.hold(); E5.mic.feed(12); await sleep(120); await E5.release();
+  E5.q(".pill .send").click(); await E5.until(() => E5.A("data-state") !== "sending", 8000);
+  ok("25 error: upload HTTP 403 while attaching -> specific error on this tile, draft kept, the user's image untouched, nothing posted", E5.A("data-state") === "paused" && /Upload failed.*403/.test(E5.A("data-err"))
+     && boxNames(E5).join() === "photo.png" && E5.hark.posts.length === 0, [E5.A("data-err"), boxNames(E5)]);
+  ok("25 error: other pages unaffected", !A5.A("data-err") && !B5.A("data-err"));
+  // the mic + pill move above Hark's attachment chips so they stay visible
+  const M5 = page({ before: (w, d) => { const g = w.HTMLElement.prototype.getBoundingClientRect; w.HTMLElement.prototype.getBoundingClientRect = function () {
+    if (this.getAttribute && this.getAttribute("data-testid") === "carousel") return { left: 100, top: 720, width: 300, height: 70, right: 400, bottom: 790, x: 100, y: 720 }; return g.call(this); }; } });
+  await sleep(60);
+  const b0m = M5.host().style.bottom;
+  await userAttach(M5, "photo.png"); await sleep(600);
+  ok("25 place: with chips above the box the mic sits above the chips (bottom 114px -> 194px)", b0m === "114px" && M5.host().style.bottom === "194px", [b0m, M5.host().style.bottom]);
   const pass = out.filter(x => x.startsWith("PASS")).length, fail = out.length - pass;
   console.log(out.join("\n"));
   console.log(`\n${pass}/${out.length} PASS, ${fail} FAIL`);

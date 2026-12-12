@@ -522,16 +522,22 @@ def run_profile(t, other, P):
     ov = V(other)
     check(f"{P} the other profile shows no draft", ov["a"]["state"] in ("idle", "sent") and not ov["a"].get("restored") and ov["a"].get("samples") == "0",
           {"state": ov["a"]["state"], "saved": ov["a"].get("saved"), "samples": ov["a"].get("samples")})
-    # ---- failed send keeps the draft (restorable) ----
+    # ---- v1.0.25: text in the box -> Send only ADDS the note (not posted); ✕ takes it out again -> Paused, draft kept ----
     tab[t].ev("(()=>{const t=document.querySelector('textarea[data-testid=chat-input]'); t.focus(); return 1})()")
     tab[t].call("Input.insertText", {"text": "hbm e2e text"}); pump(0.5)
     cf0 = C(t)
     click_at(t, V(t)["sendC"])
-    wait(lambda: V(t)["errShown"], 15, 0.3); pump(0.5)
+    wait(lambda: S(t) in ("attached", "paused") and V(t)["a"].get("sending", "") == "", 60, 0.3); pump(0.5)
+    fa = V(t); cfa = C(t)
+    dc = tab[t].ev("(()=>{const h=document.getElementById('hbm-vnote'); const b=h&&h.shadowRoot.querySelector('.pill .detach'); if(!b) return null; const r=b.getBoundingClientRect(); return [r.left+r.width/2,r.top+r.height/2]})()")
+    if dc:
+        click_at(t, dc)
+    wait(lambda: S(t) == "paused", 10, 0.3); pump(0.8)
     fe = V(t); cf = C(t)
-    check(f"{P} failed send (message box has text) -> red error on this tile, draft kept, nothing sent",
-          cf0["composer"] == "hbm e2e text" and fe["a"]["state"] == "paused" and fe["errShown"] and "message box has text" in fe["errText"] and fe["a"]["samples"] == str(smp3)
-          and not [x for x in cf["voice"] if x["id"] not in c0["ids"]] and not cf["chips"] and not V(other)["errShown"], {"err": fe["errText"], "samples": fe["a"]["samples"]})
+    check(f"{P} text in the box + Send -> note ATTACHED (not posted); ✕ -> Paused, draft kept, nothing sent",
+          cf0["composer"] == "hbm e2e text" and fa["a"]["state"] == "attached" and len(cfa["chips"]) == 1 and cfa["composer"] == "hbm e2e text"
+          and fe["a"]["state"] == "paused" and fe["a"]["samples"] == str(smp3) and not cf["chips"]
+          and not [x for x in cf["voice"] if x["id"] not in c0["ids"]] and not V(other)["errShown"], {"attached": fa["a"].get("attached"), "chips": cfa["chips"], "after": fe["a"]["state"], "err": fe["errText"]})
     grabs(f"v24_07_send_failed_{P[0]}", t)
     cleared = clear_composer(t)
     reload_tab(t)

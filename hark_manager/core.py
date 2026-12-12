@@ -2,7 +2,7 @@
 import threading
 import os
 import time
-EXT_VERSION = "1.0.27"   # must equal extension/manifest.json "version"
+EXT_VERSION = "1.0.28"   # must equal extension/manifest.json "version"
 ALERT_GRACE = 15  # an alert Hark no longer shows as waiting (live DOM) is cleared after this many seconds
 
 from PySide6.QtCore import QObject, QTimer, Signal
@@ -1021,7 +1021,13 @@ class Controller(QObject):
         self.voice_log.append((p.tag, r))
         self.voice_log = self.voice_log[-200:]
         url = str(r.get("url") or "").replace("https://hark.com", "")
-        if r.get("ok"):
+        if r.get("ok") and r.get("attached"):
+            log(f"voice note {p.tag}: ATTACHED {r.get('name') or '?'} to the message box next to {int(r.get('others') or 0)} attachment(s)"
+                f"{' + typed text' if r.get('text') else ''} in {url or '?'} ({float(r.get('dur') or 0):.1f} s, {int(r.get('bytes') or 0) / 1048576:.2f} MB), "
+                f"not sent: waiting for Hark's Send{' (already in the box)' if r.get('already') else ''}{' WARN ' + str(r.get('warn'))[:120] if r.get('warn') else ''}")
+        elif r.get("ok") and r.get("posted"):
+            log(f"voice note {p.tag}: {r.get('name') or '?'} posted with the user's message in {url or '?'} msg {r.get('msgId') or '-'}")
+        elif r.get("ok"):
             log(f"voice note {p.tag}: sent {r.get('name') or '?'} ({float(r.get('dur') or 0):.1f} s, {r.get('segs')} part(s), "
                 f"{int(r.get('bytes') or 0) / 1048576:.2f} MB, WAV would be {int(r.get('wav_bytes') or 0) / 1048576:.2f} MB) "
                 f"to {url or '?'} msg {r.get('msgId') or '-'}{' (already in chat)' if r.get('already') else ''}")

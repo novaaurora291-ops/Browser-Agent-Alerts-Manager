@@ -488,10 +488,15 @@
   // Recorded in the page (getUserMedia + Web Audio, 16 kHz mono 16-bit PCM WAV); the mic is released while paused.
   // The profile ID and chat (URL + conversation key) are captured on the FIRST hold of a draft and checked before
   // the send; a draft is sent at most once (send key = draft id + segment count, and a retry first looks in the chat).
+  // v1.0.25: Send when Hark's message box already holds the user's attachment(s) and / or typed text = ADD the note
+  // (.ogg Opus, WAV fallback) to that box next to them and do NOT press Hark's Send: the pill says "Attached - press
+  // Send in Hark", the draft stays saved until the message with the file is seen in the chat (then Sent), ✕ takes it
+  // out again (Paused), pressing Send twice never attaches twice (our file is found in the box by its name). An empty
+  // box still auto-sends and confirms by message id as before.
   const VN_ID = "hbm-vnote", VN_RATE = 16000, VN_MAX_S = 300, VN_MIN_SEG = 0.3;
   // pure state machine (unit tested): idle | starting | recording | paused | sending | sent
   window.__hbmVoiceReduce = function (s0, ev) {
-    const s = Object.assign({ st: "idle", draft: null, err: "", sentIds: [], sending: "", sent: null, locked: false }, s0 || {});
+    const s = Object.assign({ st: "idle", draft: null, err: "", sentIds: [], sending: "", sent: null, locked: false, attached: null }, s0 || {});
     const n = Object.assign({}, s, { draft: s.draft ? Object.assign({}, s.draft) : null, sentIds: (s.sentIds || []).slice() });
     const t = ev && ev.t;
     if (t === "press") {
@@ -542,13 +547,34 @@
       if (s.st !== "sending" || ev.key !== s.sending) return s0 || s;
       n.st = "paused"; n.sending = ""; n.err = ev.err || "Send failed"; return n;      // the draft stays for a retry
     }
+    // v1.0.25: the message box already had an attachment or text -> the note was only ADDED to Hark's box (nothing posted).
+    // The draft stays (and stays saved) until the message with that file is seen in the chat ("posted"); the user can
+    // take it out again ("detach" -> Paused, same draft). The send key is remembered only once it was really posted.
+    if (t === "attach_ok") {
+      if (s.st !== "sending" || ev.key !== s.sending) return s0 || s;
+      n.st = "attached"; n.attached = { key: s.sending, name: ev.name || "", bytes: Number(ev.bytes) || 0, at: ev.at || 0 }; n.sending = ""; n.err = ev.warn || ""; return n;
+    }
+    if (t === "attach_seen") {                                // our own file found in the box (reload / Hark kept the box)
+      if (s.st !== "paused" || !s.draft || !ev.name) return s0 || s;
+      n.st = "attached"; n.attached = { key: s.draft.id + "." + s.draft.segs, name: ev.name, bytes: Number(ev.bytes) || 0, at: 0 }; n.err = ""; return n;
+    }
+    if (t === "posted") {
+      if (s.st !== "attached" || !s.attached || (ev.name && ev.name !== s.attached.name)) return s0 || s;
+      n.sentIds.push(s.attached.key); n.sentIds = n.sentIds.slice(-50);
+      n.sent = { dur: s.draft.dur, msgId: ev.msgId || "", name: s.attached.name, url: s.draft.url, tag: s.draft.tag, bytes: s.attached.bytes, together: true };
+      n.st = "sent"; n.draft = null; n.attached = null; n.err = ""; n.restored = false; return n;
+    }
+    if (t === "detach") {
+      if (s.st !== "attached") return s0 || s;
+      n.st = "paused"; n.attached = null; n.err = ev.err || ""; return n;
+    }
     if (t === "done") { if (s.st !== "sent") return s0 || s; n.st = "idle"; n.sent = null; return n; }
     // a saved draft of THIS chat comes back after a reload as Paused; "stash" hides a paused draft of another chat
     if (t === "restore") {
       if ((s.st !== "idle" && s.st !== "sent") || !ev.draft || !(ev.draft.dur > 0)) return s0 || s;
       n.st = "paused"; n.draft = Object.assign({}, ev.draft); n.err = ""; n.sent = null; n.locked = false; n.restored = true; return n;
     }
-    if (t === "stash") { if (s.st !== "paused") return s0 || s; n.st = "idle"; n.draft = null; n.err = ""; n.locked = false; n.restored = false; return n; }
+    if (t === "stash") { if (s.st !== "paused" && s.st !== "attached") return s0 || s; n.st = "idle"; n.draft = null; n.attached = null; n.err = ""; n.locked = false; n.restored = false; return n; }
     if (t === "clear_err") { n.err = ""; return n; }
     return s0 || s;
   };
@@ -706,7 +732,7 @@
   window.__hbmVoiceKey = function (tag, url) { return "hbmvn:" + (tag || "") + "|" + String(url || "").split("#")[0]; };
   let vnEnabled = false, vnHost = null, vnS = window.__hbmVoiceReduce(null, {});
   let vnPcm = [], vnLevels = [], vnSeg = null, vnHeld = false, vnTag = "", vnSentUrl = "", vnSentAudio = null, vnDoneT = 0, vnSegLv = 0;
-  let vnSendSub = "", vnEncErr = "", vnBtnEv = "";
+  let vnSendSub = "", vnEncErr = "", vnBtnEv = "", vnAttBlob = null, vnAttGoneT = 0, vnPausedScanT = 0;
   let vnLockUi = "", vnPrev = null, vnPrevUrl = "", vnPrevKey = "", vnPrevPlays = 0;
   let vnSaveQ = Promise.resolve(), vnSavedN = {}, vnLiveT = 0, vnUrlSeen = location.href.split("#")[0], vnRestoring = false, vnSaves = 0, vnSavedInfo = "";
   const VN_CSS = ":host{all:initial}*{box-sizing:border-box;font-family:'Segoe UI',system-ui,sans-serif}" +
@@ -727,6 +753,7 @@
     ".top{display:flex;align-items:center;gap:10px}.dot{width:10px;height:10px;border-radius:50%;background:#EF4444;animation:vnBlink 1s infinite}" +
     "@keyframes vnBlink{50%{opacity:.25}}canvas{width:92px;height:26px;display:block}" +
     ".time{font-size:14px;font-variant-numeric:tabular-nums;letter-spacing:.3px}.size{font-size:11px;color:#c7ccd8;font-variant-numeric:tabular-nums;white-space:nowrap}.sub{font-size:11px;color:#c7ccd8}" +
+    ".tagok{font-size:11px;font-weight:600;color:#bbf7d0;background:rgba(34,197,94,.2);border-radius:8px;padding:2px 7px;white-space:nowrap}" +
     ".tagp{font-size:11px;font-weight:600;color:#ffd37a;background:rgba(255,211,122,.12);border-radius:8px;padding:2px 7px}" +
     ".ib{width:32px;height:32px;border-radius:50%;border:0;display:flex;align-items:center;justify-content:center;cursor:pointer;padding:0}" +
     ".ib svg{width:17px;height:17px;pointer-events:none}.restart{background:rgba(255,255,255,.1);color:#e6e9f0}.restart:hover{background:rgba(255,255,255,.18)}" +
@@ -790,6 +817,7 @@
         else if (b.classList.contains("pv")) vnPreviewToggle();
         else if (b.classList.contains("restart")) vnRestart();
         else if (b.classList.contains("play")) vnPlay();
+        else if (b.classList.contains("detach")) vnDetach();
       };
       const note = (b, t) => { try { vnBtnEv = (vnBtnEv + " " + (b.className.replace("ib ", "") + ":" + t)).slice(-160); } catch (x) {} };
       pill.addEventListener("pointerdown", e => {
@@ -817,7 +845,13 @@
     if (!ed) return null;
     const box = ed.closest("[data-composer-pill]") || ed;
     const r = box.getBoundingClientRect();
-    return r.width > 40 ? r : null;
+    if (!(r.width > 40)) return null;
+    // v1.0.25: attachment chips sit above the box (the user's image + our note): keep the mic / pill above them too,
+    // so the chips stay visible
+    const car = box.parentElement && box.parentElement.querySelector("[data-testid=carousel]");
+    const cr = car && !car.closest("[data-testid=message-list]") ? car.getBoundingClientRect() : null;
+    if (cr && cr.height > 0 && cr.top < r.top && r.top - cr.top < 260) return { left: r.left, right: r.right, width: r.width, top: cr.top, bottom: r.bottom, height: r.bottom - cr.top };
+    return r;
   }
   function vnPlace() {
     if (!vnHost) return;
@@ -886,9 +920,9 @@
       lk.querySelector(".lockhint").textContent = lockShow === "armed" ? "Locked" : "Slide up to lock";
     }
     mic.hidden = lockedFree; pb.hidden = !lockedFree;
-    const hintText = st === "paused" ? "Hold to resume" : "Hold to record";
+    const hintText = st === "paused" ? "Hold to resume" : st === "attached" ? "Attached: press Send in Hark (or ✕ to take it out)" : "Hold to record";
     mic.classList.toggle("rec", st === "recording" || st === "starting");
-    mic.classList.toggle("busy", st === "sending");
+    mic.classList.toggle("busy", st === "sending" || st === "attached");
     mic.classList.toggle("paused", st === "paused");     // the pill already says "Hold mic to resume" (+ native tooltip)
     if (hint.textContent !== hintText) { hint.textContent = hintText; mic.title = hintText; mic.setAttribute("aria-label", hintText); }
     const t = window.__hbmVoiceFmt(vnTimer());
@@ -901,6 +935,8 @@
       else if (mode === "paused") pill.innerHTML = "<div class='col'><div class='top'><span class='tagp'>Paused</span><button class='ib pv' type='button' title='Play' aria-label='Play'>" + VN_PLAY + "</button><canvas></canvas><span class='time'></span><span class='size'></span></div><span class='sub'>Hold mic to resume</span></div>" +
         "<button class='ib restart' type='button' title='Restart' aria-label='Restart'>" + VN_RESTART + "</button>" +
         "<button class='ib send' type='button' title='Send' aria-label='Send'>" + VN_PLANE + "</button>";
+      else if (mode === "attached") pill.innerHTML = "<div class='col'><div class='top'><span class='tagok'>📎 Attached</span><canvas></canvas><span class='time'></span><span class='size'></span></div><span class='sub'>Press Send in Hark to post it</span></div>" +
+        "<button class='ib detach' type='button' title='Take it out of the message box' aria-label='Remove from message'>✕</button>";
       else if (mode === "sending") pill.innerHTML = "<span class='spin'></span><canvas></canvas><span class='time'></span><span class='size'></span><span class='sub'>Sending…</span>";
       else if (mode === "sent") pill.innerHTML = "<button class='ib play' type='button' title='Play' aria-label='Play'>" + VN_PLAY + "</button><canvas></canvas><span class='time'></span><span class='size'></span><span class='ok' title='Sent'>✓</span>";
       else pill.innerHTML = "";
@@ -909,8 +945,9 @@
     const te = vnEl(".time"); if (te && te.textContent !== t) te.textContent = t;
     // v1.0.24 size: the sent file's real size; otherwise the estimate of the file Send makes (Opus, or WAV fallback)
     const opus = vnOpusOk !== false && !window.__hbmVoiceNoOpus;
-    const bytes = st === "sent" && vnS.sent && vnS.sent.bytes ? vnS.sent.bytes : window.__hbmVoiceEst(vnTimerExact(), opus);
-    const sz = (st === "sent" && vnS.sent && vnS.sent.bytes ? "" : "≈") + window.__hbmVoiceSize(bytes);
+    const real = st === "sent" && vnS.sent && vnS.sent.bytes ? vnS.sent.bytes : st === "attached" && vnS.attached && vnS.attached.bytes ? vnS.attached.bytes : 0;
+    const bytes = real || window.__hbmVoiceEst(vnTimerExact(), opus);
+    const sz = (real ? "" : "≈") + window.__hbmVoiceSize(bytes);
     const se = vnEl(".pill .size"); if (se && se.textContent !== sz) { se.textContent = sz; se.title = (opus ? "Opus voice (compressed)" : "WAV") + " · " + sz; }
     if (mode === "sending") { const sb = vnEl(".pill .sub"); const sx = vnSendSub || "Sending…"; if (sb && sb.textContent !== sx) sb.textContent = sx; }
     if (mode === "rec") { const sb = vnEl(".pill .sub"); const sx = vnS.locked ? "Locked" : "Release to pause"; if (sb && sb.textContent !== sx) sb.textContent = sx; }
@@ -929,7 +966,7 @@
                 "data-sent-msg": (vnS.sent && vnS.sent.msgId) || "", "data-samples": String(vnPcm.reduce((x, c) => x + c.length, 0)),
                 "data-locked": String(!!vnS.locked), "data-lock-ui": lockShow || (lockedFree ? "pausebtn" : ""), "data-preview": playing ? "playing" : "stopped",
                 "data-restored": vnS.restored ? "1" : "", "data-size": (vnEl(".pill .size") || {}).textContent || "", "data-bytes": String(bytes),
-                "data-sending": vnSendSub || "", "data-btn-ev": vnBtnEv, "data-opus": String(vnOpusOk), "data-saves": String(vnSaves), "data-saved": vnSavedInfo,
+                "data-sending": vnSendSub || "", "data-attached": (vnS.attached && vnS.attached.name) || "", "data-together": vnS.sent && vnS.sent.together ? "1" : "", "data-btn-ev": vnBtnEv, "data-opus": String(vnOpusOk), "data-saves": String(vnSaves), "data-saved": vnSavedInfo,
                 "data-prev-cur": vnPrev ? vnPrev.currentTime.toFixed(2) : "0", "data-prev-dur": vnPrev && isFinite(vnPrev.duration) ? vnPrev.duration.toFixed(3) : "0" };
     for (const k in a) if (vnHost.getAttribute(k) !== a[k]) vnHost.setAttribute(k, a[k]);
     return true;
@@ -1121,7 +1158,7 @@
     const u = location.href.split("#")[0];
     if (u === vnUrlSeen) return;
     vnUrlSeen = u;
-    if (vnS.st === "paused" && vnS.draft && vnS.draft.url !== u) {        // another chat: hide this chat's draft (it stays saved)
+    if ((vnS.st === "paused" || vnS.st === "attached") && vnS.draft && vnS.draft.url !== u) {        // another chat: hide this chat's draft (it stays saved)
       vnPreviewStop(); vnPcm = []; vnLevels = []; vnDispatch({ t: "stash" });
     }
     if (vnS.st === "idle" || vnS.st === "sent") vnRestore();
@@ -1166,14 +1203,73 @@
     const list = document.querySelector("[data-testid=message-list]");
     if (!list) return null;
     for (const e of Array.from(list.querySelectorAll("[data-entry-kind]"))) {
-      const c = e.querySelector("[data-attachment-file]");
-      if (c && c.getAttribute("aria-label") === "Open preview for " + name) return e;
+      // v1.0.25: a message can carry several files (the user's image + the note): look at every one
+      if (Array.from(e.querySelectorAll("[data-attachment-file]")).some(c => c.getAttribute("aria-label") === "Open preview for " + name)) return e;
     }
     return null;
   }
   function vnRemoveChip(name) {
     const b = Array.from(document.querySelectorAll("button[aria-label]")).find(x => x.getAttribute("aria-label") === "Remove " + name);
     if (b) b.click();
+  }
+  // v1.0.25: the file names in Hark's message box (the composer's attachment carousel), never the chat's messages
+  function vnBoxChips(scope) {
+    return Array.from((scope || document).querySelectorAll("[data-testid=carousel] [aria-label^='Open preview for ']"))
+      .filter(x => !x.closest("[data-testid=message-list]")).map(x => x.getAttribute("aria-label").slice("Open preview for ".length));
+  }
+  function vnBoxScope() {
+    const ed = document.querySelector("textarea[data-testid=chat-input]");
+    const pillBox = ed && ed.closest("[data-composer-pill]");
+    return (pillBox && pillBox.parentElement) || (ed ? document : null);
+  }
+  // ✕ on the Attached pill: take our file out of Hark's box again -> Paused (same draft, still saved)
+  function vnDetach() {
+    if (vnS.st !== "attached" || !vnS.attached) return;
+    vnRemoveChip(vnS.attached.name);
+    vnAttGoneT = 0; vnDispatch({ t: "detach", err: "" });
+  }
+  // while Attached: the message with our file shows up in the chat (the user pressed Hark's Send) -> Sent, saved draft
+  // deleted; our file gone from the box with no such message for 10 s (the user took it out) -> Paused, draft kept.
+  // While Paused: our file of this draft found in the box -> Attached; already in the chat -> Sent (never twice).
+  function vnAttachedCheck() {
+    if (hbmDead || !vnS.draft) return;
+    const d = vnS.draft;
+    if (location.href.split("#")[0] !== d.url) return;          // vnUrlCheck hides it; the box belongs to another chat
+    if (vnS.st === "attached" && vnS.attached) {
+      const name = vnS.attached.name, e = vnInChat(name);
+      if (e) return vnPostedTogether(d, name, e.getAttribute("data-message-id") || "");
+      const sc = vnBoxScope();
+      if (sc && vnBoxChips(sc).includes(name)) { vnAttGoneT = 0; return; }
+      if (!vnAttGoneT) { vnAttGoneT = Date.now(); return; }
+      if (Date.now() - vnAttGoneT > 10000) {
+        vnAttGoneT = 0;
+        vnDispatch({ t: "detach", err: "The voice note was taken out of Hark's message box (not posted). Draft kept: press Send to attach it again" });
+      }
+      return;
+    }
+    if (vnS.st === "paused" && Date.now() - vnPausedScanT > 1000) {
+      vnPausedScanT = Date.now();
+      const sc = vnBoxScope(), base = "voice-note-" + d.id + "-" + d.segs + ".";
+      const inBox = sc ? vnBoxChips(sc).find(n => n.startsWith(base)) : "";
+      if (inBox) { vnDispatch({ t: "attach_seen", name: inBox }); return; }
+      const pr = vnPosted(d);
+      if (pr) {
+        vnDispatch({ t: "attach_seen", name: pr.name });
+        vnPostedTogether(d, pr.name, pr.e.getAttribute("data-message-id") || "");
+      }
+    }
+  }
+  function vnPostedTogether(d, name, msgId) {
+    const bytes = (vnS.attached && vnS.attached.bytes) || 0;
+    vnDispatch({ t: "posted", name, msgId });
+    if (vnS.st !== "sent") return;
+    vnAttGoneT = 0;
+    try { if (vnAttBlob) { if (vnSentUrl) URL.revokeObjectURL(vnSentUrl); vnSentUrl = URL.createObjectURL(vnAttBlob); vnSentAudio = new Audio(vnSentUrl); } } catch (e) {}
+    vnAttBlob = null;
+    vnClearSaved(d);                                          // posted (by the user's own Send): the saved draft is done
+    vnPcm = []; vnDoneT = Date.now() + 12000;
+    try { chrome.runtime.sendMessage({ type: "voice_result", result: { ok: true, posted: true, together: true, err: "", msgId, name, bytes,
+      tag: d.tag, url: d.url, key: d.key, dur: d.dur, segs: d.segs, send_key: d.id + "." + d.segs, at: Date.now() } }); } catch (e) {}
   }
   // a voice note of this draft (any format) already in the chat: an earlier try that went out (never send twice)
   function vnPosted(d) {
@@ -1252,12 +1348,22 @@
       const lim = /reached your (daily |weekly |monthly |usage )*limit/i.test(document.body.innerText || document.body.textContent || "");
       return { ok: false, err: lim ? "Not sent: Hark usage limit reached (message box locked)" : "Not sent: Hark message box is locked" };
     }
-    if ((ed.value || "").trim()) return { ok: false, err: "Not sent: the message box has text, clear it first" };
     const pillBox = ed.closest("[data-composer-pill]");
     const scope = (pillBox && pillBox.parentElement) || document;
-    if (scope.querySelector("[data-testid=carousel] [aria-label^='Open preview for ']")) return { ok: false, err: "Not sent: the message box already has an attachment" };
+    // v1.0.25: what is already in Hark's message box. Our own file of THIS draft + parts (pressed twice, or Hark kept
+    // the box over a reload) is never attached again; an older version of this draft (resumed since) is replaced.
+    const own = "voice-note-" + d.id + "-", base = own + d.segs + ".";
+    const chips0 = vnBoxChips(scope);
+    const mine = chips0.find(n => n.startsWith(base));
+    if (mine) return { ok: true, attached: true, already: true, name: mine, bytes: 0 };
+    const stale = chips0.filter(n => n.startsWith(own));
+    for (const n of stale) vnRemoveChip(n);
+    for (let i = 0; i < 20 && stale.some(n => vnChip(n, scope)); i++) await vnWait(150);
+    const others = chips0.filter(n => !n.startsWith(own)), text = (ed.value || "").trim();
+    // the user is composing (text and / or attachments): only ADD the note to the box, never press Send
+    const attachOnly = others.length > 0 || !!text || stale.length > 0;
     const sendBtn = () => Array.from((pillBox || document).querySelectorAll("button[aria-label]")).find(b => /^send message$/i.test(b.getAttribute("aria-label") || "") && !b.disabled && shown(b)) || null;
-    if (vnStopBtn(pillBox || document) && !sendBtn()) return { ok: false, err: VN_BUSY };
+    if (!attachOnly && vnStopBtn(pillBox || document) && !sendBtn()) return { ok: false, err: VN_BUSY };
     let f = null, at = null;
     for (const cand of files) {
       vnStatus("Uploading " + window.__hbmVoiceSize(cand.blob.size) + "…");
@@ -1266,7 +1372,20 @@
       if (!at.other) return at;                                 // a real upload problem: do not try another format
     }
     if (!f) return at || { ok: false, err: "Upload failed" };
-    if (location.href.split("#")[0] !== d.url) { vnRemoveChip(f.name); return { ok: false, err: "Chat changed while sending: nothing sent" }; }
+    if (location.href.split("#")[0] !== d.url) { vnRemoveChip(f.name); return { ok: false, err: (attachOnly ? "Chat changed while attaching: nothing attached" : "Chat changed while sending: nothing sent") }; }
+    if (attachOnly) {
+      // check the box: our file + every earlier attachment + the typed text are there, and nothing was posted
+      await vnWait(300);
+      const now = vnBoxChips(scope);
+      if (!now.includes(f.name)) return { ok: false, err: "Not attached: the voice note is not in Hark's message box after the upload. Draft kept, press Send to try again" };
+      const lost = others.filter(n => !now.includes(n));
+      const posted = vnInChat(f.name);
+      if (posted) return { ok: true, msgId: posted.getAttribute("data-message-id") || "", name: f.name, bytes: f.blob.size, ext: f.ext };
+      let warn = "";
+      if (lost.length) warn = "Hark's message box dropped " + lost[0] + (lost.length > 1 ? " (+" + (lost.length - 1) + ")" : "") + " when the voice note was added: attach it again before Send";
+      else if (text && (ed.value || "").trim() !== text) warn = "Hark changed the typed text when the voice note was added: check it before Send";
+      return { ok: true, attached: true, name: f.name, bytes: f.blob.size, ext: f.ext, others: others.length, text: !!text, warn };
+    }
     let btn = null;
     for (let i = 0; i < 40 && !btn; i++) { btn = sendBtn(); if (!btn) await vnWait(150); }
     if (!btn) { vnRemoveChip(f.name); return { ok: false, err: vnStopBtn(pillBox || document) ? VN_BUSY : "Not sent: Hark's Send button did not get ready" }; }
@@ -1321,7 +1440,14 @@
     try { r = await vnDeliver(d, key, files); } catch (e) { r = { ok: false, err: "Send failed: " + String((e && e.message) || e).slice(0, 80) }; }
     delete window.__hbmVoiceSending[key];
     vnSendSub = "";
-    if (r.ok) {
+    if (r.ok && r.attached) {
+      // added to Hark's box next to the user's attachment(s) / text; NOT posted. The draft stays saved until the
+      // message is seen in the chat, so a removed file, a reload or a failed post never loses the recording.
+      const af = files.find(x => x.name === r.name);
+      vnAttBlob = af ? af.blob : null; vnAttGoneT = 0;
+      vnDispatch({ t: "attach_ok", key, name: r.name, bytes: r.bytes || (af ? af.blob.size : 0), warn: r.warn || "", at: Date.now() });
+      vnRender();
+    } else if (r.ok) {
       const sentF = files.find(x => x.name === r.name) || files[0];
       try { if (vnSentUrl) URL.revokeObjectURL(vnSentUrl); vnSentUrl = URL.createObjectURL(sentF.blob); vnSentAudio = new Audio(vnSentUrl); } catch (e) {}
       vnDispatch({ t: "send_ok", key, msgId: r.msgId, name: r.name, bytes: r.bytes || (r.already ? 0 : sentF.blob.size) });
@@ -1330,11 +1456,12 @@
     } else vnDispatch({ t: "send_fail", key, err: r.err });
     try {
       chrome.runtime.sendMessage({ type: "voice_result", result: { ok: !!r.ok, err: r.err || "", msgId: r.msgId || "", name: r.name || "", already: !!r.already,
+        attached: !!r.attached, others: r.others || 0, text: !!r.text, warn: r.warn || "",
         bytes: r.bytes || 0, wav_bytes: wav.blob.size, enc_err: vnEncErr,
         tag: d.tag, url: d.url, key: d.key, dur: d.dur, segs: d.segs, send_key: key, at: Date.now() } });
     } catch (e) {}
   }
-  window.__hbmVoice = function () { return { enabled: vnEnabled, st: vnS.st, draft: vnS.draft, err: vnS.err, tag: vnTag, samples: vnPcm.reduce((x, c) => x + c.length, 0) }; };
+  window.__hbmVoice = function () { return { enabled: vnEnabled, st: vnS.st, draft: vnS.draft, err: vnS.err, tag: vnTag, attached: vnS.attached, samples: vnPcm.reduce((x, c) => x + c.length, 0) }; };
   window.__hbmVoiceSet = function (on) { vnEnabled = !!on; return vnRender(); };     // test hook
   try {
     if (chrome.storage && chrome.storage.local) {
@@ -1344,6 +1471,7 @@
   } catch (e) {}
   setTimeout(() => { vnWho().then(() => vnRestore()); }, 50);               // after the first hark_state report; then a saved draft of this chat
   hbmEvery(vnUrlCheck, 500);
+  hbmEvery(vnAttachedCheck, 500);
   hbmEvery(vnTick, 100);
   hbmEvery(() => { if (vnEnabled || vnS.st !== "idle") vnRender(); }, 500);
   window.addEventListener("resize", () => { if (!hbmDead) vnRender(); });
