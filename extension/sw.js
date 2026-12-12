@@ -350,6 +350,17 @@ async function report(extra) {
   await runCommands(res && res.commands);
 }
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+  if (msg && msg.type === "hbm_who") {
+    // v1.0.22 voice notes: the page captures this profile's ID when a draft starts
+    getTag().then(t => sendResponse({ tag: t || "" })).catch(() => sendResponse({ tag: "" }));
+    return true;
+  }
+  if (msg && msg.type === "voice_result") {
+    // v1.0.22: tell the Manager what a voice note send did (no audio data)
+    baseBody().then(b => postReport(Object.assign(b, { voice_result: Object.assign({}, msg.result || {}, { tabId: sender.tab && sender.tab.id }) })))
+      .then(() => sendResponse({ ok: true })).catch(e => sendResponse({ ok: false, err: String(e) }));
+    return true;
+  }
   if (msg && msg.type === "hark_state") {
     const st = Object.assign({}, msg.state, { tabId: sender.tab && sender.tab.id, windowId: sender.tab && sender.tab.windowId });
     report(st).then(() => sendResponse({ ok: true })).catch(e => sendResponse({ ok: false, err: String(e) }));

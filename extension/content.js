@@ -427,6 +427,461 @@
   window.__hbmBotSet = function (on) { botEnabled = !!on; return botUpdate(); };     // test hook
   setInterval(() => { if (botEnabled || botShown) botUpdate(); }, 400);              // hidden within ~0.5 s after idle
   window.addEventListener("resize", () => { if (botShown) botPlace(); });
+  // ---- Voice notes (v1.0.22): a lime mic at the bottom right of the chat, above the "Message Hark" box, ONLY while
+  // the Manager shows this profile as a Live Multi-View tile (the same hbm_bot flag as the running bot).
+  // Hold = record (red mic, live waveform, timer, "Release to pause"); release = a Paused draft (nothing is sent);
+  // hold again = resume the same audio + timer; Restart = clear the draft; the green paper-plane Send = attach the
+  // draft as ONE .wav file to THIS chat's own message box ("+" file input), press Hark's Send, and confirm the new
+  // message with that attachment appeared (Hark shows it as a file chip whose preview is a playable audio player).
+  // Recorded in the page (getUserMedia + Web Audio, 16 kHz mono 16-bit PCM WAV); the mic is released while paused.
+  // The profile ID and chat (URL + conversation key) are captured on the FIRST hold of a draft and checked before
+  // the send; a draft is sent at most once (send key = draft id + segment count, and a retry first looks in the chat).
+  const VN_ID = "hbm-voice-note", VN_RATE = 16000, VN_MAX_S = 300, VN_MIN_SEG = 0.3;
+  // pure state machine (unit tested): idle | starting | recording | paused | sending | sent
+  window.__hbmVoiceReduce = function (s0, ev) {
+    const s = Object.assign({ st: "idle", draft: null, err: "", sentIds: [], sending: "", sent: null }, s0 || {});
+    const n = Object.assign({}, s, { draft: s.draft ? Object.assign({}, s.draft) : null, sentIds: (s.sentIds || []).slice() });
+    const t = ev && ev.t;
+    if (t === "press") {
+      if (s.st === "idle" || s.st === "sent") {
+        n.draft = { id: ev.id || String(Date.now()), tag: ev.tag || "", url: ev.url || "", key: ev.key || "", title: ev.title || "", dur: 0, segs: 0 };
+        n.st = "starting"; n.err = ""; n.sent = null; return n;
+      }
+      if (s.st === "paused" && s.draft) { n.st = "starting"; n.err = ""; return n; }      // resume: same draft, same chat
+      return s0 || s;
+    }
+    if (t === "started") { if (s.st !== "starting") return s0 || s; n.st = "recording"; return n; }
+    if (t === "release") {
+      if (s.st !== "starting" && s.st !== "recording") return s0 || s;
+      const seg = s.st === "recording" ? Number(ev.seg) || 0 : 0;
+      if (seg >= VN_MIN_SEG) { n.draft.dur = Math.round((n.draft.dur + seg) * 1000) / 1000; n.draft.segs += 1; }
+      if (n.draft && n.draft.dur > 0) n.st = "paused"; else { n.st = "idle"; n.draft = null; }
+      return n;
+    }
+    if (t === "mic_fail") {
+      if (s.st !== "starting") return s0 || s;
+      n.err = ev.err || "Microphone error";
+      if (n.draft && n.draft.dur > 0) n.st = "paused"; else { n.st = "idle"; n.draft = null; }
+      return n;
+    }
+    if (t === "restart") {
+      if (s.st !== "paused" && s.st !== "sent" && s.st !== "idle") return s0 || s;
+      n.st = "idle"; n.draft = null; n.err = ""; n.sending = ""; n.sent = null; return n;
+    }
+    if (t === "send") {
+      if (s.st !== "paused" || !s.draft || !(s.draft.dur > 0)) return s0 || s;
+      const key = s.draft.id + "." + s.draft.segs;
+      if (n.sentIds.includes(key)) return s0 || s;            // this exact audio already went out
+      n.st = "sending"; n.sending = key; n.err = ""; return n;
+    }
+    if (t === "send_ok") {
+      if (s.st !== "sending" || ev.key !== s.sending) return s0 || s;
+      n.sentIds.push(s.sending); n.sentIds = n.sentIds.slice(-50);
+      n.sent = { dur: s.draft.dur, msgId: ev.msgId || "", name: ev.name || "", url: s.draft.url, tag: s.draft.tag };
+      n.st = "sent"; n.draft = null; n.sending = ""; n.err = ""; return n;
+    }
+    if (t === "send_fail") {
+      if (s.st !== "sending" || ev.key !== s.sending) return s0 || s;
+      n.st = "paused"; n.sending = ""; n.err = ev.err || "Send failed"; return n;      // the draft stays for a retry
+    }
+    if (t === "done") { if (s.st !== "sent") return s0 || s; n.st = "idle"; n.sent = null; return n; }
+    if (t === "clear_err") { n.err = ""; return n; }
+    return s0 || s;
+  };
+  window.__hbmVoiceFmt = function (sec) {
+    sec = Math.max(0, Math.floor(Number(sec) || 0));
+    return String(Math.floor(sec / 60)).padStart(2, "0") + ":" + String(sec % 60).padStart(2, "0");
+  };
+  window.__hbmVoiceMicErr = function (e) {
+    const n = (e && e.name) || "";
+    if (n === "NotAllowedError" || n === "PermissionDeniedError" || n === "SecurityError") return "Microphone permission denied: allow the mic for hark.com (address bar) and hold again";
+    if (n === "NotFoundError" || n === "DevicesNotFoundError" || n === "OverconstrainedError") return "No microphone found on this PC";
+    if (n === "NotReadableError" || n === "TrackStartError" || n === "AbortError") return "Microphone is busy or could not start";
+    if (n === "NoMediaDevices") return "Microphone not available in this page";
+    return "Microphone error: " + (n || String(e)).slice(0, 80);
+  };
+  // 16 kHz mono 16-bit WAV from Int16 chunks (pure, unit tested)
+  window.__hbmVoiceWav = function (chunks, rate) {
+    rate = rate || VN_RATE;
+    const n = chunks.reduce((a, c) => a + c.length, 0);
+    const buf = new ArrayBuffer(44 + n * 2), v = new DataView(buf);
+    const w = (o, s) => { for (let i = 0; i < s.length; i++) v.setUint8(o + i, s.charCodeAt(i)); };
+    w(0, "RIFF"); v.setUint32(4, 36 + n * 2, true); w(8, "WAVE"); w(12, "fmt "); v.setUint32(16, 16, true);
+    v.setUint16(20, 1, true); v.setUint16(22, 1, true); v.setUint32(24, rate, true); v.setUint32(28, rate * 2, true);
+    v.setUint16(32, 2, true); v.setUint16(34, 16, true); w(36, "data"); v.setUint32(40, n * 2, true);
+    let o = 44;
+    for (const c of chunks) for (let i = 0; i < c.length; i++, o += 2) v.setInt16(o, c[i], true);
+    return buf;
+  };
+  // float chunks at the context rate -> Int16 at 16 kHz (box average; pure, unit tested)
+  window.__hbmVoiceResample = function (chunks, from, to) {
+    to = to || VN_RATE;
+    const n = chunks.reduce((a, c) => a + c.length, 0);
+    const all = new Float32Array(n); let o = 0;
+    for (const c of chunks) { all.set(c, o); o += c.length; }
+    const ratio = from / to, m = Math.floor(n / ratio), out = new Int16Array(Math.max(0, m));
+    for (let i = 0; i < m; i++) {
+      const a = Math.floor(i * ratio), b = Math.max(a + 1, Math.floor((i + 1) * ratio));
+      let sum = 0; for (let k = a; k < b && k < n; k++) sum += all[k];
+      const x = Math.max(-1, Math.min(1, sum / (b - a)));
+      out[i] = x < 0 ? x * 0x8000 : x * 0x7fff;
+    }
+    return out;
+  };
+  let vnEnabled = false, vnHost = null, vnS = window.__hbmVoiceReduce(null, {});
+  let vnPcm = [], vnLevels = [], vnSeg = null, vnHeld = false, vnTag = "", vnSentUrl = "", vnSentAudio = null, vnDoneT = 0, vnSegLv = 0;
+  const VN_CSS = ":host{all:initial}*{box-sizing:border-box;font-family:'Segoe UI',system-ui,sans-serif}" +
+    ".wrap{display:flex;flex-direction:column;align-items:flex-end;gap:6px}" +
+    ".row{display:flex;align-items:center;gap:10px}" +
+    ".mic{width:56px;height:56px;border-radius:50%;border:0;background:#9BE15D;color:#0b1a07;display:flex;align-items:center;justify-content:center;" +
+    "cursor:pointer;box-shadow:0 6px 18px rgba(0,0,0,.35);touch-action:none;user-select:none;position:relative;outline:none;transition:background .15s,transform .1s}" +
+    ".mic:hover{background:#A9EA6E}.mic:active{transform:scale(.96)}" +
+    ".mic.rec{background:#EF4444;color:#fff;animation:vnRing 1.2s ease-out infinite}" +
+    "@keyframes vnRing{0%{box-shadow:0 0 0 0 rgba(239,68,68,.55),0 6px 18px rgba(0,0,0,.35)}100%{box-shadow:0 0 0 14px rgba(239,68,68,0),0 6px 18px rgba(0,0,0,.35)}}" +
+    ".mic svg{width:26px;height:26px;pointer-events:none}" +
+    ".hint{position:absolute;right:66px;top:50%;transform:translateY(-50%);white-space:nowrap;background:#1d2230;color:#f2f4f8;font-size:12px;" +
+    "padding:5px 10px;border-radius:12px;border:1px solid rgba(255,255,255,.12);opacity:0;pointer-events:none;transition:opacity .15s}" +
+    ".mic:hover .hint{opacity:1}.mic.rec .hint,.mic.busy .hint,.mic.paused .hint{display:none}" +
+    ".pill{display:flex;align-items:center;gap:10px;background:rgba(24,28,40,.94);color:#f2f4f8;border:1px solid rgba(255,255,255,.14);" +
+    "border-radius:26px;padding:8px 14px;min-height:52px;box-shadow:0 6px 18px rgba(0,0,0,.3)}" +
+    ".pill[hidden]{display:none}.col{display:flex;flex-direction:column;align-items:center;gap:2px}" +
+    ".top{display:flex;align-items:center;gap:10px}.dot{width:10px;height:10px;border-radius:50%;background:#EF4444;animation:vnBlink 1s infinite}" +
+    "@keyframes vnBlink{50%{opacity:.25}}canvas{width:92px;height:26px;display:block}" +
+    ".time{font-size:14px;font-variant-numeric:tabular-nums;letter-spacing:.3px}.sub{font-size:11px;color:#c7ccd8}" +
+    ".tagp{font-size:11px;font-weight:600;color:#ffd37a;background:rgba(255,211,122,.12);border-radius:8px;padding:2px 7px}" +
+    ".ib{width:32px;height:32px;border-radius:50%;border:0;display:flex;align-items:center;justify-content:center;cursor:pointer;padding:0}" +
+    ".ib svg{width:17px;height:17px;pointer-events:none}.restart{background:rgba(255,255,255,.1);color:#e6e9f0}.restart:hover{background:rgba(255,255,255,.18)}" +
+    ".send{background:#22C55E;color:#fff;width:36px;height:36px}.send:hover{background:#2fd56b}.send[disabled]{opacity:.5;cursor:default}" +
+    ".play{background:rgba(255,255,255,.12);color:#fff}.ok{color:#86efac;font-size:16px;font-weight:700}" +
+    ".spin{width:16px;height:16px;border-radius:50%;border:2px solid rgba(255,255,255,.25);border-top-color:#9BE15D;animation:vnSpin .8s linear infinite}" +
+    "@keyframes vnSpin{to{transform:rotate(360deg)}}" +
+    ".err{max-width:300px;background:rgba(127,29,29,.92);color:#fecaca;border:1px solid #ef4444;font-size:12px;line-height:1.35;padding:5px 10px;border-radius:10px}" +
+    ".err[hidden]{display:none}";
+  const VN_MIC = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0"/><line x1="12" y1="18" x2="12" y2="21"/></svg>';
+  const VN_PLANE = '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M3.4 20.4 21 12 3.4 3.6 3.4 10.2 15 12 3.4 13.8z"/></svg>';
+  const VN_RESTART = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7"/><polyline points="3 3 3 9 9 9"/></svg>';
+  const VN_PLAY = '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>';
+  function vnEl(sel) { return vnHost && vnHost.shadowRoot ? vnHost.shadowRoot.querySelector(sel) : null; }
+  function vnMake() {
+    if (vnHost && vnHost.isConnected) return vnHost;
+    vnHost = document.getElementById(VN_ID) || document.createElement("div");
+    vnHost.id = VN_ID;
+    vnHost.style.cssText = "position:fixed;right:24px;bottom:110px;z-index:2147483645;display:none;margin:0;padding:0;border:0;background:transparent";
+    if (!vnHost.shadowRoot) {
+      const sr = vnHost.attachShadow({ mode: "open" });
+      sr.innerHTML = "<style>" + VN_CSS + "</style><div class='wrap'><div class='err' hidden></div><div class='row'>" +
+        "<div class='pill' hidden></div>" +
+        "<button class='mic' type='button' aria-label='Hold to record' title='Hold to record'>" + VN_MIC + "<span class='hint'>Hold to record</span></button></div></div>";
+      const mic = sr.querySelector(".mic");
+      mic.addEventListener("pointerdown", vnPress);
+      mic.addEventListener("pointerup", vnRelease);
+      mic.addEventListener("pointercancel", vnRelease);
+      mic.addEventListener("lostpointercapture", vnRelease);
+      mic.addEventListener("mousedown", e => e.preventDefault());
+      mic.addEventListener("contextmenu", e => e.preventDefault());
+      sr.querySelector(".pill").addEventListener("click", e => {
+        const b = e.target.closest && e.target.closest("button");
+        if (!b) return;
+        e.preventDefault(); e.stopPropagation();
+        if (b.classList.contains("send")) vnSend();
+        else if (b.classList.contains("restart")) vnRestart();
+        else if (b.classList.contains("play")) vnPlay();
+      });
+    }
+    if (!vnHost.isConnected) document.documentElement.appendChild(vnHost);
+    return vnHost;
+  }
+  function vnComposerRect() {
+    const ed = document.querySelector("textarea[data-testid=chat-input]");
+    if (!ed) return null;
+    const box = ed.closest("[data-composer-pill]") || ed;
+    const r = box.getBoundingClientRect();
+    return r.width > 40 ? r : null;
+  }
+  function vnPlace() {
+    if (!vnHost) return;
+    const W = window.innerWidth || document.documentElement.clientWidth || 0, H = window.innerHeight || document.documentElement.clientHeight || 0;
+    const r = vnComposerRect();
+    vnHost.style.right = (r ? Math.max(8, Math.round(W - r.right)) : 24) + "px";
+    vnHost.style.bottom = (r ? Math.max(8, Math.round(H - r.top + 14)) : 110) + "px";
+  }
+  window.__hbmVoiceWant = function (enabled, st, path, hasComposer) {
+    if (st && st !== "idle") return true;                 // a draft / recording / send in progress stays visible
+    return !!enabled && !!hasComposer && !/sign-?in|login|verify-age/i.test(path || "");
+  };
+  function vnDraw(levels, live) {
+    const c = vnEl("canvas");
+    if (!c) return;
+    const k = 2, w = 92, h = 26;
+    if (c.width !== w * k) { c.width = w * k; c.height = h * k; }
+    const g = c.getContext("2d");
+    if (!g) return;
+    g.clearRect(0, 0, c.width, c.height);
+    const N = 23, bw = (w * k) / N;
+    let lv;
+    if (live) lv = levels.slice(-N);
+    else {
+      lv = [];
+      for (let i = 0; i < N; i++) {
+        const a = Math.floor(i * levels.length / N), b = Math.max(a + 1, Math.floor((i + 1) * levels.length / N));
+        let m = 0; for (let j = a; j < b && j < levels.length; j++) m = Math.max(m, levels[j]);
+        lv.push(m);
+      }
+    }
+    while (lv.length < N) lv.unshift(0);
+    g.fillStyle = "#e9edf5";
+    lv.forEach((x, i) => {
+      const bh = Math.max(2 * k, Math.min(1, x * 3.2) * h * k);
+      g.fillRect(i * bw + bw * 0.25, (h * k - bh) / 2, bw * 0.5, bh);
+    });
+  }
+  function vnTimer() {
+    const d = vnS.draft;
+    let t = d ? d.dur : 0;
+    if (vnS.st === "recording" && vnSeg) t += vnSeg.n / vnSeg.rate;
+    if (vnS.st === "sent" && vnS.sent) t = vnS.sent.dur;
+    return t;
+  }
+  function vnRender() {
+    const want = window.__hbmVoiceWant(vnEnabled, vnS.st, location.pathname, !!document.querySelector("textarea[data-testid=chat-input]"));
+    if (!want) { if (vnHost) vnHost.style.display = "none"; return false; }
+    vnMake(); vnPlace();
+    vnHost.style.display = "block";
+    const st = vnS.st, mic = vnEl(".mic"), pill = vnEl(".pill"), err = vnEl(".err"), hint = vnEl(".hint");
+    const hintText = st === "paused" ? "Hold to resume" : "Hold to record";
+    mic.classList.toggle("rec", st === "recording" || st === "starting");
+    mic.classList.toggle("busy", st === "sending");
+    mic.classList.toggle("paused", st === "paused");     // the pill already says "Hold mic to resume" (+ native tooltip)
+    if (hint.textContent !== hintText) { hint.textContent = hintText; mic.title = hintText; mic.setAttribute("aria-label", hintText); }
+    const t = window.__hbmVoiceFmt(vnTimer());
+    const mode = st === "starting" || st === "recording" ? "rec" : st;
+    if (pill.getAttribute("data-mode") !== mode) {
+      pill.setAttribute("data-mode", mode);
+      if (mode === "rec") pill.innerHTML = "<div class='col'><div class='top'><span class='dot'></span><canvas></canvas><span class='time'></span></div><span class='sub'>Release to pause</span></div>";
+      else if (mode === "paused") pill.innerHTML = "<div class='col'><div class='top'><span class='tagp'>Paused</span><canvas></canvas><span class='time'></span></div><span class='sub'>Hold mic to resume</span></div>" +
+        "<button class='ib restart' type='button' title='Restart' aria-label='Restart'>" + VN_RESTART + "</button>" +
+        "<button class='ib send' type='button' title='Send' aria-label='Send'>" + VN_PLANE + "</button>";
+      else if (mode === "sending") pill.innerHTML = "<span class='spin'></span><canvas></canvas><span class='time'></span><span class='sub'>Sending…</span>";
+      else if (mode === "sent") pill.innerHTML = "<button class='ib play' type='button' title='Play' aria-label='Play'>" + VN_PLAY + "</button><canvas></canvas><span class='time'></span><span class='ok' title='Sent'>✓</span>";
+      else pill.innerHTML = "";
+    }
+    pill.hidden = mode === "idle";
+    const te = vnEl(".time"); if (te && te.textContent !== t) te.textContent = t;
+    vnDraw(vnLevels, mode === "rec");
+    if (err.textContent !== (vnS.err || "")) err.textContent = vnS.err || "";
+    err.hidden = !vnS.err;
+    // state for the Manager's tests (read-only attributes, no audio data)
+    const d = vnS.draft || {};
+    const a = { "data-state": st, "data-timer": t, "data-dur": String(d.dur || 0), "data-segs": String(d.segs || 0), "data-err": vnS.err || "",
+                "data-tag": d.tag || "", "data-url": d.url || "", "data-sent-name": (vnS.sent && vnS.sent.name) || "",
+                "data-sent-msg": (vnS.sent && vnS.sent.msgId) || "", "data-samples": String(vnPcm.reduce((x, c) => x + c.length, 0)) };
+    for (const k in a) if (vnHost.getAttribute(k) !== a[k]) vnHost.setAttribute(k, a[k]);
+    return true;
+  }
+  function vnDispatch(ev) { vnS = window.__hbmVoiceReduce(vnS, ev); vnRender(); return vnS; }
+  function vnWho() {
+    return new Promise(ok => {
+      try { chrome.runtime.sendMessage({ type: "hbm_who" }, r => { void chrome.runtime.lastError; if (r && r.tag) vnTag = r.tag + ""; ok(vnTag); }); }
+      catch (e) { ok(vnTag); }
+      setTimeout(() => ok(vnTag), 1500);
+    });
+  }
+  async function vnPress(e) {
+    if (e.button !== undefined && e.button !== 0) return;
+    e.preventDefault(); e.stopPropagation();
+    if (!["idle", "paused", "sent"].includes(vnS.st)) return;
+    try { e.currentTarget.setPointerCapture(e.pointerId); } catch (x) {}
+    vnHeld = true;
+    const first = vnS.st !== "paused";
+    if (first) { vnPcm = []; vnLevels = []; }
+    vnDispatch({ t: "press", id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), tag: vnTag,
+                 url: location.href.split("#")[0], key: convKey(), title: convTitle() });
+    if (first && !vnTag) { await vnWho(); if (vnS.draft && !vnS.draft.tag) vnS.draft.tag = vnTag; }
+    let stream;
+    try {
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) throw { name: "NoMediaDevices" };
+      stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+    } catch (err) {
+      return vnDispatch({ t: "mic_fail", err: window.__hbmVoiceMicErr(err) });
+    }
+    if (vnS.st !== "starting" || !vnHeld) {                 // released while the mic was opening: nothing recorded
+      stream.getTracks().forEach(x => x.stop());
+      if (vnS.st === "starting") vnDispatch({ t: "release", seg: 0 });
+      return;
+    }
+    try {
+      const ctx = new AudioContext();
+      if (ctx.state === "suspended") await ctx.resume().catch(() => {});
+      const src = ctx.createMediaStreamSource(stream), an = ctx.createAnalyser(), proc = ctx.createScriptProcessor(4096, 1, 1), mute = ctx.createGain();
+      an.fftSize = 1024; mute.gain.value = 0;
+      const seg = { stream, ctx, src, an, proc, mute, chunks: [], rate: ctx.sampleRate, n: 0, lv0: vnLevels.length };
+      proc.onaudioprocess = ev => { if (vnSeg !== seg) return; const d = ev.inputBuffer.getChannelData(0); seg.chunks.push(new Float32Array(d)); seg.n += d.length; };
+      src.connect(an); src.connect(proc); proc.connect(mute); mute.connect(ctx.destination);
+      vnSeg = seg;
+      vnDispatch({ t: "started" });
+      if (!vnHeld) vnRelease();
+    } catch (err) {
+      stream.getTracks().forEach(x => x.stop());
+      vnDispatch({ t: "mic_fail", err: "Recorder could not start: " + String((err && err.message) || err).slice(0, 80) });
+    }
+  }
+  function vnStopSeg() {
+    const seg = vnSeg;
+    vnSeg = null;
+    if (!seg) return 0;
+    try { seg.src.disconnect(); seg.proc.disconnect(); seg.mute.disconnect(); } catch (x) {}
+    try { seg.stream.getTracks().forEach(x => x.stop()); } catch (x) {}
+    try { seg.ctx.close(); } catch (x) {}
+    const pcm = window.__hbmVoiceResample(seg.chunks, seg.rate, VN_RATE);
+    const secs = pcm.length / VN_RATE;
+    if (secs >= VN_MIN_SEG) vnPcm.push(pcm); else vnLevels.length = seg.lv0;      // a mis-tap adds nothing
+    return secs;
+  }
+  function vnRelease(e) {
+    if (e && e.type === "pointerup") { e.preventDefault(); e.stopPropagation(); }
+    if (!vnHeld) return;
+    vnHeld = false;
+    if (vnS.st === "starting") { if (!vnSeg) vnDispatch({ t: "release", seg: 0 }); return; }
+    if (vnS.st !== "recording") return;
+    const secs = vnStopSeg();
+    // the reducer adds exactly what the WAV holds (samples / 16000), so the draft time = the audio length
+    const total = vnPcm.reduce((x, c) => x + c.length, 0) / VN_RATE;
+    const before = (vnS.draft && vnS.draft.dur) || 0;
+    vnDispatch({ t: "release", seg: secs >= VN_MIN_SEG ? Math.max(0, total - before) : 0 });
+  }
+  function vnRestart() {
+    if (vnS.st !== "paused" && vnS.st !== "sent") return;
+    vnPcm = []; vnLevels = [];
+    vnDispatch({ t: "restart" });
+  }
+  function vnPlay() {
+    try { if (vnSentAudio) { vnSentAudio.currentTime = 0; vnSentAudio.play().catch(() => {}); } } catch (e) {}
+  }
+  function vnTick() {
+    if (vnS.st === "recording" && vnSeg) {
+      try {
+        const a = new Uint8Array(vnSeg.an.fftSize); vnSeg.an.getByteTimeDomainData(a);
+        let s = 0; for (let i = 0; i < a.length; i++) { const x = (a[i] - 128) / 128; s += x * x; }
+        vnLevels.push(Math.sqrt(s / a.length));
+      } catch (e) {}
+      if (vnTimer() >= VN_MAX_S && vnHeld) { vnRelease(); vnS = Object.assign({}, vnS, { err: "Paused at the 5 minute limit: press Send or Restart" }); }
+      vnRender();
+    }
+    if (vnS.st === "sent" && vnDoneT && Date.now() > vnDoneT) { vnDoneT = 0; vnDispatch({ t: "done" }); }
+  }
+  const vnWait = ms => new Promise(r => setTimeout(r, ms));
+  function vnChip(name, root) {
+    return Array.from((root || document).querySelectorAll("[aria-label]")).find(x => x.getAttribute("aria-label") === "Open preview for " + name) || null;
+  }
+  function vnInChat(name) {
+    const list = document.querySelector("[data-testid=message-list]");
+    if (!list) return null;
+    for (const e of Array.from(list.querySelectorAll("[data-entry-kind]"))) {
+      const c = e.querySelector("[data-attachment-file]");
+      if (c && c.getAttribute("aria-label") === "Open preview for " + name) return e;
+    }
+    return null;
+  }
+  function vnRemoveChip(name) {
+    const b = Array.from(document.querySelectorAll("button[aria-label]")).find(x => x.getAttribute("aria-label") === "Remove " + name);
+    if (b) b.click();
+  }
+  // attach + send + confirm in THIS tab; {ok, msgId, name} or {ok:false, err}
+  async function vnDeliver(d, key, blob) {
+    const name = "voice-note-" + d.id + "-" + d.segs + ".wav";
+    if (d.tag && vnTag && d.tag !== vnTag) return { ok: false, err: "Profile changed: this note belongs to another profile" };
+    const here = location.href.split("#")[0];
+    if (here !== d.url) return { ok: false, err: "Chat changed: this note was recorded in " + (d.title || "another chat") + " (" + d.url.replace("https://hark.com", "") + "). Open that chat again and press Send." };
+    if (/sign-?in|login/i.test(location.pathname)) return { ok: false, err: "Not signed in to Hark" };
+    const prior = vnInChat(name);
+    if (prior) return { ok: true, msgId: prior.getAttribute("data-message-id") || "", name, already: true };   // an earlier try went out
+    const ed = document.querySelector("textarea[data-testid=chat-input]");
+    if (!ed) return { ok: false, err: "Chat not found: no Hark message box in this tab" };
+    const locked = ed.disabled || ed.readOnly || !!ed.closest("[inert],[aria-disabled=true],fieldset[disabled]");
+    if (locked) {
+      const lim = /reached your (daily |weekly |monthly |usage )*limit/i.test(document.body.innerText || document.body.textContent || "");
+      return { ok: false, err: lim ? "Not sent: Hark usage limit reached (message box locked)" : "Not sent: Hark message box is locked" };
+    }
+    if ((ed.value || "").trim()) return { ok: false, err: "Not sent: the message box has text, clear it first" };
+    const pillBox = ed.closest("[data-composer-pill]");
+    const scope = (pillBox && pillBox.parentElement) || document;
+    if (scope.querySelector("[data-testid=carousel] [aria-label^='Open preview for ']")) return { ok: false, err: "Not sent: the message box already has an attachment" };
+    const inp = (pillBox && pillBox.querySelector("input[type=file]")) || document.querySelector("input[type=file]");
+    if (!inp) return { ok: false, err: "Upload failed: Hark's attach input not found" };
+    const t0 = performance.now();
+    try {
+      const dt = new DataTransfer();
+      dt.items.add(new File([blob], name, { type: "audio/wav", lastModified: Date.now() }));
+      inp.files = dt.files;
+      inp.dispatchEvent(new Event("change", { bubbles: true }));
+    } catch (e) { return { ok: false, err: "Upload failed: " + String(e).slice(0, 80) }; }
+    let chip = null;
+    for (let i = 0; i < 40 && !chip; i++) { await vnWait(250); chip = vnChip(name, scope); }
+    if (!chip) return { ok: false, err: "Upload failed: Hark did not take the audio file" };
+    // the upload itself: Hark presigns (/api/files/upload/.../presign) then uploads; wait for both, max 25 s
+    let upErr = "";
+    for (let i = 0; i < 100; i++) {
+      const es = performance.getEntriesByType("resource").filter(x => x.startTime >= t0 - 5);
+      const pre = es.find(x => /\/api\/files\/upload\//.test(x.name));
+      if (pre && pre.responseStatus >= 400) { upErr = "Upload failed (HTTP " + pre.responseStatus + ")"; break; }
+      if (pre && es.some(x => x.startTime >= pre.startTime && x !== pre && x.initiatorType === "xmlhttprequest" && x.responseEnd > 0)) break;
+      if (!pre && i >= 12) break;                       // no presign seen (page changed how it uploads): go by the chip
+      await vnWait(250);
+    }
+    if (upErr) { vnRemoveChip(name); return { ok: false, err: upErr }; }
+    await vnWait(400);
+    if (location.href.split("#")[0] !== d.url) { vnRemoveChip(name); return { ok: false, err: "Chat changed while sending: nothing sent" }; }
+    let btn = null;
+    for (let i = 0; i < 40 && !btn; i++) {
+      btn = Array.from((pillBox || document).querySelectorAll("button[aria-label]")).find(b => /^send message$/i.test(b.getAttribute("aria-label") || "") && !b.disabled && shown(b));
+      if (!btn) await vnWait(150);
+    }
+    if (!btn) { vnRemoveChip(name); return { ok: false, err: "Not sent: Hark's Send button did not get ready" }; }
+    const list = document.querySelector("[data-testid=message-list]");
+    const beforeIds = new Set(list ? Array.from(list.querySelectorAll("[data-entry-kind]")).map(e => e.getAttribute("data-message-id") || "") : []);
+    window.__hbmVoiceClicks = (window.__hbmVoiceClicks || 0) + 1;
+    btn.click();
+    for (let i = 0; i < 60; i++) {
+      await vnWait(500);
+      const e = vnInChat(name);
+      if (e && !beforeIds.has(e.getAttribute("data-message-id") || "")) return { ok: true, msgId: e.getAttribute("data-message-id") || "", name };
+    }
+    if (vnChip(name, scope)) { vnRemoveChip(name); return { ok: false, err: "Send failed: Hark did not post the voice note (draft kept, press Send to retry)" }; }
+    return { ok: false, err: "Not confirmed in the chat after 30 s (draft kept; Send again checks the chat first, never twice)" };
+  }
+  async function vnSend() {
+    if (vnS.st !== "paused" || !vnS.draft || !(vnS.draft.dur > 0)) return;
+    const d = Object.assign({}, vnS.draft), key = d.id + "." + d.segs;
+    if ((window.__hbmVoiceSending || {})[key]) return;
+    vnDispatch({ t: "send" });
+    if (vnS.st !== "sending" || vnS.sending !== key) return;
+    window.__hbmVoiceSending = Object.assign(window.__hbmVoiceSending || {}, { [key]: Date.now() });
+    const blob = new Blob([window.__hbmVoiceWav(vnPcm, VN_RATE)], { type: "audio/wav" });
+    let r;
+    try { r = await vnDeliver(d, key, blob); } catch (e) { r = { ok: false, err: "Send failed: " + String((e && e.message) || e).slice(0, 80) }; }
+    delete window.__hbmVoiceSending[key];
+    if (r.ok) {
+      try { if (vnSentUrl) URL.revokeObjectURL(vnSentUrl); vnSentUrl = URL.createObjectURL(blob); vnSentAudio = new Audio(vnSentUrl); } catch (e) {}
+      vnDispatch({ t: "send_ok", key, msgId: r.msgId, name: r.name });
+      vnPcm = []; vnDoneT = Date.now() + 12000;
+    } else vnDispatch({ t: "send_fail", key, err: r.err });
+    try {
+      chrome.runtime.sendMessage({ type: "voice_result", result: { ok: !!r.ok, err: r.err || "", msgId: r.msgId || "", name: r.name || "", already: !!r.already,
+        tag: d.tag, url: d.url, key: d.key, dur: d.dur, segs: d.segs, send_key: key, at: Date.now() } });
+    } catch (e) {}
+  }
+  window.__hbmVoice = function () { return { enabled: vnEnabled, st: vnS.st, draft: vnS.draft, err: vnS.err, tag: vnTag, samples: vnPcm.reduce((x, c) => x + c.length, 0) }; };
+  window.__hbmVoiceSet = function (on) { vnEnabled = !!on; return vnRender(); };     // test hook
+  try {
+    if (chrome.storage && chrome.storage.local) {
+      chrome.storage.local.get("hbm_bot").then(v => { vnEnabled = !!(v && v.hbm_bot); vnRender(); }).catch(() => {});
+      chrome.storage.onChanged.addListener((ch, area) => { if (area === "local" && ch.hbm_bot) { vnEnabled = !!ch.hbm_bot.newValue; vnRender(); } });
+    }
+  } catch (e) {}
+  setTimeout(vnWho, 50);               // after the first hark_state report
+  setInterval(vnTick, 100);
+  setInterval(() => { if (vnEnabled || vnS.st !== "idle") vnRender(); }, 500);
+  window.addEventListener("resize", () => vnRender());
   setInterval(() => tick(false), 2000);
   let lastMut = 0;
   new MutationObserver(() => {

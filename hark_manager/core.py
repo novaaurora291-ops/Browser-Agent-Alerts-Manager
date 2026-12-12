@@ -2,7 +2,7 @@
 import threading
 import os
 import time
-EXT_VERSION = "1.0.24"   # must equal extension/manifest.json "version"
+EXT_VERSION = "1.0.25"   # must equal extension/manifest.json "version"
 ALERT_GRACE = 15  # an alert Hark no longer shows as waiting (live DOM) is cleared after this many seconds
 
 from PySide6.QtCore import QObject, QTimer, Signal
@@ -120,6 +120,7 @@ class Controller(QObject):
         self.embedded = Hosted(self)  # profile_dir -> hwnd of its browser window currently hosted inside the Manager
         self.no_dock = set()  # profile dirs whose windows must stay on the desktop for now (setup, bridge install)
         self.bot_dirs = set() # v1.0.18: profiles shown in the Live Multi-View (their bridge shows the running bot)
+        self.voice_log = []   # v1.0.22: (profile tag, voice note send result) reported by the bridges
 
         self.previews = {}    # profile_dir -> png bytes
         self.tg_ok = False
@@ -489,6 +490,9 @@ class Controller(QObject):
             return False
         if rep.get("usage_result") is not None:
             return self._on_usage(p, rep["usage_result"])
+        if rep.get("voice_result") is not None:
+            self._on_voice(p, rep["voice_result"])
+            return False
         if True:
             m = self._managed_rec(p.tag)
             if m and not m.get("tagged"):
@@ -1005,6 +1009,23 @@ class Controller(QObject):
             if done:
                 done(summary)
         QTimer.singleShot(wait_ms, finish)
+
+    # ---------- voice notes (v1.0.22) ----------
+    def _on_voice(self, p, r):
+        """A Live Multi-View voice note send, reported by that profile's own bridge (recorded and sent inside its Hark
+        page; no audio reaches the Manager). Logged and kept per profile for the tile / tests."""
+        r = dict(r or {})
+        r["t"] = time.time()
+        if not hasattr(self, "voice_log"):
+            self.voice_log = []
+        self.voice_log.append((p.tag, r))
+        self.voice_log = self.voice_log[-200:]
+        url = str(r.get("url") or "").replace("https://hark.com", "")
+        if r.get("ok"):
+            log(f"voice note {p.tag}: sent {r.get('name') or '?'} ({float(r.get('dur') or 0):.1f} s, {r.get('segs')} part(s)) "
+                f"to {url or '?'} msg {r.get('msgId') or '-'}{' (already in chat)' if r.get('already') else ''}")
+        else:
+            log(f"voice note {p.tag}: NOT sent to {url or '?'}: {str(r.get('err') or '')[:160]}")
 
     # ---------- running bot (v1.0.18) ----------
     def bot_wanted(self, p):
