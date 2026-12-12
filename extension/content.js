@@ -433,26 +433,41 @@
   // hold again = resume the same audio + timer; Restart = clear the draft; the green paper-plane Send = attach the
   // draft as ONE .wav file to THIS chat's own message box ("+" file input), press Hark's Send, and confirm the new
   // message with that attachment appeared (Hark shows it as a file chip whose preview is a playable audio player).
+  // v1.0.23: "Slide up to lock" - while holding, a lock target sits above the mic; dragging up into it (pointer capture,
+  // so it works in a docked Cent tile) shows "Locked" and releasing there keeps recording hands-free, the mic turning
+  // into a red Pause button; leaving the lock zone before the release = a normal release (pause). The Paused draft has a
+  // local Play / Pause preview (left of the waveform) of the whole combined draft; it never sends anything and stops on
+  // resume, Restart and Send. A locked recording can also be sent directly (it is paused first, then sent).
+  // Drafts are auto-saved in the bridge extension's own storage for this profile (chrome.storage.local, unlimitedStorage,
+  // one key per recorded part + a meta key, plus a "live" part every 5 s while recording), keyed by profile ID + chat
+  // URL. A reload of that chat restores the draft as Paused (preview / hold to resume / Send); another chat never shows
+  // it. Restart and a CONFIRMED send delete it; a failed send keeps it.
   // Recorded in the page (getUserMedia + Web Audio, 16 kHz mono 16-bit PCM WAV); the mic is released while paused.
   // The profile ID and chat (URL + conversation key) are captured on the FIRST hold of a draft and checked before
   // the send; a draft is sent at most once (send key = draft id + segment count, and a retry first looks in the chat).
   const VN_ID = "hbm-voice-note", VN_RATE = 16000, VN_MAX_S = 300, VN_MIN_SEG = 0.3;
   // pure state machine (unit tested): idle | starting | recording | paused | sending | sent
   window.__hbmVoiceReduce = function (s0, ev) {
-    const s = Object.assign({ st: "idle", draft: null, err: "", sentIds: [], sending: "", sent: null }, s0 || {});
+    const s = Object.assign({ st: "idle", draft: null, err: "", sentIds: [], sending: "", sent: null, locked: false }, s0 || {});
     const n = Object.assign({}, s, { draft: s.draft ? Object.assign({}, s.draft) : null, sentIds: (s.sentIds || []).slice() });
     const t = ev && ev.t;
     if (t === "press") {
       if (s.st === "idle" || s.st === "sent") {
         n.draft = { id: ev.id || String(Date.now()), tag: ev.tag || "", url: ev.url || "", key: ev.key || "", title: ev.title || "", dur: 0, segs: 0 };
-        n.st = "starting"; n.err = ""; n.sent = null; return n;
+        n.st = "starting"; n.err = ""; n.sent = null; n.locked = false; n.restored = false; return n;
       }
-      if (s.st === "paused" && s.draft) { n.st = "starting"; n.err = ""; return n; }      // resume: same draft, same chat
+      if (s.st === "paused" && s.draft) { n.st = "starting"; n.err = ""; n.locked = false; return n; }      // resume: same draft, same chat
       return s0 || s;
     }
     if (t === "started") { if (s.st !== "starting") return s0 || s; n.st = "recording"; return n; }
-    if (t === "release") {
+    // slide up to lock: "lock" while held inside the lock zone, "unlock" when the held pointer leaves it again
+    if (t === "lock") { if ((s.st !== "starting" && s.st !== "recording") || s.locked) return s0 || s; n.locked = true; return n; }
+    if (t === "unlock") { if (!s.locked || (s.st !== "starting" && s.st !== "recording")) return s0 || s; n.locked = false; return n; }
+    // a mouse release in locked mode keeps recording; only "pause" (the red Pause button) or an unlocked release pauses
+    if (t === "release" || t === "pause") {
       if (s.st !== "starting" && s.st !== "recording") return s0 || s;
+      if (t === "release" && s.locked) return s0 || s;
+      n.locked = false;
       const seg = s.st === "recording" ? Number(ev.seg) || 0 : 0;
       if (seg >= VN_MIN_SEG) { n.draft.dur = Math.round((n.draft.dur + seg) * 1000) / 1000; n.draft.segs += 1; }
       if (n.draft && n.draft.dur > 0) n.st = "paused"; else { n.st = "idle"; n.draft = null; }
@@ -460,13 +475,13 @@
     }
     if (t === "mic_fail") {
       if (s.st !== "starting") return s0 || s;
-      n.err = ev.err || "Microphone error";
+      n.err = ev.err || "Microphone error"; n.locked = false;
       if (n.draft && n.draft.dur > 0) n.st = "paused"; else { n.st = "idle"; n.draft = null; }
       return n;
     }
     if (t === "restart") {
       if (s.st !== "paused" && s.st !== "sent" && s.st !== "idle") return s0 || s;
-      n.st = "idle"; n.draft = null; n.err = ""; n.sending = ""; n.sent = null; return n;
+      n.st = "idle"; n.draft = null; n.err = ""; n.sending = ""; n.sent = null; n.locked = false; n.restored = false; return n;
     }
     if (t === "send") {
       if (s.st !== "paused" || !s.draft || !(s.draft.dur > 0)) return s0 || s;
@@ -478,13 +493,19 @@
       if (s.st !== "sending" || ev.key !== s.sending) return s0 || s;
       n.sentIds.push(s.sending); n.sentIds = n.sentIds.slice(-50);
       n.sent = { dur: s.draft.dur, msgId: ev.msgId || "", name: ev.name || "", url: s.draft.url, tag: s.draft.tag };
-      n.st = "sent"; n.draft = null; n.sending = ""; n.err = ""; return n;
+      n.st = "sent"; n.draft = null; n.sending = ""; n.err = ""; n.restored = false; return n;
     }
     if (t === "send_fail") {
       if (s.st !== "sending" || ev.key !== s.sending) return s0 || s;
       n.st = "paused"; n.sending = ""; n.err = ev.err || "Send failed"; return n;      // the draft stays for a retry
     }
     if (t === "done") { if (s.st !== "sent") return s0 || s; n.st = "idle"; n.sent = null; return n; }
+    // a saved draft of THIS chat comes back after a reload as Paused; "stash" hides a paused draft of another chat
+    if (t === "restore") {
+      if ((s.st !== "idle" && s.st !== "sent") || !ev.draft || !(ev.draft.dur > 0)) return s0 || s;
+      n.st = "paused"; n.draft = Object.assign({}, ev.draft); n.err = ""; n.sent = null; n.locked = false; n.restored = true; return n;
+    }
+    if (t === "stash") { if (s.st !== "paused") return s0 || s; n.st = "idle"; n.draft = null; n.err = ""; n.locked = false; n.restored = false; return n; }
     if (t === "clear_err") { n.err = ""; return n; }
     return s0 || s;
   };
@@ -528,8 +549,23 @@
     }
     return out;
   };
+  // Int16 PCM <-> base64 for the saved draft (pure, unit tested)
+  window.__hbmVoiceB64 = function (i16) {
+    const u = new Uint8Array(i16.buffer, i16.byteOffset, i16.byteLength);
+    let s = "";
+    for (let i = 0; i < u.length; i += 0x8000) s += String.fromCharCode.apply(null, u.subarray(i, i + 0x8000));
+    return btoa(s);
+  };
+  window.__hbmVoiceUnB64 = function (b) {
+    const s = atob(b || ""), u = new Uint8Array(s.length & ~1);
+    for (let i = 0; i < u.length; i++) u[i] = s.charCodeAt(i);
+    return new Int16Array(u.buffer);
+  };
+  window.__hbmVoiceKey = function (tag, url) { return "hbmvn:" + (tag || "") + "|" + String(url || "").split("#")[0]; };
   let vnEnabled = false, vnHost = null, vnS = window.__hbmVoiceReduce(null, {});
   let vnPcm = [], vnLevels = [], vnSeg = null, vnHeld = false, vnTag = "", vnSentUrl = "", vnSentAudio = null, vnDoneT = 0, vnSegLv = 0;
+  let vnLockUi = "", vnPrev = null, vnPrevUrl = "", vnPrevKey = "", vnPrevPlays = 0;
+  let vnSaveQ = Promise.resolve(), vnSavedN = {}, vnLiveT = 0, vnUrlSeen = location.href.split("#")[0], vnRestoring = false, vnSaves = 0, vnSavedInfo = "";
   const VN_CSS = ":host{all:initial}*{box-sizing:border-box;font-family:'Segoe UI',system-ui,sans-serif}" +
     ".wrap{display:flex;flex-direction:column;align-items:flex-end;gap:6px}" +
     ".row{display:flex;align-items:center;gap:10px}" +
@@ -556,11 +592,26 @@
     ".spin{width:16px;height:16px;border-radius:50%;border:2px solid rgba(255,255,255,.25);border-top-color:#9BE15D;animation:vnSpin .8s linear infinite}" +
     "@keyframes vnSpin{to{transform:rotate(360deg)}}" +
     ".err{max-width:300px;background:rgba(127,29,29,.92);color:#fecaca;border:1px solid #ef4444;font-size:12px;line-height:1.35;padding:5px 10px;border-radius:10px}" +
-    ".err[hidden]{display:none}";
+    ".err[hidden]{display:none}" +
+    ".micbox{position:relative;width:56px;height:56px}" +
+    ".lock{position:absolute;left:50%;bottom:66px;transform:translateX(-50%);width:44px;height:64px;border-radius:22px;background:rgba(24,28,40,.94);" +
+    "border:1px solid rgba(255,255,255,.18);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;color:#f2f4f8;" +
+    "box-shadow:0 6px 18px rgba(0,0,0,.3);pointer-events:none;transition:background .12s,transform .12s}" +
+    ".lock[hidden]{display:none}.lock .ico{font-size:18px;line-height:1}.lock .chev{font-size:12px;opacity:.7;line-height:1}" +
+    ".lock.armed{background:#9BE15D;color:#0b1a07;border-color:#9BE15D;transform:translateX(-50%) scale(1.08)}" +
+    ".lockhint{position:absolute;right:52px;top:50%;transform:translateY(-50%);white-space:nowrap;background:#1d2230;color:#f2f4f8;font-size:12px;" +
+    "padding:4px 9px;border-radius:12px;border:1px solid rgba(255,255,255,.12)}" +
+    ".lock.armed .lockhint{background:#14532d;color:#bbf7d0;border-color:#22C55E}" +
+    ".pausebtn{width:56px;height:56px;border-radius:50%;border:0;background:#EF4444;color:#fff;display:flex;flex-direction:column;align-items:center;justify-content:center;" +
+    "cursor:pointer;box-shadow:0 6px 18px rgba(0,0,0,.35);padding:0;gap:1px;font-size:10px;font-weight:600;animation:vnRing 1.2s ease-out infinite}" +
+    ".pausebtn[hidden]{display:none}.pausebtn svg{width:20px;height:20px;pointer-events:none}.pausebtn span{pointer-events:none}.pausebtn:hover{background:#f05a5a}.mic[hidden]{display:none}" +
+    ".pv{background:rgba(255,255,255,.12);color:#fff}.pv:hover{background:rgba(255,255,255,.2)}.pv.on{background:#9BE15D;color:#0b1a07}" +
+    ".tagl{font-size:11px;font-weight:600;color:#fecaca;background:rgba(239,68,68,.18);border-radius:8px;padding:2px 7px}";
   const VN_MIC = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0"/><line x1="12" y1="18" x2="12" y2="21"/></svg>';
   const VN_PLANE = '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M3.4 20.4 21 12 3.4 3.6 3.4 10.2 15 12 3.4 13.8z"/></svg>';
   const VN_RESTART = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7"/><polyline points="3 3 3 9 9 9"/></svg>';
   const VN_PLAY = '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>';
+  const VN_PAUSE = '<svg viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/></svg>';
   function vnEl(sel) { return vnHost && vnHost.shadowRoot ? vnHost.shadowRoot.querySelector(sel) : null; }
   function vnMake() {
     if (vnHost && vnHost.isConnected) return vnHost;
@@ -571,10 +622,14 @@
       const sr = vnHost.attachShadow({ mode: "open" });
       sr.innerHTML = "<style>" + VN_CSS + "</style><div class='wrap'><div class='err' hidden></div><div class='row'>" +
         "<div class='pill' hidden></div>" +
-        "<button class='mic' type='button' aria-label='Hold to record' title='Hold to record'>" + VN_MIC + "<span class='hint'>Hold to record</span></button></div></div>";
+        "<div class='micbox'><div class='lock' hidden><span class='ico'>🔒</span><span class='chev'>⌃</span><span class='lockhint'>Slide up to lock</span></div>" +
+        "<button class='mic' type='button' aria-label='Hold to record' title='Hold to record'>" + VN_MIC + "<span class='hint'>Hold to record</span></button>" +
+        "<button class='pausebtn' type='button' title='Pause' aria-label='Pause' hidden>" + VN_PAUSE + "<span>Pause</span></button></div></div></div>";
       const mic = sr.querySelector(".mic");
       mic.addEventListener("pointerdown", vnPress);
       mic.addEventListener("pointerup", vnRelease);
+      mic.addEventListener("pointermove", vnMove);
+      sr.querySelector(".pausebtn").addEventListener("click", e => { e.preventDefault(); e.stopPropagation(); vnPauseLocked(); });
       mic.addEventListener("pointercancel", vnRelease);
       mic.addEventListener("lostpointercapture", vnRelease);
       mic.addEventListener("mousedown", e => e.preventDefault());
@@ -584,6 +639,7 @@
         if (!b) return;
         e.preventDefault(); e.stopPropagation();
         if (b.classList.contains("send")) vnSend();
+        else if (b.classList.contains("pv")) vnPreviewToggle();
         else if (b.classList.contains("restart")) vnRestart();
         else if (b.classList.contains("play")) vnPlay();
       });
@@ -648,17 +704,29 @@
     vnMake(); vnPlace();
     vnHost.style.display = "block";
     const st = vnS.st, mic = vnEl(".mic"), pill = vnEl(".pill"), err = vnEl(".err"), hint = vnEl(".hint");
+    const recNow = st === "recording" || st === "starting";
+    const lockedFree = recNow && vnS.locked && !vnHeld;               // locked + mouse released: red Pause instead of the mic
+    const lockShow = recNow && vnHeld ? (vnS.locked ? "armed" : "shown") : "";
+    const lk = vnEl(".lock"), pb = vnEl(".pausebtn");
+    if (vnLockUi !== lockShow) {
+      vnLockUi = lockShow;
+      lk.hidden = !lockShow; lk.classList.toggle("armed", lockShow === "armed");
+      lk.querySelector(".lockhint").textContent = lockShow === "armed" ? "Locked" : "Slide up to lock";
+    }
+    mic.hidden = lockedFree; pb.hidden = !lockedFree;
     const hintText = st === "paused" ? "Hold to resume" : "Hold to record";
     mic.classList.toggle("rec", st === "recording" || st === "starting");
     mic.classList.toggle("busy", st === "sending");
     mic.classList.toggle("paused", st === "paused");     // the pill already says "Hold mic to resume" (+ native tooltip)
     if (hint.textContent !== hintText) { hint.textContent = hintText; mic.title = hintText; mic.setAttribute("aria-label", hintText); }
     const t = window.__hbmVoiceFmt(vnTimer());
-    const mode = st === "starting" || st === "recording" ? "rec" : st;
+    const mode = recNow ? (vnS.locked && !vnHeld ? "locked" : "rec") : st;
     if (pill.getAttribute("data-mode") !== mode) {
       pill.setAttribute("data-mode", mode);
       if (mode === "rec") pill.innerHTML = "<div class='col'><div class='top'><span class='dot'></span><canvas></canvas><span class='time'></span></div><span class='sub'>Release to pause</span></div>";
-      else if (mode === "paused") pill.innerHTML = "<div class='col'><div class='top'><span class='tagp'>Paused</span><canvas></canvas><span class='time'></span></div><span class='sub'>Hold mic to resume</span></div>" +
+      else if (mode === "locked") pill.innerHTML = "<div class='col'><div class='top'><span class='dot'></span><span class='tagl'>🔒 Locked</span><canvas></canvas><span class='time'></span></div><span class='sub'>Recording · Pause to stop</span></div>" +
+        "<button class='ib send' type='button' title='Send' aria-label='Send'>" + VN_PLANE + "</button>";
+      else if (mode === "paused") pill.innerHTML = "<div class='col'><div class='top'><span class='tagp'>Paused</span><button class='ib pv' type='button' title='Play' aria-label='Play'>" + VN_PLAY + "</button><canvas></canvas><span class='time'></span></div><span class='sub'>Hold mic to resume</span></div>" +
         "<button class='ib restart' type='button' title='Restart' aria-label='Restart'>" + VN_RESTART + "</button>" +
         "<button class='ib send' type='button' title='Send' aria-label='Send'>" + VN_PLANE + "</button>";
       else if (mode === "sending") pill.innerHTML = "<span class='spin'></span><canvas></canvas><span class='time'></span><span class='sub'>Sending…</span>";
@@ -667,14 +735,23 @@
     }
     pill.hidden = mode === "idle";
     const te = vnEl(".time"); if (te && te.textContent !== t) te.textContent = t;
-    vnDraw(vnLevels, mode === "rec");
+    if (mode === "rec") { const sb = vnEl(".pill .sub"); const sx = vnS.locked ? "Locked" : "Release to pause"; if (sb && sb.textContent !== sx) sb.textContent = sx; }
+    const pv = vnEl(".pill .pv"), playing = vnPreviewPlaying();
+    if (pv && pv.getAttribute("data-on") !== String(playing)) {
+      pv.setAttribute("data-on", String(playing)); pv.classList.toggle("on", playing);
+      pv.innerHTML = playing ? VN_PAUSE : VN_PLAY; pv.title = playing ? "Pause" : "Play"; pv.setAttribute("aria-label", pv.title);
+    }
+    vnDraw(vnLevels, mode === "rec" || mode === "locked");
     if (err.textContent !== (vnS.err || "")) err.textContent = vnS.err || "";
     err.hidden = !vnS.err;
     // state for the Manager's tests (read-only attributes, no audio data)
     const d = vnS.draft || {};
     const a = { "data-state": st, "data-timer": t, "data-dur": String(d.dur || 0), "data-segs": String(d.segs || 0), "data-err": vnS.err || "",
                 "data-tag": d.tag || "", "data-url": d.url || "", "data-sent-name": (vnS.sent && vnS.sent.name) || "",
-                "data-sent-msg": (vnS.sent && vnS.sent.msgId) || "", "data-samples": String(vnPcm.reduce((x, c) => x + c.length, 0)) };
+                "data-sent-msg": (vnS.sent && vnS.sent.msgId) || "", "data-samples": String(vnPcm.reduce((x, c) => x + c.length, 0)),
+                "data-locked": String(!!vnS.locked), "data-lock-ui": lockShow || (lockedFree ? "pausebtn" : ""), "data-preview": playing ? "playing" : "stopped",
+                "data-restored": vnS.restored ? "1" : "", "data-saves": String(vnSaves), "data-saved": vnSavedInfo,
+                "data-prev-cur": vnPrev ? vnPrev.currentTime.toFixed(2) : "0", "data-prev-dur": vnPrev && isFinite(vnPrev.duration) ? vnPrev.duration.toFixed(3) : "0" };
     for (const k in a) if (vnHost.getAttribute(k) !== a[k]) vnHost.setAttribute(k, a[k]);
     return true;
   }
@@ -690,6 +767,7 @@
     if (e.button !== undefined && e.button !== 0) return;
     e.preventDefault(); e.stopPropagation();
     if (!["idle", "paused", "sent"].includes(vnS.st)) return;
+    vnPreviewStop();                                         // resume stops the draft preview
     try { e.currentTarget.setPointerCapture(e.pointerId); } catch (x) {}
     vnHeld = true;
     const first = vnS.st !== "paused";
@@ -704,7 +782,7 @@
     } catch (err) {
       return vnDispatch({ t: "mic_fail", err: window.__hbmVoiceMicErr(err) });
     }
-    if (vnS.st !== "starting" || !vnHeld) {                 // released while the mic was opening: nothing recorded
+    if (vnS.st !== "starting" || (!vnHeld && !vnS.locked)) {   // released (unlocked) while the mic was opening: nothing recorded
       stream.getTracks().forEach(x => x.stop());
       if (vnS.st === "starting") vnDispatch({ t: "release", seg: 0 });
       return;
@@ -719,7 +797,7 @@
       src.connect(an); src.connect(proc); proc.connect(mute); mute.connect(ctx.destination);
       vnSeg = seg;
       vnDispatch({ t: "started" });
-      if (!vnHeld) vnRelease();
+      if (!vnHeld && !vnS.locked) { vnHeld = true; vnRelease(); }
     } catch (err) {
       stream.getTracks().forEach(x => x.stop());
       vnDispatch({ t: "mic_fail", err: "Recorder could not start: " + String((err && err.message) || err).slice(0, 80) });
@@ -741,16 +819,144 @@
     if (e && e.type === "pointerup") { e.preventDefault(); e.stopPropagation(); }
     if (!vnHeld) return;
     vnHeld = false;
+    if (vnS.locked && (vnS.st === "starting" || vnS.st === "recording")) { vnRender(); return; }   // locked: keeps recording
     if (vnS.st === "starting") { if (!vnSeg) vnDispatch({ t: "release", seg: 0 }); return; }
     if (vnS.st !== "recording") return;
+    vnEndSeg("release");
+  }
+  // slide up to lock: the lock zone is the lock target (+ a margin); pointer capture keeps moves coming to the mic
+  window.__hbmVoiceInLock = function (x, y, r) {
+    if (!r || !(r.width > 0)) return false;
+    return x >= r.left - 28 && x <= r.right + 28 && y >= r.top - 70 && y <= r.bottom + 10;
+  };
+  function vnMove(e) {
+    if (!vnHeld || (vnS.st !== "starting" && vnS.st !== "recording")) return;
+    const lk = vnEl(".lock");
+    if (!lk || lk.hidden) return;
+    const inz = window.__hbmVoiceInLock(e.clientX, e.clientY, lk.getBoundingClientRect());
+    if (inz && !vnS.locked) vnDispatch({ t: "lock" });
+    else if (!inz && vnS.locked) vnDispatch({ t: "unlock" });
+  }
+  function vnPauseLocked() {
+    vnHeld = false;
+    if (vnS.st === "starting" && !vnSeg) return vnDispatch({ t: "pause", seg: 0 });
+    if (vnS.st !== "recording") return;
+    vnEndSeg("pause");
+  }
+  function vnEndSeg(kind) {
     const secs = vnStopSeg();
     // the reducer adds exactly what the WAV holds (samples / 16000), so the draft time = the audio length
     const total = vnPcm.reduce((x, c) => x + c.length, 0) / VN_RATE;
     const before = (vnS.draft && vnS.draft.dur) || 0;
-    vnDispatch({ t: "release", seg: secs >= VN_MIN_SEG ? Math.max(0, total - before) : 0 });
+    vnDispatch({ t: kind, seg: secs >= VN_MIN_SEG ? Math.max(0, total - before) : 0 });
+    if (vnS.st === "paused") vnSave();
   }
+  // local preview of the whole paused draft (all segments); nothing leaves the page
+  function vnPreviewPlaying() { return !!(vnPrev && !vnPrev.paused && !vnPrev.ended); }
+  function vnPreviewStop() {
+    if (!vnPrev) return;
+    try { vnPrev.pause(); vnPrev.currentTime = 0; } catch (e) {}
+    vnRender();
+  }
+  function vnPreviewToggle() {
+    if (vnS.st !== "paused" || !vnPcm.length) return;
+    if (vnPreviewPlaying()) { try { vnPrev.pause(); } catch (e) {} return vnRender(); }
+    const key = vnS.draft.id + "." + vnS.draft.segs + "." + vnPcm.length;
+    if (!vnPrev || vnPrevKey !== key) {
+      try { if (vnPrev) vnPrev.pause(); if (vnPrevUrl) URL.revokeObjectURL(vnPrevUrl); } catch (e) {}
+      vnPrevUrl = URL.createObjectURL(new Blob([window.__hbmVoiceWav(vnPcm, VN_RATE)], { type: "audio/wav" }));
+      vnPrev = new Audio(vnPrevUrl); vnPrevKey = key;
+      const re = () => vnRender();
+      vnPrev.addEventListener("play", re); vnPrev.addEventListener("pause", re);
+      vnPrev.addEventListener("ended", () => { try { vnPrev.currentTime = 0; } catch (e) {} vnRender(); });
+    }
+    if (vnPrev.ended) vnPrev.currentTime = 0;
+    vnPrevPlays += 1;
+    vnPrev.play().then(() => vnRender()).catch(err => { vnS = Object.assign({}, vnS, { err: "Preview could not play: " + String((err && err.message) || err).slice(0, 60) }); vnRender(); });
+    vnRender();
+  }
+  window.__hbmVoicePreview = function () {
+    return { has: !!vnPrev, playing: vnPreviewPlaying(), cur: vnPrev ? vnPrev.currentTime : 0, dur: vnPrev ? vnPrev.duration : 0, plays: vnPrevPlays,
+             samples: vnPcm.reduce((x, c) => x + c.length, 0) };
+  };
+  // ---- saved drafts (chrome.storage.local of this profile's bridge extension) ----
+  const vnStore = () => (chrome && chrome.storage && chrome.storage.local) || null;
+  async function vnGet(keys) { const st = vnStore(); if (!st) return {}; return (await st.get(keys)) || {}; }
+  function vnSave(live) {
+    const st = vnStore(), d = vnS.draft;
+    if (!st || !d || !d.url) return vnSaveQ;
+    const dd = Object.assign({}, d), pcm = vnPcm.slice(), lv = vnLevels.slice(-3000).map(x => Math.round(x * 1000) / 1000);
+    vnSaveQ = vnSaveQ.then(async () => {
+      const k = window.__hbmVoiceKey(dd.tag || vnTag, dd.url);
+      const old = (await vnGet(k))[k];
+      if (old && old.id !== dd.id) await vnDrop(k, old);
+      const from = old && old.id === dd.id ? Math.min(vnSavedN[dd.id] || 0, old.nseg || 0) : 0;
+      const o = {};
+      for (let i = from; i < pcm.length; i++) o[k + "#s" + i] = window.__hbmVoiceB64(pcm[i]);
+      const samples = pcm.reduce((x, c) => x + c.length, 0);
+      o[k] = { v: 1, id: dd.id, tag: dd.tag || vnTag, url: dd.url, key: dd.key || "", title: dd.title || "", nseg: pcm.length, samples,
+               dur: Math.round(samples / 16) / 1000, live: live ? live.length : 0, levels: lv, savedAt: Date.now() };
+      if (live) o[k + "#live"] = window.__hbmVoiceB64(live);
+      await st.set(o);
+      if (!live) await st.remove(k + "#live");
+      vnSavedN[dd.id] = pcm.length; vnSaves += 1; vnSavedInfo = pcm.length + "/" + samples + (live ? "+" + live.length : ""); vnRender();
+    }).catch(() => {});
+    return vnSaveQ;
+  }
+  async function vnDrop(k, m) {
+    const st = vnStore(); if (!st) return;
+    const ks = [k, k + "#live"]; for (let i = 0; i < Math.max((m && m.nseg) || 0, 0); i++) ks.push(k + "#s" + i);
+    await st.remove(ks);
+  }
+  function vnClearSaved(d) {
+    if (!d || !d.url) return vnSaveQ;
+    vnSaveQ = vnSaveQ.then(async () => { const k = window.__hbmVoiceKey(d.tag || vnTag, d.url); const m = (await vnGet(k))[k]; await vnDrop(k, m); delete vnSavedN[d.id]; vnSavedInfo = (await vnGet(k))[k] ? "?" : "none"; vnRender(); }).catch(() => {});
+    return vnSaveQ;
+  }
+  async function vnRestore() {
+    if (vnRestoring || !vnStore()) return false;
+    vnRestoring = true;
+    try {
+      const url = location.href.split("#")[0];
+      if (!vnTag) await vnWho();
+      await vnSaveQ;
+      const k = window.__hbmVoiceKey(vnTag, url);
+      const m = (await vnGet(k))[k];
+      if (!m || m.v !== 1 || (vnS.st !== "idle" && vnS.st !== "sent") || location.href.split("#")[0] !== url) return false;
+      const ks = []; for (let i = 0; i < m.nseg; i++) ks.push(k + "#s" + i);
+      if (m.live) ks.push(k + "#live");
+      const got = await vnGet(ks);
+      const pcm = [];
+      for (let i = 0; i < m.nseg; i++) { if (!got[k + "#s" + i]) return false; pcm.push(window.__hbmVoiceUnB64(got[k + "#s" + i])); }
+      const live = m.live && got[k + "#live"] ? window.__hbmVoiceUnB64(got[k + "#live"]) : null;
+      if (live && live.length >= VN_MIN_SEG * VN_RATE) pcm.push(live);
+      const samples = pcm.reduce((x, c) => x + c.length, 0);
+      if (!samples || (vnS.st !== "idle" && vnS.st !== "sent")) return false;
+      vnPcm = pcm; vnLevels = (m.levels || []).slice(); vnSavedN[m.id] = m.nseg; vnSavedInfo = m.nseg + "/" + m.samples + (m.live ? "+" + m.live : "");
+      vnDispatch({ t: "restore", draft: { id: m.id, tag: m.tag || vnTag, url: m.url, key: m.key || "", title: m.title || "", dur: Math.round(samples / 16) / 1000, segs: pcm.length } });
+      if (live) vnSave();                                   // fold the live part into a saved part
+      return true;
+    } catch (e) { return false; } finally { vnRestoring = false; }
+  }
+  function vnUrlCheck() {
+    const u = location.href.split("#")[0];
+    if (u === vnUrlSeen) return;
+    vnUrlSeen = u;
+    if (vnS.st === "paused" && vnS.draft && vnS.draft.url !== u) {        // another chat: hide this chat's draft (it stays saved)
+      vnPreviewStop(); vnPcm = []; vnLevels = []; vnDispatch({ t: "stash" });
+    }
+    if (vnS.st === "idle" || vnS.st === "sent") vnRestore();
+  }
+  window.__hbmVoiceSaved = async function (url) {
+    await vnSaveQ;
+    const k = window.__hbmVoiceKey(vnTag, url || location.href.split("#")[0]);
+    const m = (await vnGet(k))[k];
+    return m ? { id: m.id, nseg: m.nseg, samples: m.samples, dur: m.dur, live: m.live, url: m.url, tag: m.tag } : null;
+  };
   function vnRestart() {
     if (vnS.st !== "paused" && vnS.st !== "sent") return;
+    if (vnS.draft) vnClearSaved(vnS.draft);
+    vnPreviewStop();
     vnPcm = []; vnLevels = [];
     vnDispatch({ t: "restart" });
   }
@@ -764,9 +970,13 @@
         let s = 0; for (let i = 0; i < a.length; i++) { const x = (a[i] - 128) / 128; s += x * x; }
         vnLevels.push(Math.sqrt(s / a.length));
       } catch (e) {}
-      if (vnTimer() >= VN_MAX_S && vnHeld) { vnRelease(); vnS = Object.assign({}, vnS, { err: "Paused at the 5 minute limit: press Send or Restart" }); }
+      if (Date.now() - vnLiveT > 5000 && vnSeg.n / vnSeg.rate >= VN_MIN_SEG) {      // live auto-save while recording / locked
+        vnLiveT = Date.now(); vnSave(window.__hbmVoiceResample(vnSeg.chunks.slice(), vnSeg.rate, VN_RATE));
+      }
+      if (vnTimer() >= VN_MAX_S && (vnHeld || vnS.locked)) { vnPauseLocked(); vnS = Object.assign({}, vnS, { err: "Paused at the 5 minute limit: press Send or Restart" }); }
       vnRender();
     }
+    if (vnPreviewPlaying()) vnRender();                      // preview position for the Play / Pause icon + tests
     if (vnS.st === "sent" && vnDoneT && Date.now() > vnDoneT) { vnDoneT = 0; vnDispatch({ t: "done" }); }
   }
   const vnWait = ms => new Promise(r => setTimeout(r, ms));
@@ -850,12 +1060,15 @@
     return { ok: false, err: "Not confirmed in the chat after 30 s (draft kept; Send again checks the chat first, never twice)" };
   }
   async function vnSend() {
+    if (vnS.st === "recording" && vnS.locked) vnPauseLocked();      // Send in locked mode = stop + send
+    vnPreviewStop();
     if (vnS.st !== "paused" || !vnS.draft || !(vnS.draft.dur > 0)) return;
     const d = Object.assign({}, vnS.draft), key = d.id + "." + d.segs;
     if ((window.__hbmVoiceSending || {})[key]) return;
     vnDispatch({ t: "send" });
     if (vnS.st !== "sending" || vnS.sending !== key) return;
     window.__hbmVoiceSending = Object.assign(window.__hbmVoiceSending || {}, { [key]: Date.now() });
+    await vnSaveQ;                                           // the draft is saved before anything is attached
     const blob = new Blob([window.__hbmVoiceWav(vnPcm, VN_RATE)], { type: "audio/wav" });
     let r;
     try { r = await vnDeliver(d, key, blob); } catch (e) { r = { ok: false, err: "Send failed: " + String((e && e.message) || e).slice(0, 80) }; }
@@ -863,6 +1076,7 @@
     if (r.ok) {
       try { if (vnSentUrl) URL.revokeObjectURL(vnSentUrl); vnSentUrl = URL.createObjectURL(blob); vnSentAudio = new Audio(vnSentUrl); } catch (e) {}
       vnDispatch({ t: "send_ok", key, msgId: r.msgId, name: r.name });
+      vnClearSaved(d);                                         // confirmed in the chat: the saved draft is done
       vnPcm = []; vnDoneT = Date.now() + 12000;
     } else vnDispatch({ t: "send_fail", key, err: r.err });
     try {
@@ -878,7 +1092,8 @@
       chrome.storage.onChanged.addListener((ch, area) => { if (area === "local" && ch.hbm_bot) { vnEnabled = !!ch.hbm_bot.newValue; vnRender(); } });
     }
   } catch (e) {}
-  setTimeout(vnWho, 50);               // after the first hark_state report
+  setTimeout(() => { vnWho().then(() => vnRestore()); }, 50);               // after the first hark_state report; then a saved draft of this chat
+  setInterval(vnUrlCheck, 500);
   setInterval(vnTick, 100);
   setInterval(() => { if (vnEnabled || vnS.st !== "idle") vnRender(); }, 500);
   window.addEventListener("resize", () => vnRender());

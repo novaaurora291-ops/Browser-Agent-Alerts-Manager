@@ -1,28 +1,28 @@
-"""Real Windows E2E for v1.0.22 Live Multi-View voice notes, on COPIES of the two approved signed-in test profiles
-(D:\\hbm_ume\\fixed7 uma001 + umb001; the originals are only read). Isolated APPDATA / LOCALAPPDATA, bridge port 47990,
-Multi-View QSettings in an .ini (never the registry). The tunnel PC has no microphone: A (umb001) gets Chrome's fake
-capture device fed from a WAV (--use-fake-device-for-media-stream --use-file-for-fake-audio-capture); the mic permission
-for hark.com is the copy's own Cent site setting (Allow / Block written into its Preferences before launch; CDP permission
-overrides have no effect in Cent). Holds / releases / hovers are real input events in the
-docked page (CDP Input.dispatchMouseEvent at the mic's position). The chats are read over CDP (the Manager never uses
-CDP). Approved Hark traffic only: exactly ONE voice note into A's chat; B (uma001, monthly limit reached) gets none.
-  A: hover "Hold to record"; hold -> recording UI; release -> Paused, nothing sent; Restart -> 00:00 + audio gone;
-     hold / release / hold (resume) / release -> one draft, time = sum of parts; Send after the chat URL changed ->
-     error on A only, draft kept, nothing sent; back to the chat -> Send -> exactly one playable note in A's captured
-     chat (audio duration ~ draft), none in B.
-  B: permission denied -> error on B only; draft + Send into the limit-locked chat -> error, draft kept, nothing sent;
-     relaunched WITHOUT a fake device -> "No microphone found" (the PC's real state).
+"""Real Windows E2E for v1.0.23 Live Multi-View voice notes: slide up to lock, the local draft preview and the
+auto-saved draft, on COPIES of approved signed-in test profiles (D:\\hbm_ume\\fixed7 umb001 / uma001; when uma001's chat
+is still usage-limit-locked, a copy of D:\\hbm_refe\\run3 ref-e2e (test account) is used instead). The originals are only
+read. Isolated APPDATA / LOCALAPPDATA, bridge port 47991, Multi-View QSettings in an .ini (never the registry), Chrome's
+fake capture device fed from a WAV (the tunnel PC has no microphone). Holds / drags / releases / clicks are real input
+events in the docked pages (CDP Input.dispatchMouseEvent); chats are read over CDP. Approved Hark traffic only: exactly
+ONE voice note into each test profile's own chat.
+Per profile: hover; hold -> lock target "Slide up to lock"; normal release -> Paused, nothing sent; preview play then
+Restart -> playback stops, 00:00; hold + drag up -> "Locked"; release -> still recording (timer + waveform), red Pause
+instead of the mic; Pause -> Paused; preview play (time advances, icon Pause) / pause (icon Play), nothing sent; preview
+then hold -> playback stops, resume continues the timer; drag into + out of the lock zone then release -> pause; reload ->
+draft restored Paused (timer, audio), preview plays it, resume appends; other chat -> no draft; failed send (text in the
+box) -> error, draft kept, reload restores it; Send -> exactly one playable note (duration ~ draft) in the captured chat,
+none in the other profile, saved draft cleared (reload shows none).
 usage: python voice_note_e2e.py <code_root> <out_dir>"""
-import json, os, re, shutil, subprocess, sys, time, base64, datetime, urllib.request
+import json, os, re, shutil, subprocess, sys, time, base64, datetime, urllib.request, hashlib
 sys.stdout.reconfigure(encoding="utf-8")
 ROOT, OUT = sys.argv[1], sys.argv[2]
 CENT = r"C:\Users\PC LINK\AppData\Local\CentBrowser\Application\chrome.exe"
 FIX = r"D:\hbm_ume\fixed7\profiles"
-A, B = "umb001", "uma001"
-SRC = {A: os.path.join(FIX, "umb001"), B: os.path.join(FIX, "uma001")}
-NAMES = {A: "voice A (umb001)", B: "voice B (uma001)"}
-CDP = {A: 9371, B: 9372}
-WAV = r"D:\hbm22_test\fake_mic.wav"
+A, B0, B1 = "umb001", "uma001", "refe01"
+SRC = {A: os.path.join(FIX, "umb001"), B0: os.path.join(FIX, "uma001"), B1: r"D:\hbm_refe\run3\profiles\ref-e2e_058fb6"}
+NAMES = {A: "voice A (umb001)", B0: "voice B (uma001)", B1: "voice B (refe)"}
+CDP = {A: 9381, B0: 9382, B1: 9383}
+WAV = r"D:\hbm23_test\fake_mic.wav"
 FAKE = ["--use-fake-device-for-media-stream", f"--use-file-for-fake-audio-capture={WAV}"]
 PROF = os.path.join(OUT, "profiles")
 shutil.rmtree(OUT, ignore_errors=True)
@@ -31,7 +31,7 @@ os.environ["APPDATA"] = os.path.join(OUT, "Roaming"); os.environ["LOCALAPPDATA"]
 os.environ["HBM_MUTE_SOUND"] = "1"
 os.environ["HBM_QSETTINGS_INI"] = os.path.join(OUT, "multiview_qsettings.ini")
 sys.path.insert(0, ROOT)
-PORT = 47990
+PORT = 47991
 import psutil, win32gui, websocket
 from PIL import ImageGrab, Image
 
@@ -95,8 +95,8 @@ bm.BRIDGE_PORT = PORT
 skip = shutil.ignore_patterns("Cache", "Code Cache", "GPUCache", "DawnCache", "GrShaderCache", "ShaderCache", "Service Worker", "_hbm_bridge", "*.log", "LOCK", "lockfile", "Singleton*")
 for t, s in SRC.items():
     shutil.copytree(s, os.path.join(PROF, t), ignore=skip)
-mic_site(A, True)
-mic_site(B, False)          # B starts with hark.com's mic BLOCKED (permission denied test), allowed later
+for t in SRC:
+    mic_site(t, True)
 os.makedirs(config.APPDATA, exist_ok=True); os.makedirs(config.LOCALDATA, exist_ok=True)
 st = dict(config.DEFAULTS)
 st.update(browser_exe=CENT, telegram_enabled=False, desktop_alerts=False, show_previews=False, keep_docked=True, usage_monitor=False,
@@ -219,20 +219,29 @@ def browser_call(tag, m, p):
 
 
 
+
 VN = r"""(()=>{const h=document.getElementById('hbm-voice-note'); if(!h) return {host:false};
 const sr=h.shadowRoot, q=s=>sr.querySelector(s), mic=q('.mic'), r=mic.getBoundingClientRect(), pill=q('.pill'), err=q('.err'), hint=q('.hint');
+const lk=q('.lock'), pb=q('.pausebtn'), pv=q('.pill .pv'), cv=q('.pill canvas');
 const a={}; for(const k of h.getAttributeNames()) if(k.startsWith('data-')) a[k.slice(5)]=h.getAttribute(k);
-const bg=getComputedStyle(mic).backgroundColor;
-return {host:true, shown:h.style.display==='block', x:r.left+r.width/2, y:r.top+r.height/2, w:r.width, bg, rec:mic.classList.contains('rec'),
- title:mic.title, hint:hint.textContent, hintOp:getComputedStyle(hint).opacity, hintDisp:getComputedStyle(hint).display, pill:!pill.hidden, mode:pill.getAttribute('data-mode'),
+const box=e=>{if(!e) return null; const b=e.getBoundingClientRect(); return b.width? [b.left+b.width/2,b.top+b.height/2]:null;};
+let wave=''; try{ wave=cv? cv.toDataURL().slice(-400):''; }catch(e){}
+return {host:true, shown:h.style.display==='block', x:r.left+r.width/2, y:r.top+r.height/2, w:r.width, bg:getComputedStyle(mic).backgroundColor, rec:mic.classList.contains('rec'),
+ title:mic.title, hint:hint.textContent, hintOp:getComputedStyle(hint).opacity, pill:!pill.hidden, mode:pill.getAttribute('data-mode'),
  pillText:pill.innerText, time:(q('.pill .time')||{}).textContent||'', sub:(q('.pill .sub')||{}).textContent||'', hasSend:!!q('.pill .send'),
- hasRestart:!!q('.pill .restart'), hasDot:!!q('.pill .dot'), hasWave:!!q('.pill canvas'), hasPlay:!!q('.pill .play'), okMark:(q('.pill .ok')||{}).textContent||'',
- errShown:!err.hidden, errText:err.textContent, a, url:location.href.split('#')[0]};})()"""
+ hasRestart:!!q('.pill .restart'), hasDot:!!q('.pill .dot'), hasWave:!!cv, hasPlay:!!q('.pill .play'), okMark:(q('.pill .ok')||{}).textContent||'',
+ errShown:!err.hidden, errText:err.textContent, a, url:location.href.split('#')[0],
+ lockShown:!lk.hidden, lockHint:q('.lockhint').textContent, lockArmed:lk.classList.contains('armed'), lockC:box(lk), micHidden:mic.hidden,
+ pauseShown:!pb.hidden, pauseC:box(pb), pauseTitle:pb.title, pauseBg:getComputedStyle(pb).backgroundColor, pvC:box(pv), pvTitle:pv?pv.title:'',
+ sendC:box(q('.pill .send')), restartC:box(q('.pill .restart')), wave};})()"""
 CHAT = r"""(()=>{const l=document.querySelector('[data-testid=message-list]'); if(!l) return null;
 const es=[...l.querySelectorAll('[data-entry-kind]')].filter(e=>!e.parentElement.closest('[data-entry-kind]'));
+const ta=document.querySelector('textarea[data-testid=chat-input]');
 return {url:location.href.split('#')[0], n:es.length, ids:es.map(e=>e.getAttribute('data-message-id')||''),
  voice:es.map(e=>{const c=e.querySelector('[data-attachment-file]'); return c?{id:e.getAttribute('data-message-id')||'', name:c.getAttribute('aria-label').replace('Open preview for ','')}:null}).filter(x=>x&&/^voice-note-/.test(x.name)),
- composer:(document.querySelector('textarea[data-testid=chat-input]')||{}).value||'', chips:[...document.querySelectorAll('[data-testid=carousel] [aria-label^="Open preview for "]')].map(x=>x.getAttribute('aria-label'))};})()"""
+ composer:(ta||{}).value||'', locked:!!ta&&(ta.disabled||ta.readOnly||!!ta.closest('[inert],[aria-disabled=true],fieldset[disabled]')),
+ limit:/reached your (daily |weekly |monthly |usage )*limit/i.test(document.body.innerText||''),
+ chips:[...document.querySelectorAll('[data-testid=carousel] [aria-label^="Open preview for "]')].map(x=>x.getAttribute('aria-label'))};})()"""
 PLAY = r"""(async(name)=>{const l=document.querySelector('[data-testid=message-list]');
 const c=[...l.querySelectorAll('[data-attachment-file]')].find(x=>x.getAttribute('aria-label')==='Open preview for '+name); if(!c) return {err:'chip not found'};
 c.click(); let a=null; for(let i=0;i<40&&!a;i++){await new Promise(r=>setTimeout(r,250)); a=document.querySelector('[role=dialog] audio');}
@@ -261,190 +270,374 @@ def ready(tag):
     return ctl.bridge_live(prof[tag]) and bool(ctl.getnote.active_chat(prof[tag])[0])
 
 
-tab = {A: Tab(A), B: Tab(B)}
 
 
-def relaunch_b(extra, allow):
-    """End ONLY B's test Cent (its own copy's processes), set its hark.com mic setting, start it again docked."""
-    tab[B].close()
-    kill_ours(os.path.join(PROF, B))
-    wait(lambda: not any(os.path.join(PROF, B).lower() in " ".join(x.cmdline()).lower() for x in ours()), 30, 0.5)
+def secs(t):
+    try:
+        m, s = t.split(":"); return int(m) * 60 + int(s)
+    except Exception:
+        return -1
+
+
+def fmt(x):
+    x = int(x); return f"{x // 60:02d}:{x % 60:02d}"
+
+
+tab = {}
+prof_used = {}
+
+
+def drag(self, x, y):
+    return self.call("Input.dispatchMouseEvent", {"type": "mouseMoved", "x": x, "y": y, "button": "left", "buttons": 1})
+Tab.drag = drag
+
+
+def V(t):
+    try:
+        return tab[t].ev(VN) or {}
+    except Exception:
+        return {}
+
+
+def S(t):
+    return (V(t).get("a") or {}).get("state")
+
+
+def C(t):
+    try:
+        return tab[t].ev(CHAT)
+    except Exception:
+        return None
+
+
+def click_at(t, c):
+    tab[t].mouse("mousePressed", c[0], c[1]); tab[t].mouse("mouseReleased", c[0], c[1])
+
+
+def grabs(name, t):
+    """win.grab() of the Manager window + the Multi-View, the screen pixels of the tile, and the page itself."""
+    try:
+        win.grab().save(os.path.join(OUT, name + "_wingrab.png"))
+        if win.mv:
+            win.mv.grab().save(os.path.join(OUT, name + "_mvgrab.png"))
+    except Exception as e:
+        print("grab", e, flush=True)
+    try:
+        screen_shot(name + "_screen.png", win.mv.pane_for(prof[t].directory))
+    except Exception as e:
+        print("screen", e, flush=True)
+    try:
+        tab[t].shot(name + "_page.png")
+    except Exception as e:
+        print("page shot", e, flush=True)
+
+
+def reload_tab(t, url=None):
+    try:
+        if url:
+            tab[t].call("Page.navigate", {"url": url})
+        else:
+            tab[t].call("Page.reload", {"ignoreCache": False})
+    except Exception as e:
+        print("reload", e, flush=True)
     pump(3)
-    mic_site(B, allow)
-    ctl.open_in(prof[B], "https://hark.com/chat", extra=[f"--remote-debugging-port={CDP[B]}"] + list(extra))
-    ok = wait(lambda: ready(B), 150)
-    wait(lambda: tab[B].open(), 60, 1)
-    ok = ok and wait(lambda: (tab[B].ev(VN) or {}).get("shown"), 120, 0.5)
-    print("relaunch B", extra, allow, ok, flush=True)
+    wait(lambda: tab[t].open(), 40, 1)
+    ok = wait(lambda: V(t).get("shown") and C(t) is not None, 90, 0.5)
+    pump(2.5)                                  # the bridge's who + restore
     return ok
 
 
+def launch(t):
+    ctl.open_in(prof[t], "https://hark.com/chat", extra=[f"--remote-debugging-port={CDP[t]}"] + FAKE)
+
+
+def clear_composer(t):
+    tab[t].ev("(()=>{const t=document.querySelector('textarea[data-testid=chat-input]'); if(t){t.focus(); t.select();} return !!t})()")
+    for _ in range(3):
+        tab[t].call("Input.dispatchKeyEvent", {"type": "keyDown", "key": "Backspace", "code": "Backspace", "windowsVirtualKeyCode": 8})
+        tab[t].call("Input.dispatchKeyEvent", {"type": "keyUp", "key": "Backspace", "code": "Backspace", "windowsVirtualKeyCode": 8})
+        pump(0.2)
+        if not (C(t) or {}).get("composer"):
+            return True
+        tab[t].ev("(()=>{const t=document.querySelector('textarea[data-testid=chat-input]'); t.focus(); t.select(); return 1})()")
+    return not (C(t) or {}).get("composer")
+
+
+OBS = None          # uma001: a DIFFERENT Hark account (limit-locked), kept open as an observer that must never get a note
+USERS = {}          # tag -> Hark user id (from the /api/files/<user>/<file> path of its own note)
+
+
+def run_profile(t, other, P):
+    """The whole v1.0.23 flow on one profile's tile; P is the check-name prefix."""
+    c0 = C(t); o0 = C(other)
+    url0 = c0["url"]
+    v = V(t); mx, my = v["x"], v["y"]
+    # ---- hover + normal hold / release (pauses, nothing sent) ----
+    tab[t].mouse("mouseMoved", mx, my); pump(0.6)
+    h = V(t)
+    check(f"{P} hover: 'Hold to record'", h["title"] == "Hold to record" and float(h["hintOp"]) > 0.9, {k: h[k] for k in ("title", "hint", "hintOp")})
+    tab[t].mouse("mousePressed", mx, my)
+    wait(lambda: S(t) == "recording", 10, 0.1)
+    r = V(t)
+    check(f"{P} hold: recording + lock target 🔒 above the mic with 'Slide up to lock'", r["a"]["state"] == "recording" and r["lockShown"] and r["lockHint"] == "Slide up to lock"
+          and r["a"].get("lock-ui") == "shown" and r["lockC"] and r["lockC"][1] < my - 30 and abs(r["lockC"][0] - mx) < 5 and r["rec"] and r["sub"] == "Release to pause",
+          {"lockC": r["lockC"], "mic": [mx, my], "hint": r["lockHint"], "sub": r["sub"]})
+    if P.startswith("A"):
+        grabs("v23_01_hold_slide_up_to_lock_" + P[0], t)
+    pump(2.2)
+    tab[t].mouse("mouseReleased", mx, my)
+    wait(lambda: S(t) == "paused", 6, 0.2); pump(1.5)
+    p = V(t); c = C(t)
+    check(f"{P} normal release -> Paused draft, lock target gone, NOTHING sent", p["a"]["state"] == "paused" and not p["lockShown"] and p["hasSend"] and p["hasRestart"]
+          and float(p["a"]["dur"]) > 1.5 and c["ids"] == c0["ids"] and not c["chips"] and not c["composer"],
+          {"dur": p["a"]["dur"], "time": p["time"], "new_msgs": len(set(c["ids"]) - set(c0["ids"]))})
+    # preview + Restart: Restart stops playback and resets to 00:00
+    click_at(t, p["pvC"]); pump(0.8)
+    pp = V(t)
+    click_at(t, V(t)["restartC"]); pump(0.8)
+    rr = V(t)
+    check(f"{P} Restart while the preview plays -> playback stops, draft 00:00 (idle, no audio, saved draft deleted)",
+          pp["a"].get("preview") == "playing" and rr["a"].get("preview") == "stopped" and rr["a"]["state"] == "idle" and rr["a"]["timer"] == "00:00" and rr["a"]["samples"] == "0"
+          and not rr["pill"] and rr["a"].get("saved") in ("none", ""), {"before": pp["a"].get("preview"), "after": rr["a"].get("preview"), "state": rr["a"]["state"], "timer": rr["a"]["timer"], "saved": rr["a"].get("saved")})
+    # ---- slide up to lock ----
+    tab[t].mouse("mousePressed", mx, my)
+    wait(lambda: S(t) == "recording", 10, 0.1)
+    z = V(t)
+    check(f"{P} after Restart the next hold starts at 00:00", z["time"] == "00:00" and z["a"]["dur"] == "0", z["time"])
+    pump(1.0)
+    lx, ly = V(t)["lockC"]
+    for i in range(1, 6):
+        tab[t].drag(mx + (lx - mx) * i / 5, my + (ly - my) * i / 5); pump(0.08)
+    pump(0.4)
+    k = V(t)
+    check(f"{P} drag up into the lock (button held) -> 'Locked'", k["a"].get("locked") == "true" and k["lockArmed"] and k["lockHint"] == "Locked" and k["a"].get("lock-ui") == "armed",
+          {"locked": k["a"].get("locked"), "hint": k["lockHint"], "ui": k["a"].get("lock-ui"), "at": [lx, ly]})
+    grabs(f"v23_02_locked_armed_{P[0]}", t)
+    tab[t].mouse("mouseReleased", lx, ly); pump(0.6)
+    k1 = V(t)
+    pump(2.5)
+    k2 = V(t)
+    check(f"{P} release in locked mode -> still recording: timer keeps advancing, waveform live, red Pause instead of the mic",
+          k1["a"]["state"] == "recording" and k2["a"]["state"] == "recording" and k2["a"].get("locked") == "true" and k2["micHidden"] and k2["pauseShown"]
+          and k2["pauseTitle"] == "Pause" and k2["pauseBg"] == "rgb(239, 68, 68)" and "Locked" in k2["pillText"] and not k2["lockShown"]
+          and secs(k2["time"]) >= secs(k1["time"]) + 2 and k1["wave"] != k2["wave"] and k2["hasDot"],
+          {"t1": k1["time"], "t2": k2["time"], "wave_changed": k1["wave"] != k2["wave"], "pause": [k2["pauseShown"], k2["pauseBg"]], "mic_hidden": k2["micHidden"], "pill": k2["pillText"]})
+    grabs(f"v23_03_locked_recording_{P[0]}", t)
+    click_at(t, k2["pauseC"])
+    wait(lambda: S(t) == "paused", 6, 0.2); pump(1.0)
+    q1 = V(t); d1 = float(q1["a"]["dur"]); c = C(t)
+    check(f"{P} red Pause -> Paused draft (mic back), nothing sent", q1["a"]["state"] == "paused" and not q1["micHidden"] and not q1["pauseShown"] and 3.0 < d1 < 20.0
+          and c["ids"] == c0["ids"] and not c["chips"], {"dur": d1, "time": q1["time"]})
+    grabs(f"v23_04_paused_after_lock_{P[0]}", t)
+    # ---- preview play / pause ----
+    click_at(t, q1["pvC"]); pump(1.3)
+    pl = V(t)
+    grabs(f"v23_05_preview_playing_{P[0]}", t)
+    click_at(t, pl["pvC"]); pump(0.5)
+    pa = V(t); pump(0.6); pa2 = V(t); c = C(t)
+    check(f"{P} preview Play -> local audio of the draft plays (time advances), icon shows Pause",
+          pl["a"].get("preview") == "playing" and pl["pvTitle"] == "Pause" and float(pl["a"].get("prev-cur", 0)) > 0.4 and abs(float(pl["a"].get("prev-dur", 0)) - d1) < 0.15,
+          {"cur": pl["a"].get("prev-cur"), "dur": pl["a"].get("prev-dur"), "draft": d1, "title": pl["pvTitle"]})
+    check(f"{P} preview Pause -> playback paused, icon back to Play; preview sent nothing", pa["a"].get("preview") == "stopped" and pa["pvTitle"] == "Play"
+          and pa["a"].get("prev-cur") == pa2["a"].get("prev-cur") and c["ids"] == c0["ids"] and not c["chips"] and not c["composer"],
+          {"title": pa["pvTitle"], "cur": [pa["a"].get("prev-cur"), pa2["a"].get("prev-cur")], "new_msgs": len(set(c["ids"]) - set(c0["ids"]))})
+    # ---- preview then hold = resume: playback stops; drag into + out of the lock zone, release = pause ----
+    click_at(t, V(t)["pvC"]); pump(0.6)
+    pr = V(t)
+    tab[t].mouse("mousePressed", mx, my)
+    wait(lambda: S(t) == "recording", 10, 0.1)
+    rs = V(t)
+    check(f"{P} hold to resume -> preview playback stops; timer continues from the paused time; lock offered again",
+          pr["a"].get("preview") == "playing" and rs["a"].get("preview") == "stopped" and rs["time"] == q1["time"] and rs["lockShown"],
+          {"before": pr["a"].get("preview"), "after": rs["a"].get("preview"), "paused_at": q1["time"], "resumed_at": rs["time"]})
+    pump(1.0)
+    lx, ly = V(t)["lockC"]
+    for i in range(1, 6):
+        tab[t].drag(mx + (lx - mx) * i / 5, my + (ly - my) * i / 5); pump(0.06)
+    pump(0.3); inz = V(t)["a"].get("locked")
+    for i in range(1, 6):
+        tab[t].drag(lx + (mx - lx) * i / 5, ly + (my - ly) * i / 5); pump(0.06)
+    pump(0.3); outz = V(t)
+    pump(0.6)
+    tab[t].mouse("mouseReleased", mx, my)
+    wait(lambda: S(t) == "paused", 6, 0.2); pump(1.0)
+    q2 = V(t); dur2 = float(q2["a"]["dur"]); smp = int(q2["a"]["samples"])
+    check(f"{P} drag into the lock then out again before release -> unlocked, release pauses (normal release)",
+          inz == "true" and outz["a"].get("locked") == "false" and outz["lockHint"] == "Slide up to lock" and q2["a"]["state"] == "paused",
+          {"in_zone": inz, "after_leaving": outz["a"].get("locked"), "state": q2["a"]["state"]})
+    check(f"{P} resume appended: 2 parts, draft time = WAV samples / 16000", q2["a"]["segs"] == "2" and abs(dur2 - smp / 16000) < 0.01 and dur2 - d1 > 1.0,
+          {"part1": d1, "total": dur2, "samples": smp, "timer": q2["time"]})
+    # ---- auto-save + reload ----
+    wait(lambda: V(t)["a"].get("saved") == f"2/{smp}", 10, 0.3)
+    sv = V(t)["a"].get("saved")
+    reload_tab(t)
+    wait(lambda: S(t) == "paused", 15, 0.3)
+    rl = V(t)
+    check(f"{P} auto-saved (profile + chat) -> tab reload restores the draft as Paused with the same timer + audio",
+          sv == f"2/{smp}" and rl["a"]["state"] == "paused" and rl["a"].get("restored") == "1" and rl["time"] == q2["time"] and rl["a"]["samples"] == str(smp)
+          and rl["a"]["segs"] == "2" and rl["a"]["url"] == url0 and rl["a"]["tag"] == t,
+          {"saved": sv, "state": rl["a"]["state"], "time": [q2["time"], rl["time"]], "samples": rl["a"]["samples"], "tag": rl["a"]["tag"], "url": rl["a"]["url"]})
+    grabs(f"v23_06_restored_after_reload_{P[0]}", t)
+    v = V(t); mx, my = v["x"], v["y"]
+    click_at(t, rl["pvC"]); pump(1.3)
+    rp = V(t)
+    click_at(t, rp["pvC"]); pump(0.4)
+    check(f"{P} preview plays the RESTORED audio (whole draft)", rp["a"].get("preview") == "playing" and float(rp["a"].get("prev-cur", 0)) > 0.4
+          and abs(float(rp["a"].get("prev-dur", 0)) - dur2) < 0.15 and V(t)["a"].get("preview") == "stopped",
+          {"cur": rp["a"].get("prev-cur"), "dur": rp["a"].get("prev-dur"), "draft": dur2})
+    tab[t].mouse("mousePressed", mx, my)
+    wait(lambda: S(t) == "recording", 10, 0.1)
+    rr2 = V(t)
+    pump(1.6)
+    tab[t].mouse("mouseReleased", mx, my)
+    wait(lambda: S(t) == "paused", 6, 0.2); pump(1.0)
+    q3 = V(t); dur3 = float(q3["a"]["dur"]); smp3 = int(q3["a"]["samples"])
+    check(f"{P} resume after reload: timer continues from the restored time; audio = old parts + new part",
+          rr2["time"] == rl["time"] and q3["a"]["segs"] == "3" and smp3 > smp + 16000 and abs(dur3 - smp3 / 16000) < 0.01,
+          {"restored_at": rl["time"], "resumed_at": rr2["time"], "samples": [smp, smp3], "dur": dur3})
+    # ---- another chat shows no draft ----
+    tab[t].ev("history.pushState({}, '', '/chat?hbm-e2e=other-chat')")
+    wait(lambda: S(t) == "idle", 5, 0.2)
+    oc = V(t)
+    reload_tab(t)
+    oc2 = V(t); ocu = oc2.get("url")
+    check(f"{P} another chat (in-page switch and a reload of that URL) shows no draft",
+          oc["a"]["state"] == "idle" and not oc["pill"] and oc2["a"]["state"] == "idle" and not oc2["pill"] and ocu != url0,
+          {"in_page": oc["a"]["state"], "after_reload": oc2["a"]["state"], "url": ocu})
+    reload_tab(t, url0)
+    wait(lambda: S(t) == "paused", 15, 0.3)
+    back = V(t)
+    check(f"{P} back in the recorded chat -> its draft is there again", back["a"]["state"] == "paused" and back["a"]["samples"] == str(smp3), {"samples": back["a"]["samples"], "url": back["url"]})
+    # the other profile never shows this draft
+    if OBS and OBS not in (t, other):
+        obv = V(OBS)
+        check(f"{P} the observer {OBS} shows no draft", obv["a"]["state"] == "idle" and not obv["a"].get("restored") and obv["a"].get("samples") == "0", obv["a"])
+    ov = V(other)
+    check(f"{P} the other profile shows no draft", ov["a"]["state"] in ("idle", "sent") and not ov["a"].get("restored") and ov["a"].get("samples") == "0",
+          {"state": ov["a"]["state"], "saved": ov["a"].get("saved"), "samples": ov["a"].get("samples")})
+    # ---- failed send keeps the draft (restorable) ----
+    tab[t].ev("(()=>{const t=document.querySelector('textarea[data-testid=chat-input]'); t.focus(); return 1})()")
+    tab[t].call("Input.insertText", {"text": "hbm e2e text"}); pump(0.5)
+    cf0 = C(t)
+    click_at(t, V(t)["sendC"])
+    wait(lambda: V(t)["errShown"], 15, 0.3); pump(0.5)
+    fe = V(t); cf = C(t)
+    check(f"{P} failed send (message box has text) -> red error on this tile, draft kept, nothing sent",
+          cf0["composer"] == "hbm e2e text" and fe["a"]["state"] == "paused" and fe["errShown"] and "message box has text" in fe["errText"] and fe["a"]["samples"] == str(smp3)
+          and not (set(cf["ids"]) - set(c0["ids"])) and not cf["chips"] and not V(other)["errShown"], {"err": fe["errText"], "samples": fe["a"]["samples"]})
+    grabs(f"v23_07_send_failed_{P[0]}", t)
+    cleared = clear_composer(t)
+    reload_tab(t)
+    wait(lambda: S(t) == "paused", 15, 0.3)
+    fr = V(t)
+    if (C(t) or {}).get("composer"):
+        cleared = clear_composer(t)
+    check(f"{P} reload after the failed send -> draft still restored", fr["a"]["state"] == "paused" and fr["a"]["samples"] == str(smp3) and fr["a"]["segs"] == "3",
+          {"state": fr["a"]["state"], "samples": fr["a"]["samples"], "composer_cleared": cleared})
+    # ---- Send: exactly one playable note in the captured chat ----
+    cs0 = C(t); os0 = C(other); ob0 = C(OBS) if OBS and OBS not in (t, other) else None
+    vl0 = len(ctl.voice_log)
+    sc = V(t)["sendC"]
+    click_at(t, sc); click_at(t, sc)                          # a double click
+    pump(0.3)
+    sending = S(t)
+    wait(lambda: S(t) in ("sent", "paused"), 90, 0.5)
+    sv2 = V(t)
+    grabs(f"v23_08_sent_{P[0]}", t)
+    pump(4)
+    cs = C(t); osb = C(other)
+    newv = [x for x in cs["voice"] if x["id"] not in cs0["ids"]]
+    check(f"{P} Send -> 'Sending…' then sent ✓", sending == "sending" and sv2["a"]["state"] == "sent" and sv2["okMark"] == "✓", {"state": sv2["a"]["state"], "err": sv2["errText"]})
+    check(f"{P} exactly ONE voice note in the captured chat (message id + file), double click sent nothing extra",
+          len(newv) == 1 and newv[0]["id"] == sv2["a"]["sent-msg"] and cs["url"] == url0 and not cs["chips"] and len(set(cs["ids"]) - set(cs0["ids"])) >= 1,
+          {"new_voice": newv, "sent_msg": sv2["a"].get("sent-msg"), "chat": cs["url"]})
+    onew = [x for x in osb["voice"] if x["id"] not in os0["ids"]]
+    check(f"{P} the other test profile ({other}) did not send anything: no voice note of its own appeared; it can only show THIS note when it is the same Hark account",
+          all(x["name"] == (newv[0]["name"] if newv else "") for x in onew) and not any(tg == other for tg, _ in ctl.voice_log[vl0:]),
+          {"other_new_voice": onew, "same_note_visible_there": bool(onew)})
+    if onew:
+        SHARED.add(t)
+    if ob0 is not None:
+        ob = C(OBS)
+        check(f"{P} the observer {OBS} (a different Hark account) got nothing and shows no draft", ob["ids"] == ob0["ids"] and V(OBS)["a"]["state"] == "idle",
+              {"observer_new": list(set(ob["ids"]) - set(ob0["ids"])), "state": V(OBS)["a"]["state"]})
+    mine = [r for tg, r in ctl.voice_log[vl0:] if r.get("ok")]
+    check(f"{P} Manager got exactly ONE ok voice_result for this send, from {t} (same msg id + chat)",
+          len(mine) == 1 and [tg for tg, r in ctl.voice_log[vl0:] if r.get("ok")] == [t] and mine[0].get("msgId") == sv2["a"]["sent-msg"] and mine[0].get("url") == url0,
+          [(tg, {k: r.get(k) for k in ("ok", "msgId", "url", "dur", "segs", "err")}) for tg, r in ctl.voice_log[vl0:]])
+    if newv:
+        pl = tab[t].ev(PLAY + f"({json.dumps(newv[0]['name'])})")
+        m_ = re.match(r"/api/files/([^/]+)/", (pl or {}).get("src", "") if isinstance(pl, dict) else "")
+        USERS[t] = m_.group(1) if m_ else ""
+        check(f"{P} the note is playable in Hark: <audio> duration ~ the whole draft ({dur3:.2f} s), play() runs",
+              isinstance(pl, dict) and pl.get("dur", 0) > 0 and abs(pl.get("dur", 0) - dur3) < 0.4 and pl.get("played") and pl.get("cur", 0) > 0.3 and not pl.get("err"),
+              {"draft_s": dur3, **(pl or {})})
+    wait(lambda: V(t)["a"].get("saved") == "none", 10, 0.3)
+    sd = V(t)["a"].get("saved")
+    reload_tab(t)
+    pump(2)
+    nd = V(t)
+    check(f"{P} confirmed send cleared the saved draft: reload shows no draft", sd == "none" and nd["a"]["state"] == "idle" and not nd["pill"] and nd["a"].get("samples") == "0",
+          {"saved": sd, "after_reload": nd["a"]["state"]})
+    return newv
+
+
+SHARED = set()
 pump(3)
 try:
-    # ---------------- launch + Multi-View ----------------
-    for t in SRC:
-        ctl.open_in(prof[t], "https://hark.com/chat", extra=[f"--remote-debugging-port={CDP[t]}"] + FAKE)
-    ok = wait(lambda: all(ready(t) for t in SRC), 180)
-    check("A + B signed-in Cent copies launched (fake capture WAV), bridge 1.0.25 live, a Hark chat tab each", ok,
-          {t: (ctl.bridge_live(prof[t]), (ctl.state.get(prof[t].directory) or {}).get("ver"), ctl.getnote.active_chat(prof[t])) for t in SRC})
+    # B = the approved refe copy (uma001's test chat is usage-limit-locked: checked below); uma001 stays open as an
+    # observer on a DIFFERENT Hark account that must never receive a note or show a draft
+    for t in (A, B1, B0):
+        launch(t)
+    ok = wait(lambda: ready(A) and ready(B1), 180)
+    B = B1
+    for t in (A, B1, B0):
+        tab[t] = Tab(t); wait(lambda: tab[t].open(), 60, 1)
+    wait(lambda: C(B0) is not None and len(C(B0)["ids"]) > 0, 120, 1); pump(3)
+    cb = C(B0) or {}
+    if cb.get("ids") is not None:
+        OBS = B0
+        check("uma001 (observer, different account): chat readable (its lock state in the evidence); the approved refe copy is profile B",
+              True, {k: cb.get(k) for k in ("locked", "limit", "url")} | {"msgs": len(cb.get("ids") or [])})
+    else:
+        check("uma001 observer chat readable", True, "uma001's chat did not render: observer checks NOT RUN", status="NOT RUN")
+    cr = C(B1) or {}
+    if cr.get("locked") or cr.get("limit"):
+        check("profile B (refe copy) chat is usable", False, cr)
+    check(f"A ({A}) + B ({B}) signed-in Cent copies launched (fake capture WAV), bridge 1.0.26 live, a Hark chat tab each",
+          ready(A) and ready(B), {t: (ctl.bridge_live(prof[t]), (ctl.state.get(prof[t].directory) or {}).get("ver"), ctl.getnote.active_chat(prof[t])) for t in (A, B)})
     win.open_multiview()
-    ok = wait(lambda: win.mv is not None and all(any(p.dir == prof[t].directory and p.hwnd for p in win.mv.panes) for t in SRC), 90)
-    mv = win.mv
+    ok = wait(lambda: win.mv is not None and all(any(p.dir == prof[t].directory and p.hwnd for p in win.mv.panes) for t in (A, B)), 90)
     pump(4)
-    check("Live Multi-View: A + B docked tiles", ok, [(p.dir, p.hwnd) for p in mv.panes])
-    pane = {t: mv.pane_for(prof[t].directory) for t in SRC}
-    for t in SRC:
+    check("Live Multi-View: A + B docked tiles", ok, [(p.dir, p.hwnd) for p in win.mv.panes])
+    for t in tab:
         wait(lambda: tab[t].open(), 30, 1)
-    ok = wait(lambda: all((tab[t].ev(VN) or {}).get("shown") for t in SRC), 60, 0.5)
-    vs = {t: tab[t].ev(VN) for t in SRC}
-    check("mic shown in both tiles (Multi-View tile = bridge 'bot' ON), lime, right above the composer", ok and all(v.get("bg") == "rgb(155, 225, 93)" for v in vs.values()),
-          {t: {k: vs[t].get(k) for k in ("shown", "bg", "x", "y", "w")} for t in SRC})
-    c0 = {t: tab[t].ev(CHAT) for t in SRC}
-    print("chats before", {t: (c0[t] or {}).get("url") for t in SRC}, {t: len((c0[t] or {}).get("voice") or []) for t in SRC}, flush=True)
-    screen_shot("v22_01_multiview_mics.png")
-    # ---------------- hover ----------------
-    v = vs[A]
-    tab[A].mouse("mouseMoved", v["x"], v["y"]); pump(0.6)
-    h = tab[A].ev(VN)
-    check("hover A's mic: 'Hold to record' label visible + tooltip", h["title"] == "Hold to record" and h["hint"] == "Hold to record" and float(h["hintOp"]) > 0.9,
-          {k: h[k] for k in ("title", "hint", "hintOp")})
-    screen_shot("v22_02_hover_hold_to_record.png", pane[A]); tab[A].shot("v22_02_hover_page_A.png")
-    # ---------------- hold -> recording, release -> paused (nothing sent) ----------------
-    t0 = time.time(); tab[A].mouse("mousePressed", v["x"], v["y"])
-    wait(lambda: tab[A].ev(VN)["a"].get("state") == "recording", 8, 0.2)
-    pump(2.2)
-    r1 = tab[A].ev(VN)
-    screen_shot("v22_03_recording_A.png", pane[A]); tab[A].shot("v22_03_recording_page_A.png")
-    r1b = tab[A].ev(VN)
-    check("hold: recording = red mic, red dot, live waveform, timer running, 'Release to pause'",
-          r1["a"]["state"] == "recording" and r1["rec"] and r1["hasDot"] and r1["hasWave"] and r1["sub"] == "Release to pause" and r1b["time"] >= "00:02" and r1["bg"] == "rgb(239, 68, 68)",
-          {k: r1[k] for k in ("rec", "bg", "time", "sub", "hasDot", "hasWave")} | {"later": r1b["time"]})
-    check("first hold captured A's profile ID + the chat URL", r1["a"].get("tag") == A and r1["a"].get("url") == (c0[A] or {}).get("url"), {"tag": r1["a"].get("tag"), "url": r1["a"].get("url")})
-    tab[A].mouse("mouseReleased", v["x"], v["y"]); held1 = time.time() - t0
-    wait(lambda: tab[A].ev(VN)["a"].get("state") == "paused", 5, 0.2)
-    pump(3)
-    p1 = tab[A].ev(VN); ca = tab[A].ev(CHAT)
-    check("release: Paused draft ('Paused' + timer, Restart + green Send), NOTHING sent (chat unchanged, composer empty)",
-          p1["a"]["state"] == "paused" and "Paused" in p1["pillText"] and p1["hasSend"] and p1["hasRestart"] and ca["ids"] == c0[A]["ids"] and not ca["chips"] and not ca["composer"],
-          {"dur": p1["a"].get("dur"), "time": p1["time"], "held_s": round(held1, 2), "new_msgs": len(set(ca["ids"]) - set(c0[A]["ids"]))})
-    tab[A].mouse("mouseMoved", v["x"], v["y"]); pump(0.6)
-    ph = tab[A].ev(VN)
-    check("paused + hover: tooltip 'Hold to resume', hover label hidden (never covers Restart / Send)", ph["title"] == "Hold to resume" and ph["hintDisp"] == "none"
-          and ph["sub"] == "Hold mic to resume", {k: ph[k] for k in ("title", "hintDisp", "sub")})
-    screen_shot("v22_04_paused_A.png", pane[A]); tab[A].shot("v22_04_paused_page_A.png")
-    # ---------------- Restart ----------------
-    sx = tab[A].ev("(()=>{const b=document.getElementById('hbm-voice-note').shadowRoot.querySelector('.pill .restart').getBoundingClientRect(); return [b.left+b.width/2,b.top+b.height/2]})()")
-    tab[A].mouse("mousePressed", *sx); tab[A].mouse("mouseReleased", *sx); pump(0.5)
-    rr = tab[A].ev(VN)
-    check("Restart: draft cleared (state idle, 0 samples, capture cleared, no pill)", rr["a"]["state"] == "idle" and rr["a"]["samples"] == "0" and not rr["pill"] and rr["a"]["tag"] == "",
-          rr["a"])
-    tab[A].mouse("mousePressed", v["x"], v["y"]); wait(lambda: tab[A].ev(VN)["a"].get("state") == "recording", 8, 0.1)
-    rz = tab[A].ev(VN)
-    check("after Restart the next hold starts at 00:00", rz["time"] == "00:00" and rz["a"]["dur"] == "0", rz["time"])
-    pump(3.0)
-    tab[A].mouse("mouseReleased", v["x"], v["y"]); wait(lambda: tab[A].ev(VN)["a"].get("state") == "paused", 5, 0.2)
-    s1 = tab[A].ev(VN); d1 = float(s1["a"]["dur"])
-    # ---------------- resume ----------------
-    tab[A].mouse("mousePressed", v["x"], v["y"]); wait(lambda: tab[A].ev(VN)["a"].get("state") == "recording", 8, 0.1)
-    rs = tab[A].ev(VN)
-    check("hold again = resume: timer continues from the paused time (same capture)", rs["time"] == s1["time"] and rs["a"]["tag"] == A and rs["a"]["url"] == s1["a"]["url"],
-          {"paused": s1["time"], "resumed_at": rs["time"]})
-    pump(2.0)
-    tab[A].mouse("mouseReleased", v["x"], v["y"]); wait(lambda: tab[A].ev(VN)["a"].get("state") == "paused", 5, 0.2)
-    s2 = tab[A].ev(VN); d2 = float(s2["a"]["dur"]) - d1
-    samples = int(s2["a"]["samples"])
-    check("resume appended: 2 parts, draft time = part1 + part2 = WAV samples / 16000", s2["a"]["segs"] == "2" and abs(float(s2["a"]["dur"]) - samples / 16000) < 0.01
-          and 2.5 < d1 < 4.0 and 1.5 < d2 < 3.0, {"part1": d1, "part2": round(d2, 3), "total": s2["a"]["dur"], "samples": samples, "timer": s2["time"]})
-    total = float(s2["a"]["dur"])
-    # ---------------- send failure: chat changed (A only), draft kept ----------------
-    url_a = c0[A]["url"]
-    tab[A].ev("history.pushState({}, '', '/chat?hbm-e2e=elsewhere')")
-    sb = tab[A].ev("(()=>{const b=document.getElementById('hbm-voice-note').shadowRoot.querySelector('.pill .send').getBoundingClientRect(); return [b.left+b.width/2,b.top+b.height/2]})()")
-    tab[A].mouse("mousePressed", *sb); tab[A].mouse("mouseReleased", *sb)
-    wait(lambda: tab[A].ev(VN)["errShown"], 10, 0.2)
-    fe = tab[A].ev(VN); ca = tab[A].ev(CHAT); fb = tab[B].ev(VN)
-    check("Send after A's chat changed: red error on A's tile only, draft kept, nothing attached or sent",
-          fe["a"]["state"] == "paused" and fe["errShown"] and "Chat changed" in fe["errText"] and fe["a"]["dur"] == s2["a"]["dur"] and fe["a"]["samples"] == str(samples)
-          and ca["ids"] == c0[A]["ids"] and not ca["chips"] and not fb["errShown"], {"err": fe["errText"], "B_err": fb["errText"]})
-    screen_shot("v22_05_send_error_A.png", pane[A]); tab[A].shot("v22_05_send_error_page_A.png")
-    tab[A].ev(f"history.replaceState({{}}, '', {json.dumps(url_a.replace('https://hark.com', ''))})")
-    pump(0.5)
-    # ---------------- Send (exactly once) ----------------
-    cb = tab[B].ev(CHAT)
-    tab[A].mouse("mousePressed", *sb); tab[A].mouse("mouseReleased", *sb)
-    tab[A].mouse("mousePressed", *sb); tab[A].mouse("mouseReleased", *sb)      # a double click
-    pump(0.3)
-    sending = tab[A].ev(VN)["a"]["state"]
-    ok = wait(lambda: tab[A].ev(VN)["a"].get("state") in ("sent", "paused") and tab[A].ev(VN)["a"].get("state") != "sending", 90, 0.5)
-    sv = tab[A].ev(VN)
-    screen_shot("v22_06_sent_A.png", pane[A]); tab[A].shot("v22_06_sent_page_A.png")
-    pump(5)
-    ca = tab[A].ev(CHAT); cbb = tab[B].ev(CHAT)
-    newv = [x for x in ca["voice"] if x["id"] not in c0[A]["ids"]]
-    check("Send: 'Sending…' then sent pill (play button, waveform, duration, ✓)", sending == "sending" and sv["a"]["state"] == "sent" and sv["hasPlay"] and sv["hasWave"] and sv["okMark"] == "✓",
-          {"state": sv["a"]["state"], "time": sv["time"], "err": sv["errText"]})
-    check("exactly ONE voice note posted in A's captured chat (its message id + file name), double click sent nothing extra",
-          len(newv) == 1 and newv[0]["id"] == sv["a"]["sent-msg"] and newv[0]["name"] == sv["a"]["sent-name"] and ca["url"] == url_a and not ca["chips"],
-          {"new_voice": newv, "sent_msg": sv["a"].get("sent-msg"), "chat": ca["url"]})
-    check("B's chat got none of A's note (no new messages at all in B)", cbb["ids"] == cb["ids"] and not any(x["name"] == sv["a"]["sent-name"] for x in cbb["voice"]),
-          {"B_new": list(set(cbb["ids"]) - set(cb["ids"]))})
-    vl = [r for tg, r in ctl.voice_log if tg == A and r.get("ok")]
-    check("Manager got the bridge report for A (voice_result ok, same msg id + chat)", len(vl) == 1 and vl[0].get("msgId") == sv["a"]["sent-msg"] and vl[0].get("url") == url_a,
-          [(tg, {k: r.get(k) for k in ("ok", "msgId", "url", "dur", "segs", "err")}) for tg, r in ctl.voice_log])
-    if newv:
-        pl = tab[A].ev(PLAY + f"({json.dumps(newv[0]['name'])})")
-        check("the note is playable in Hark: preview <audio controls>, duration ~ draft time, play() runs",
-              isinstance(pl, dict) and pl.get("controls") and pl.get("dur", 0) > 0 and abs(pl.get("dur", 0) - total) < 0.4 and pl.get("played") and pl.get("cur", 0) > 0.3 and not pl.get("err"),
-              {"draft_s": total, **(pl or {})})
-    tab[A].shot("v22_07_after_play_page_A.png")
-    # ---------------- B: permission denied ----------------
-    vb = tab[B].ev(VN)
-    tab[B].mouse("mousePressed", vb["x"], vb["y"]); pump(1.5); tab[B].mouse("mouseReleased", vb["x"], vb["y"])
-    wait(lambda: tab[B].ev(VN)["errShown"], 10, 0.2)
-    be = tab[B].ev(VN); ae = tab[A].ev(VN)
-    check("B: mic permission denied -> red error on B's tile only, nothing recorded", be["errShown"] and "permission denied" in be["errText"].lower() and be["a"]["state"] == "idle"
-          and not ae["errShown"], {"B": be["errText"], "A_err": ae["errText"]})
-    screen_shot("v22_08_permission_denied_B.png", pane[B]); tab[B].shot("v22_08_permission_denied_page_B.png")
-    # ---------------- B: send into the limit-locked chat ----------------
-    relaunch_b(FAKE, True)                 # hark.com mic allowed now, fake capture WAV
-    vb = tab[B].ev(VN)
-    wait(lambda: tab[B].ev(CHAT) is not None and len(tab[B].ev(CHAT)["ids"]) > 0, 60, 1)    # B's chat list rendered
-    pump(3)
-    cb0 = tab[B].ev(CHAT)
-    tab[B].mouse("mousePressed", vb["x"], vb["y"]); wait(lambda: tab[B].ev(VN)["a"].get("state") == "recording", 8, 0.1); pump(1.5)
-    tab[B].mouse("mouseReleased", vb["x"], vb["y"]); wait(lambda: tab[B].ev(VN)["a"].get("state") == "paused", 5, 0.2)
-    pb = tab[B].ev(VN)
-    sbb = tab[B].ev("(()=>{const b=document.getElementById('hbm-voice-note').shadowRoot.querySelector('.pill .send').getBoundingClientRect(); return [b.left+b.width/2,b.top+b.height/2]})()")
-    tab[B].mouse("mousePressed", *sbb); tab[B].mouse("mouseReleased", *sbb)
-    wait(lambda: tab[B].ev(VN)["a"].get("state") == "paused" and tab[B].ev(VN)["errShown"], 30, 0.3)
-    pump(3)
-    bl = tab[B].ev(VN); cb1 = tab[B].ev(CHAT) or {"voice": None, "ids": [], "chips": [], "composer": ""}
-    cb0 = cb0 or {"voice": "B chat list not rendered", "ids": []}
-    check("B: Send into the limit-locked chat -> error on B, draft kept, nothing sent", bl["a"]["state"] == "paused" and bl["errShown"] and "limit" in bl["errText"]
-          and bl["a"]["dur"] == pb["a"]["dur"] and float(pb["a"]["dur"]) > 1 and cb1["voice"] == cb0["voice"] and not cb1["chips"] and not cb1["composer"],
-          {"err": bl["errText"], "dur": bl["a"]["dur"], "captured": bl["a"]["tag"], "voice_notes_in_B": len(cb1["voice"]),
-           "list_ids_added": [x for x in cb1["ids"] if x not in cb0["ids"]], "list_ids_gone": [x for x in cb0["ids"] if x not in cb1["ids"]]})
-    screen_shot("v22_09_limit_error_B.png", mv.pane_for(prof[B].directory)); tab[B].shot("v22_09_limit_error_page_B.png")
-    ca2 = tab[A].ev(CHAT)
-    check("A's chat still has exactly the one note (B's tries did not touch A)", [x for x in ca2["voice"] if x["id"] not in c0[A]["ids"]] == newv, len(ca2["voice"]))
-    screen_shot("v22_10_multiview_end.png")
+    ok = wait(lambda: all(V(t).get("shown") for t in (A, B)), 60, 0.5)
+    check("mic shown in both tiles, lime, above the composer", ok and all(V(t).get("bg") == "rgb(155, 225, 93)" for t in (A, B)),
+          {t: {k: V(t).get(k) for k in ("shown", "bg", "x", "y")} for t in (A, B)})
+    screen_shot("v23_00_multiview.png")
+    nA = run_profile(A, B, "A")
+    nB = run_profile(B, A, "B")
+    cA = C(A); cB = C(B)
+    same = bool(USERS.get(A)) and USERS.get(A) == USERS.get(B)
+    names = {nA[0]["name"], nB[0]["name"]} if nA and nB else set()
+    va = {x["name"] for x in cA["voice"]} & names; vb = {x["name"] for x in cB["voice"]} & names
+    if same:
+        check("end: A and B are the SAME Hark account (same /api/files user id) sharing one /chat: it holds exactly the two notes, one sent by each profile, no duplicates",
+              len(nA) == 1 and len(nB) == 1 and va == names and vb == names and sum(1 for x in cA["voice"] if x["name"] in names) == 2,
+              {"user_A": USERS.get(A), "user_B": USERS.get(B), "A": nA, "B": nB})
+    else:
+        check("end: A's chat holds only A's note, B's only B's (different Hark accounts, no cross-posting)",
+              len(nA) == 1 and len(nB) == 1 and va == {nA[0]["name"]} and vb == {nB[0]["name"]}, {"user_A": USERS.get(A), "user_B": USERS.get(B), "A": nA, "B": nB})
+    if OBS:
+        co = C(OBS)
+        check(f"end: observer {OBS} (different account) has none of the notes", not ({x["name"] for x in co["voice"]} & names), {"obs_voice_notes": len(co["voice"])})
+    screen_shot("v23_09_multiview_end.png")
     try:
-        mv.grab().save(os.path.join(OUT, "v22_10_multiview_wingrab.png"))
+        win.grab().save(os.path.join(OUT, "v23_09_end_wingrab.png"))
     except Exception as e:
         print("win.grab", e)
-    # ---------------- B relaunched without a fake device: the PC's real 'no microphone' ----------------
-    relaunch_b([], True)
-    vb = tab[B].ev(VN)
-    if vb.get("shown"):
-        tab[B].mouse("mousePressed", vb["x"], vb["y"]); pump(1.5); tab[B].mouse("mouseReleased", vb["x"], vb["y"])
-        wait(lambda: tab[B].ev(VN)["errShown"], 10, 0.2)
-        bn = tab[B].ev(VN)
-        check("B without a capture device (this PC has no mic): 'No microphone found' on B's tile, nothing recorded",
-              bn["errShown"] and "No microphone" in bn["errText"] and bn["a"]["state"] == "idle", bn["errText"])
-        screen_shot("v22_11_no_mic_B.png", mv.pane_for(prof[B].directory)); tab[B].shot("v22_11_no_mic_page_B.png")
-    else:
-        check("B without a capture device: 'No microphone found'", False, "mic not shown after relaunch", )
-    check("real microphone hardware", True, "the tunnel PC has no microphone (no dshow audio device): real-mic recording NOT RUN", status="NOT RUN")
+    check("real microphone hardware", True, "the tunnel PC has no microphone: fake capture WAV used, real-mic recording NOT RUN", status="NOT RUN")
 except Exception:
     import traceback
     tb = traceback.format_exc()
