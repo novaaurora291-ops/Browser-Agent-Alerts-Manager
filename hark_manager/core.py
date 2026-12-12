@@ -2,7 +2,7 @@
 import threading
 import os
 import time
-EXT_VERSION = "1.0.26"   # must equal extension/manifest.json "version"
+EXT_VERSION = "1.0.27"   # must equal extension/manifest.json "version"
 ALERT_GRACE = 15  # an alert Hark no longer shows as waiting (live DOM) is cleared after this many seconds
 
 from PySide6.QtCore import QObject, QTimer, Signal
@@ -1022,7 +1022,8 @@ class Controller(QObject):
         self.voice_log = self.voice_log[-200:]
         url = str(r.get("url") or "").replace("https://hark.com", "")
         if r.get("ok"):
-            log(f"voice note {p.tag}: sent {r.get('name') or '?'} ({float(r.get('dur') or 0):.1f} s, {r.get('segs')} part(s)) "
+            log(f"voice note {p.tag}: sent {r.get('name') or '?'} ({float(r.get('dur') or 0):.1f} s, {r.get('segs')} part(s), "
+                f"{int(r.get('bytes') or 0) / 1048576:.2f} MB, WAV would be {int(r.get('wav_bytes') or 0) / 1048576:.2f} MB) "
                 f"to {url or '?'} msg {r.get('msgId') or '-'}{' (already in chat)' if r.get('already') else ''}")
         else:
             log(f"voice note {p.tag}: NOT sent to {url or '?'}: {str(r.get('err') or '')[:160]}")

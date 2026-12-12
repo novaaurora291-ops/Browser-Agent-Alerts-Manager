@@ -277,6 +277,7 @@ async function runCommands(cmds) {
       } else if (c.type === "bot") {
         // v1.0.18 running bot: ON only while the Manager shows this profile in its Live Multi-View
         await chrome.storage.local.set({ hbm_bot: !!c.on });
+        if (c.on) await injectExisting("tile on");          // the tile's chat must run the current voice UI
       }
     } catch (e) { console.warn("cmd failed", c, e); }
   }
@@ -369,13 +370,20 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 });
 chrome.tabs.onActivated.addListener(() => report().catch(() => {}));
 chrome.tabs.onRemoved.addListener(() => report().catch(() => {}));
-chrome.runtime.onStartup.addListener(() => report().catch(() => {}));
+chrome.runtime.onStartup.addListener(() => { report().catch(() => {}); injectExisting("startup").catch(() => {}); });
 // heartbeat: a profile with no Hark tab still checks in (and picks up Manager commands) every 30 s
 try { chrome.alarms.create("hbm-beat", { periodInMinutes: 0.5 }); chrome.alarms.onAlarm.addListener(a => { if (a.name === "hbm-beat") report().catch(() => {}); }); } catch (e) {}
-async function injectExisting() {
+// v1.0.24: every open Hark tab runs THIS version's content script. After an update / reload Chrome does not put the
+// new content.js into tabs that are already open (their old copy keeps running, orphaned): inject it where no live
+// copy of this version answers. The new copy retires the old one's UI itself. Runs on install / update / reload,
+// browser start and whenever the Manager turns the Multi-View tile on.
+async function injectExisting(why) {
+  const want = chrome.runtime.getManifest().version;
   const tabs = await chrome.tabs.query({ url: "https://hark.com/*" });
   for (const t of tabs) {
-    try { await chrome.scripting.executeScript({ target: { tabId: t.id }, files: ["content.js"] }); } catch (e) {}
+    const r = await chrome.tabs.sendMessage(t.id, { type: "hbm_ping" }).catch(() => null);
+    if (r && r.ver === want) continue;
+    try { await chrome.scripting.executeScript({ target: { tabId: t.id }, files: ["content.js"] }); console.info("[hbm] content.js injected", t.id, why || ""); } catch (e) {}
   }
 }
-chrome.runtime.onInstalled.addListener(() => { injectExisting(); report().catch(() => {}); });
+chrome.runtime.onInstalled.addListener(d => { injectExisting("installed:" + ((d && d.reason) || "")).catch(() => {}); report().catch(() => {}); });

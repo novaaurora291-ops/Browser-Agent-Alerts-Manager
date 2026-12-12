@@ -1,7 +1,44 @@
 // Hark Browser Manager Bridge - content script on hark.com (runs in background tabs too)
 (function () {
   const HBM_VER = chrome.runtime.getManifest().version;
-  if (window.__hbmLoaded === HBM_VER) return; window.__hbmLoaded = HBM_VER;
+  // v1.0.24: one live instance per tab. When the Manager updates the bridge, Chrome reloads the extension and the
+  // service worker injects the new content.js into the open Hark tabs, but the OLD script keeps running there
+  // (orphaned: no extension APIs) and its shadow-DOM UI stays in the page. Older versions (<= 1.0.26) then reused
+  // that old UI (no lock target, old click handlers -> Restart did nothing visible). Now: a same-version guard only
+  // when that instance is still alive, older UI hosts are retired (emptied + renamed, never reused), a
+  // "hbm-bridge-takeover" DOM event stops any older instance from 1.0.27 on, and an orphaned instance stops itself.
+  const HBM_RT = chrome.runtime;
+  const HBM_ID0 = (() => { try { return (HBM_RT && HBM_RT.id) || ""; } catch (e) { return ""; } })();
+  const hbmAliveFn = () => { try { return !HBM_ID0 || !!(HBM_RT && HBM_RT.id); } catch (e) { return false; } };
+  if (window.__hbmLoaded === HBM_VER && typeof window.__hbmAlive === "function" && window.__hbmAlive()) return;
+  const HBM_INST = HBM_VER + ":" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+  window.__hbmLoaded = HBM_VER; window.__hbmAlive = hbmAliveFn; window.__hbmInst = HBM_INST;
+  let hbmDead = false;
+  const hbmTimers = [], hbmStops = [];
+  const hbmEvery = (fn, ms) => { const id = setInterval(() => { if (!hbmDead) fn(); }, ms); hbmTimers.push(id); return id; };
+  function hbmStop(why) {
+    if (hbmDead) return;
+    hbmDead = true;
+    hbmTimers.forEach(clearInterval);
+    hbmStops.forEach(f => { try { f(); } catch (e) {} });
+    try { console.info("[hbm] content " + HBM_INST + " stopped: " + why); document.documentElement.setAttribute("data-hbm-stopped", HBM_INST + " " + why); } catch (e) {}
+  }
+  // UI hosts of any other instance (older ones never set data-inst): emptied and renamed, kept in the page so an old
+  // orphaned script keeps holding its own (now empty, invisible) element instead of grabbing a new one by id
+  const HBM_LEGACY_IDS = ["hbm-voice-note", "hbm-running-bot", "hbm-vnote", "hbm-runbot"];
+  function hbmRetireHosts() {
+    HBM_LEGACY_IDS.forEach(id => document.querySelectorAll("[id='" + id + "']").forEach(h => {
+      if (h.getAttribute("data-inst") === HBM_INST) return;
+      h.id = id + "-retired";
+      try { if (h.shadowRoot) h.shadowRoot.innerHTML = ""; } catch (e) {}
+      h.setAttribute("aria-hidden", "true");
+      h.style.setProperty("pointer-events", "none", "important");
+    }));
+  }
+  window.__hbmRetireHosts = hbmRetireHosts;
+  document.dispatchEvent(new CustomEvent("hbm-bridge-takeover", { detail: HBM_INST }));
+  document.addEventListener("hbm-bridge-takeover", e => { if (e.detail !== HBM_INST) hbmStop("newer bridge script took over"); });
+  hbmRetireHosts();
   function compact(el, depth) {
     if (!el || depth > 14) return null;
     const o = { t: el.tagName.toLowerCase() };
@@ -183,7 +220,7 @@
     if (!force && key === last && (Date.now() - (window.__hbmSent || 0)) < 4000) return; // changes at once, heartbeat every ~4s
     window.__hbmSent = Date.now();
     last = key;
-    try { if (window.__hbmLoaded !== HBM_VER) return; chrome.runtime.sendMessage({ type: "hark_state", state: st }); } catch (e) {}
+    try { if (hbmDead) return; chrome.runtime.sendMessage({ type: "hark_state", state: st }); } catch (e) {}
   }
   // ---- Safe Dispatch: type one prompt into THIS tab's empty composer and confirm a new user message appears ----
   const norm = s => (s || "").replace(/\s+/g, " ").trim();
@@ -274,6 +311,8 @@
     return { status: "unconfirmed", reason: "sent, but no new user message seen in 30 s", via };
   }
   chrome.runtime.onMessage.addListener((msg, _s, send) => {
+    if (hbmDead) return;
+    if (msg && msg.type === "hbm_ping") { send({ ver: HBM_VER, inst: HBM_INST }); return; }
     if (msg && msg.type === "rescan") { last = ""; tick(true); send({ ok: true }); return; }
     if (msg && msg.type === "hbm_send") { hbmSend(msg).then(send).catch(e => send({ status: "unconfirmed", reason: "error: " + e })); return true; }
     if (msg && msg.type === "dump") {
@@ -311,7 +350,7 @@
   // the Manager shows this profile in its Live Multi-View (chrome.storage.local hbm_bot, set by the bridge command
   // "bot"). Fixed + pointer-events:none in its own shadow root: no layout shift, no clicks taken, the chat untouched.
   // CSS transform / opacity animation (compositor, low CPU), inline SVG, nothing fetched.
-  const BOT_ID = "hbm-running-bot";
+  const BOT_ID = "hbm-runbot";          // v1.0.24 (was hbm-running-bot): an old orphaned script never finds this one
   let botEnabled = false, botHost = null, botShown = false, botPosT = 0;
   const botLoadT = Date.now();
   let botLast = { key: "", t: 0 };
@@ -383,8 +422,10 @@
   }
   function botMake() {
     if (botHost && botHost.isConnected) return botHost;
-    botHost = document.getElementById(BOT_ID) || document.createElement("div");
+    hbmRetireHosts();                                 // never reuse another instance's element
+    botHost = document.createElement("div");
     botHost.id = BOT_ID;
+    botHost.setAttribute("data-inst", HBM_INST); botHost.setAttribute("data-ver", HBM_VER);
     botHost.setAttribute("aria-hidden", "true");
     botHost.style.cssText = "position:fixed;top:10px;right:64px;width:44px;height:48px;margin:0;padding:0;border:0;" +
       "pointer-events:none;z-index:2147483646;display:none;contain:layout style;background:transparent";
@@ -400,6 +441,7 @@
     return !!enabled && Array.isArray(reasons) && reasons.length > 0 && !/sign-?in|login/i.test(path || "");
   };
   function botUpdate() {
+    if (hbmDead) return false;
     let reasons = [];
     try { reasons = botEnabled ? botReasons() : []; } catch (e) { reasons = []; }
     const want = window.__hbmBotWant(botEnabled, reasons, location.pathname);
@@ -425,8 +467,9 @@
     }
   } catch (e) {}
   window.__hbmBotSet = function (on) { botEnabled = !!on; return botUpdate(); };     // test hook
-  setInterval(() => { if (botEnabled || botShown) botUpdate(); }, 400);              // hidden within ~0.5 s after idle
-  window.addEventListener("resize", () => { if (botShown) botPlace(); });
+  hbmEvery(() => { if (botEnabled || botShown) botUpdate(); }, 400);              // hidden within ~0.5 s after idle
+  window.addEventListener("resize", () => { if (botShown && !hbmDead) botPlace(); });
+  hbmStops.push(() => { if (botHost) botHost.remove(); botHost = null; botShown = false; });
   // ---- Voice notes (v1.0.22): a lime mic at the bottom right of the chat, above the "Message Hark" box, ONLY while
   // the Manager shows this profile as a Live Multi-View tile (the same hbm_bot flag as the running bot).
   // Hold = record (red mic, live waveform, timer, "Release to pause"); release = a Paused draft (nothing is sent);
@@ -445,7 +488,7 @@
   // Recorded in the page (getUserMedia + Web Audio, 16 kHz mono 16-bit PCM WAV); the mic is released while paused.
   // The profile ID and chat (URL + conversation key) are captured on the FIRST hold of a draft and checked before
   // the send; a draft is sent at most once (send key = draft id + segment count, and a retry first looks in the chat).
-  const VN_ID = "hbm-voice-note", VN_RATE = 16000, VN_MAX_S = 300, VN_MIN_SEG = 0.3;
+  const VN_ID = "hbm-vnote", VN_RATE = 16000, VN_MAX_S = 300, VN_MIN_SEG = 0.3;
   // pure state machine (unit tested): idle | starting | recording | paused | sending | sent
   window.__hbmVoiceReduce = function (s0, ev) {
     const s = Object.assign({ st: "idle", draft: null, err: "", sentIds: [], sending: "", sent: null, locked: false }, s0 || {});
@@ -492,7 +535,7 @@
     if (t === "send_ok") {
       if (s.st !== "sending" || ev.key !== s.sending) return s0 || s;
       n.sentIds.push(s.sending); n.sentIds = n.sentIds.slice(-50);
-      n.sent = { dur: s.draft.dur, msgId: ev.msgId || "", name: ev.name || "", url: s.draft.url, tag: s.draft.tag };
+      n.sent = { dur: s.draft.dur, msgId: ev.msgId || "", name: ev.name || "", url: s.draft.url, tag: s.draft.tag, bytes: Number(ev.bytes) || 0 };
       n.st = "sent"; n.draft = null; n.sending = ""; n.err = ""; n.restored = false; return n;
     }
     if (t === "send_fail") {
@@ -534,6 +577,105 @@
     for (const c of chunks) for (let i = 0; i < c.length; i++, o += 2) v.setInt16(o, c[i], true);
     return buf;
   };
+  // ---- v1.0.24: compressed voice notes. The draft stays 16 kHz PCM (resume / restore / preview unchanged); at Send
+  // the whole draft is encoded to Opus (WebCodecs AudioEncoder, 16 kHz mono, 32 kbps, voip / voice signal, 20 ms
+  // frames) and muxed into an Ogg Opus file (.ogg, audio/ogg) that Hark takes and its preview plays. ~0.75 MB for
+  // 3 minutes instead of 6.1 MB WAV. No encoder (or an encode error / Hark refusing the file) -> the WAV as before.
+  const VN_OPUS = { codec: "opus", sampleRate: 16000, numberOfChannels: 1, bitrate: 32000,
+                    opus: { application: "voip", signal: "voice", frameDuration: 20000, complexity: 9 } };
+  window.__hbmOggCrc = (function () {
+    const T = new Uint32Array(256);
+    for (let i = 0; i < 256; i++) { let r = i << 24; for (let j = 0; j < 8; j++) r = (r & 0x80000000) ? ((r << 1) ^ 0x04c11db7) : (r << 1); T[i] = r >>> 0; }
+    return function (b) { let c = 0; for (let i = 0; i < b.length; i++) c = ((c << 8) ^ T[((c >>> 24) ^ b[i]) & 255]) >>> 0; return c >>> 0; };
+  })();
+  // packets: [{data: Uint8Array, samples48}], opts: {rate, preSkip, total48 (real audio length at 48 kHz), serial}
+  // -> Uint8Array of a complete Ogg Opus stream (OpusHead, OpusTags, audio pages of <= 50 packets, EOS). Pure.
+  window.__hbmOggOpus = function (packets, opts) {
+    const o = Object.assign({ rate: 16000, preSkip: 312, total48: 0, serial: 0x48424d31 }, opts || {});
+    const chunks = []; let seq = 0;
+    const page = (pk, granule, flags) => {
+      const lace = [];
+      for (const p of pk) { let n = p.length; while (n >= 255) { lace.push(255); n -= 255; } lace.push(n); }
+      const body = pk.reduce((a, p) => a + p.length, 0);
+      const b = new Uint8Array(27 + lace.length + body), v = new DataView(b.buffer);
+      b.set([79, 103, 103, 83], 0); b[4] = 0; b[5] = flags;
+      v.setUint32(6, granule % 4294967296, true); v.setUint32(10, Math.floor(granule / 4294967296), true);
+      v.setUint32(14, o.serial, true); v.setUint32(18, seq++, true); v.setUint32(22, 0, true); b[26] = lace.length;
+      b.set(lace, 27); let off = 27 + lace.length; for (const p of pk) { b.set(p, off); off += p.length; }
+      v.setUint32(22, window.__hbmOggCrc(b), true);
+      chunks.push(b);
+    };
+    const head = new Uint8Array(19), hv = new DataView(head.buffer);
+    head.set([79, 112, 117, 115, 72, 101, 97, 100], 0); head[8] = 1; head[9] = 1;
+    hv.setUint16(10, o.preSkip, true); hv.setUint32(12, o.rate, true); hv.setInt16(16, 0, true); head[18] = 0;
+    page([head], 0, 2);
+    const vendor = "Hark Browser Manager", tags = new Uint8Array(8 + 4 + vendor.length + 4), tv = new DataView(tags.buffer);
+    tags.set([79, 112, 117, 115, 84, 97, 103, 115], 0); tv.setUint32(8, vendor.length, true);
+    for (let i = 0; i < vendor.length; i++) tags[12 + i] = vendor.charCodeAt(i);
+    tv.setUint32(12 + vendor.length, 0, true);
+    page([tags], 0, 0);
+    const end = o.preSkip + (o.total48 || packets.reduce((a, p) => a + p.samples48, 0));
+    let g = o.preSkip;
+    for (let i = 0; i < packets.length; i += 50) {
+      const grp = packets.slice(i, i + 50);
+      g += grp.reduce((a, p) => a + p.samples48, 0);
+      const last = i + 50 >= packets.length;
+      page(grp.map(p => p.data), last ? end : Math.min(g, end), last ? 4 : 0);
+    }
+    if (!packets.length) page([], end, 4);
+    const out = new Uint8Array(chunks.reduce((a, c) => a + c.length, 0)); let off = 0;
+    for (const c of chunks) { out.set(c, off); off += c.length; }
+    return out;
+  };
+  // size shown in the pill: "0.73 MB" / "1.2 MB" (pure, unit tested)
+  window.__hbmVoiceSize = function (bytes) {
+    const mb = (Number(bytes) || 0) / 1048576;
+    if (mb <= 0) return "0.00 MB";
+    return (mb < 1 ? mb.toFixed(2) : mb < 10 ? mb.toFixed(1) : Math.round(mb).toString()) + " MB";
+  };
+  // estimated file size of a draft of `sec` seconds: Opus (+ Ogg overhead), or the 16 kHz WAV (pure)
+  window.__hbmVoiceEst = function (sec, opus) {
+    sec = Math.max(0, Number(sec) || 0);
+    // Opus at 32 kbps VBR, voip / voice: measured ~25 kbps on speech (3:23 -> 643769 B), so ~3200 B/s + headers
+    return opus ? Math.round(sec * 3200 + 120) : 44 + Math.round(sec * VN_RATE) * 2;
+  };
+  let vnOpusOk = null;                                   // null = unknown yet, then true / false (AudioEncoder support)
+  try {
+    if (typeof AudioEncoder === "function") AudioEncoder.isConfigSupported(VN_OPUS).then(r => { vnOpusOk = !!(r && r.supported); }).catch(() => { vnOpusOk = false; });
+    else vnOpusOk = false;
+  } catch (e) { vnOpusOk = false; }
+  async function vnEncodeOpus(chunks) {
+    if (typeof AudioEncoder !== "function") throw new Error("no AudioEncoder");
+    const total = chunks.reduce((a, c) => a + c.length, 0);
+    if (!total) throw new Error("empty draft");
+    const pk = []; let preSkip = 312, err = null;
+    const enc = new AudioEncoder({
+      output: (chunk, meta) => {
+        const b = new Uint8Array(chunk.byteLength); chunk.copyTo(b);
+        pk.push({ data: b, samples48: Math.max(1, Math.round((chunk.duration || 20000) * 48 / 1000)) });
+        const d = meta && meta.decoderConfig && meta.decoderConfig.description;
+        if (d) { try { const u = new Uint8Array(d.buffer ? d.buffer.slice(d.byteOffset || 0, (d.byteOffset || 0) + d.byteLength) : d);
+          if (u.length >= 12 && String.fromCharCode.apply(null, u.slice(0, 8)) === "OpusHead") preSkip = u[10] | (u[11] << 8); } catch (e) {} }
+      },
+      error: e => { err = e; } });
+    enc.configure(VN_OPUS);
+    let ts = 0;
+    for (const c of chunks) {
+      for (let i = 0; i < c.length; i += VN_RATE) {
+        const n = Math.min(VN_RATE, c.length - i), f = new Float32Array(n);
+        for (let k = 0; k < n; k++) f[k] = c[i + k] / 32768;
+        const ad = new AudioData({ format: "f32", sampleRate: VN_RATE, numberOfFrames: n, numberOfChannels: 1, timestamp: Math.round(ts * 1e6 / VN_RATE), data: f });
+        enc.encode(ad); ad.close(); ts += n;
+        if (err) throw err;
+      }
+      await vnWait(0);                                    // keep the page responsive on long drafts
+    }
+    await enc.flush(); enc.close();
+    if (err) throw err;
+    if (!pk.length) throw new Error("encoder gave no packets");
+    const ogg = window.__hbmOggOpus(pk, { rate: VN_RATE, preSkip, total48: total * 3 });
+    return new Blob([ogg], { type: "audio/ogg" });
+  }
   // float chunks at the context rate -> Int16 at 16 kHz (box average; pure, unit tested)
   window.__hbmVoiceResample = function (chunks, from, to) {
     to = to || VN_RATE;
@@ -564,6 +706,7 @@
   window.__hbmVoiceKey = function (tag, url) { return "hbmvn:" + (tag || "") + "|" + String(url || "").split("#")[0]; };
   let vnEnabled = false, vnHost = null, vnS = window.__hbmVoiceReduce(null, {});
   let vnPcm = [], vnLevels = [], vnSeg = null, vnHeld = false, vnTag = "", vnSentUrl = "", vnSentAudio = null, vnDoneT = 0, vnSegLv = 0;
+  let vnSendSub = "", vnEncErr = "", vnBtnEv = "";
   let vnLockUi = "", vnPrev = null, vnPrevUrl = "", vnPrevKey = "", vnPrevPlays = 0;
   let vnSaveQ = Promise.resolve(), vnSavedN = {}, vnLiveT = 0, vnUrlSeen = location.href.split("#")[0], vnRestoring = false, vnSaves = 0, vnSavedInfo = "";
   const VN_CSS = ":host{all:initial}*{box-sizing:border-box;font-family:'Segoe UI',system-ui,sans-serif}" +
@@ -583,7 +726,7 @@
     ".pill[hidden]{display:none}.col{display:flex;flex-direction:column;align-items:center;gap:2px}" +
     ".top{display:flex;align-items:center;gap:10px}.dot{width:10px;height:10px;border-radius:50%;background:#EF4444;animation:vnBlink 1s infinite}" +
     "@keyframes vnBlink{50%{opacity:.25}}canvas{width:92px;height:26px;display:block}" +
-    ".time{font-size:14px;font-variant-numeric:tabular-nums;letter-spacing:.3px}.sub{font-size:11px;color:#c7ccd8}" +
+    ".time{font-size:14px;font-variant-numeric:tabular-nums;letter-spacing:.3px}.size{font-size:11px;color:#c7ccd8;font-variant-numeric:tabular-nums;white-space:nowrap}.sub{font-size:11px;color:#c7ccd8}" +
     ".tagp{font-size:11px;font-weight:600;color:#ffd37a;background:rgba(255,211,122,.12);border-radius:8px;padding:2px 7px}" +
     ".ib{width:32px;height:32px;border-radius:50%;border:0;display:flex;align-items:center;justify-content:center;cursor:pointer;padding:0}" +
     ".ib svg{width:17px;height:17px;pointer-events:none}.restart{background:rgba(255,255,255,.1);color:#e6e9f0}.restart:hover{background:rgba(255,255,255,.18)}" +
@@ -615,8 +758,10 @@
   function vnEl(sel) { return vnHost && vnHost.shadowRoot ? vnHost.shadowRoot.querySelector(sel) : null; }
   function vnMake() {
     if (vnHost && vnHost.isConnected) return vnHost;
-    vnHost = document.getElementById(VN_ID) || document.createElement("div");
+    hbmRetireHosts();                                 // an older script's UI (old markup + old click handlers) is never reused
+    vnHost = document.createElement("div");
     vnHost.id = VN_ID;
+    vnHost.setAttribute("data-inst", HBM_INST); vnHost.setAttribute("data-ver", HBM_VER);
     vnHost.style.cssText = "position:fixed;right:24px;bottom:110px;z-index:2147483645;display:none;margin:0;padding:0;border:0;background:transparent";
     if (!vnHost.shadowRoot) {
       const sr = vnHost.attachShadow({ mode: "open" });
@@ -634,14 +779,34 @@
       mic.addEventListener("lostpointercapture", vnRelease);
       mic.addEventListener("mousedown", e => e.preventDefault());
       mic.addEventListener("contextmenu", e => e.preventDefault());
-      sr.querySelector(".pill").addEventListener("click", e => {
-        const b = e.target.closest && e.target.closest("button");
-        if (!b) return;
-        e.preventDefault(); e.stopPropagation();
+      // v1.0.24: the pill buttons act on the PRESS (pointerdown), not only on "click": in a docked Cent tile the first
+      // press after a focus change can lose its pointerup / get a pointercancel (window activation), and then no
+      // "click" ever fires, which looked like a dead Restart. A click (keyboard, or a press that was not seen) still works;
+      // a click right after a handled press is the same press and is ignored.
+      const pill = sr.querySelector(".pill");
+      let pressAt = 0;
+      const act = b => {
         if (b.classList.contains("send")) vnSend();
         else if (b.classList.contains("pv")) vnPreviewToggle();
         else if (b.classList.contains("restart")) vnRestart();
         else if (b.classList.contains("play")) vnPlay();
+      };
+      const note = (b, t) => { try { vnBtnEv = (vnBtnEv + " " + (b.className.replace("ib ", "") + ":" + t)).slice(-160); } catch (x) {} };
+      pill.addEventListener("pointerdown", e => {
+        const b = e.target.closest && e.target.closest("button");
+        if (!b || (e.button !== undefined && e.button !== 0)) return;
+        e.preventDefault(); e.stopPropagation();
+        note(b, "down"); pressAt = Date.now();
+        act(b);
+      });
+      ["pointerup", "pointercancel"].forEach(t => pill.addEventListener(t, e => { const b = e.target.closest && e.target.closest("button"); if (b) note(b, t.slice(7)); }));
+      pill.addEventListener("click", e => {
+        const b = e.target.closest && e.target.closest("button");
+        if (!b) return;
+        e.preventDefault(); e.stopPropagation();
+        note(b, "click");
+        if (Date.now() - pressAt < 1500) return;                                   // the press already did it
+        act(b);
       });
     }
     if (!vnHost.isConnected) document.documentElement.appendChild(vnHost);
@@ -691,6 +856,12 @@
       g.fillRect(i * bw + bw * 0.25, (h * k - bh) / 2, bw * 0.5, bh);
     });
   }
+  function vnTimerExact() {
+    if (vnS.st === "sent" && vnS.sent) return vnS.sent.dur;
+    let t = vnS.draft ? vnS.draft.dur : 0;
+    if ((vnS.st === "recording" || vnS.st === "starting") && vnSeg) t += vnSeg.n / vnSeg.rate;
+    return t;
+  }
   function vnTimer() {
     const d = vnS.draft;
     let t = d ? d.dur : 0;
@@ -699,6 +870,7 @@
     return t;
   }
   function vnRender() {
+    if (hbmDead) return false;                         // a stopped copy never draws (or retires the live copy's UI)
     const want = window.__hbmVoiceWant(vnEnabled, vnS.st, location.pathname, !!document.querySelector("textarea[data-testid=chat-input]"));
     if (!want) { if (vnHost) vnHost.style.display = "none"; return false; }
     vnMake(); vnPlace();
@@ -723,18 +895,24 @@
     const mode = recNow ? (vnS.locked && !vnHeld ? "locked" : "rec") : st;
     if (pill.getAttribute("data-mode") !== mode) {
       pill.setAttribute("data-mode", mode);
-      if (mode === "rec") pill.innerHTML = "<div class='col'><div class='top'><span class='dot'></span><canvas></canvas><span class='time'></span></div><span class='sub'>Release to pause</span></div>";
-      else if (mode === "locked") pill.innerHTML = "<div class='col'><div class='top'><span class='dot'></span><span class='tagl'>🔒 Locked</span><canvas></canvas><span class='time'></span></div><span class='sub'>Recording · Pause to stop</span></div>" +
+      if (mode === "rec") pill.innerHTML = "<div class='col'><div class='top'><span class='dot'></span><canvas></canvas><span class='time'></span><span class='size'></span></div><span class='sub'>Release to pause</span></div>";
+      else if (mode === "locked") pill.innerHTML = "<div class='col'><div class='top'><span class='dot'></span><span class='tagl'>🔒 Locked</span><canvas></canvas><span class='time'></span><span class='size'></span></div><span class='sub'>Recording · Pause to stop</span></div>" +
         "<button class='ib send' type='button' title='Send' aria-label='Send'>" + VN_PLANE + "</button>";
-      else if (mode === "paused") pill.innerHTML = "<div class='col'><div class='top'><span class='tagp'>Paused</span><button class='ib pv' type='button' title='Play' aria-label='Play'>" + VN_PLAY + "</button><canvas></canvas><span class='time'></span></div><span class='sub'>Hold mic to resume</span></div>" +
+      else if (mode === "paused") pill.innerHTML = "<div class='col'><div class='top'><span class='tagp'>Paused</span><button class='ib pv' type='button' title='Play' aria-label='Play'>" + VN_PLAY + "</button><canvas></canvas><span class='time'></span><span class='size'></span></div><span class='sub'>Hold mic to resume</span></div>" +
         "<button class='ib restart' type='button' title='Restart' aria-label='Restart'>" + VN_RESTART + "</button>" +
         "<button class='ib send' type='button' title='Send' aria-label='Send'>" + VN_PLANE + "</button>";
-      else if (mode === "sending") pill.innerHTML = "<span class='spin'></span><canvas></canvas><span class='time'></span><span class='sub'>Sending…</span>";
-      else if (mode === "sent") pill.innerHTML = "<button class='ib play' type='button' title='Play' aria-label='Play'>" + VN_PLAY + "</button><canvas></canvas><span class='time'></span><span class='ok' title='Sent'>✓</span>";
+      else if (mode === "sending") pill.innerHTML = "<span class='spin'></span><canvas></canvas><span class='time'></span><span class='size'></span><span class='sub'>Sending…</span>";
+      else if (mode === "sent") pill.innerHTML = "<button class='ib play' type='button' title='Play' aria-label='Play'>" + VN_PLAY + "</button><canvas></canvas><span class='time'></span><span class='size'></span><span class='ok' title='Sent'>✓</span>";
       else pill.innerHTML = "";
     }
     pill.hidden = mode === "idle";
     const te = vnEl(".time"); if (te && te.textContent !== t) te.textContent = t;
+    // v1.0.24 size: the sent file's real size; otherwise the estimate of the file Send makes (Opus, or WAV fallback)
+    const opus = vnOpusOk !== false && !window.__hbmVoiceNoOpus;
+    const bytes = st === "sent" && vnS.sent && vnS.sent.bytes ? vnS.sent.bytes : window.__hbmVoiceEst(vnTimerExact(), opus);
+    const sz = (st === "sent" && vnS.sent && vnS.sent.bytes ? "" : "≈") + window.__hbmVoiceSize(bytes);
+    const se = vnEl(".pill .size"); if (se && se.textContent !== sz) { se.textContent = sz; se.title = (opus ? "Opus voice (compressed)" : "WAV") + " · " + sz; }
+    if (mode === "sending") { const sb = vnEl(".pill .sub"); const sx = vnSendSub || "Sending…"; if (sb && sb.textContent !== sx) sb.textContent = sx; }
     if (mode === "rec") { const sb = vnEl(".pill .sub"); const sx = vnS.locked ? "Locked" : "Release to pause"; if (sb && sb.textContent !== sx) sb.textContent = sx; }
     const pv = vnEl(".pill .pv"), playing = vnPreviewPlaying();
     if (pv && pv.getAttribute("data-on") !== String(playing)) {
@@ -750,7 +928,8 @@
                 "data-tag": d.tag || "", "data-url": d.url || "", "data-sent-name": (vnS.sent && vnS.sent.name) || "",
                 "data-sent-msg": (vnS.sent && vnS.sent.msgId) || "", "data-samples": String(vnPcm.reduce((x, c) => x + c.length, 0)),
                 "data-locked": String(!!vnS.locked), "data-lock-ui": lockShow || (lockedFree ? "pausebtn" : ""), "data-preview": playing ? "playing" : "stopped",
-                "data-restored": vnS.restored ? "1" : "", "data-saves": String(vnSaves), "data-saved": vnSavedInfo,
+                "data-restored": vnS.restored ? "1" : "", "data-size": (vnEl(".pill .size") || {}).textContent || "", "data-bytes": String(bytes),
+                "data-sending": vnSendSub || "", "data-btn-ev": vnBtnEv, "data-opus": String(vnOpusOk), "data-saves": String(vnSaves), "data-saved": vnSavedInfo,
                 "data-prev-cur": vnPrev ? vnPrev.currentTime.toFixed(2) : "0", "data-prev-dur": vnPrev && isFinite(vnPrev.duration) ? vnPrev.duration.toFixed(3) : "0" };
     for (const k in a) if (vnHost.getAttribute(k) !== a[k]) vnHost.setAttribute(k, a[k]);
     return true;
@@ -996,15 +1175,76 @@
     const b = Array.from(document.querySelectorAll("button[aria-label]")).find(x => x.getAttribute("aria-label") === "Remove " + name);
     if (b) b.click();
   }
-  // attach + send + confirm in THIS tab; {ok, msgId, name} or {ok:false, err}
-  async function vnDeliver(d, key, blob) {
-    const name = "voice-note-" + d.id + "-" + d.segs + ".wav";
+  // a voice note of this draft (any format) already in the chat: an earlier try that went out (never send twice)
+  function vnPosted(d) {
+    const base = "voice-note-" + d.id + "-" + d.segs + ".";
+    const list = document.querySelector("[data-testid=message-list]");
+    if (!list) return null;
+    for (const e of Array.from(list.querySelectorAll("[data-entry-kind]"))) {
+      const c = Array.from(e.querySelectorAll("[data-attachment-file]")).find(x => (x.getAttribute("aria-label") || "").startsWith("Open preview for " + base));
+      if (c) return { e, name: c.getAttribute("aria-label").replace("Open preview for ", "") };
+    }
+    return null;
+  }
+  function vnStopBtn(root) {
+    return Array.from((root || document).querySelectorAll("button[aria-label]")).find(b => /^stop( generating| run| task)?$/i.test(b.getAttribute("aria-label") || "") && shown(b)) || null;
+  }
+  function vnStatus(txt) { vnSendSub = txt || ""; vnRender(); }
+  const VN_BUSY = "Hark is busy: the agent is still running. Wait for it to finish, then press Send (draft kept)";
+  // Hark's upload, read with a PerformanceObserver (never the resource-timing buffer: it is full after a few seconds
+  // in a long-open tab, so the old check missed the upload and pressed Send while the file was still uploading):
+  // POST /api/files/upload/<user>/presign -> PUT of the file itself (its URL carries the file name) -> .../finalize
+  function vnUploadWatch(name, t0) {
+    const w = { presign: 0, put: 0, fin: 0, err: "", po: null };
+    const enc = encodeURIComponent(name), seen = e => {
+      if (e.startTime < t0 - 5) return;
+      const u = e.name || "", st = e.responseStatus || 0;
+      if (/\/api\/files\/upload\/[^/]+\/presign/.test(u)) { w.presign = st || 200; if (st >= 400) w.err = "Upload failed: Hark refused the file (HTTP " + st + ")"; }
+      else if ((u.includes(enc) || u.includes(name)) && /^(xmlhttprequest|fetch)$/.test(e.initiatorType)) { w.put = st || 200; if (st >= 400) w.err = "Upload failed: the file upload returned HTTP " + st; }
+      else if (/\/api\/files\/.+\/finalize/.test(u) && (w.put || w.presign)) { w.fin = st || 200; if (st >= 400) w.err = "Upload failed: Hark could not finish the upload (HTTP " + st + ")"; }
+    };
+    try { w.po = new PerformanceObserver(l => l.getEntries().forEach(seen)); w.po.observe({ type: "resource", buffered: false }); } catch (e) { w.po = null; }
+    w.stop = () => { try { if (w.po) w.po.disconnect(); } catch (e) {} };
+    return w;
+  }
+  // attach one file to THIS chat's composer and wait until Hark has really uploaded it -> {ok} | {ok:false, err, other}
+  async function vnAttach(f, scope, pillBox) {
+    const inp = (pillBox && pillBox.querySelector("input[type=file]")) || document.querySelector("input[type=file]");
+    if (!inp) return { ok: false, err: "Upload failed: Hark's attach input not found" };
+    const t0 = performance.now(), w = vnUploadWatch(f.name, t0);
+    try {
+      const dt = new DataTransfer();
+      dt.items.add(new File([f.blob], f.name, { type: f.type, lastModified: Date.now() }));
+      inp.files = dt.files;
+      inp.dispatchEvent(new Event("change", { bubbles: true }));
+    } catch (e) { w.stop(); return { ok: false, err: "Upload failed: " + String(e).slice(0, 80) }; }
+    let chip = null;
+    for (let i = 0; i < 60 && !chip && !w.err; i++) { await vnWait(250); chip = vnChip(f.name, scope); }
+    if (!chip) { w.stop(); return { ok: false, other: true, err: w.err || "Upload failed: Hark did not take the ." + f.ext + " file" }; }
+    // progress-aware: up to 60 s + 40 s per MB (max 6 min) for presign -> upload -> finalize
+    const mb = f.blob.size / 1048576, limit = Math.min(360000, 60000 + 40000 * mb);
+    while (!w.err && !w.fin) {
+      const el = performance.now() - t0;
+      if (!w.po && el > 8000) break;                          // no observer: go by the chip after 8 s
+      if (!w.presign && el > 15000) break;                    // Hark changed how it uploads: go by the chip
+      if (el > limit) { w.stop(); vnRemoveChip(f.name); return { ok: false, err: "Upload not finished after " + Math.round(el / 1000) + " s (" + window.__hbmVoiceSize(f.blob.size) + "): slow connection? Draft kept, press Send to retry" }; }
+      if (!vnChip(f.name, scope)) { w.stop(); return { ok: false, err: "Upload failed: the file was removed from the message box" }; }
+      vnStatus("Uploading " + window.__hbmVoiceSize(f.blob.size) + "… " + Math.round(el / 1000) + " s");
+      await vnWait(250);
+    }
+    w.stop();
+    if (w.err) { vnRemoveChip(f.name); return { ok: false, other: !!w.presign && w.presign >= 400, err: w.err }; }
+    await vnWait(w.fin ? 300 : 1500);
+    return { ok: true, uploaded: !!w.fin };
+  }
+  // attach + send + confirm in THIS tab; {ok, msgId, name, bytes} or {ok:false, err}
+  async function vnDeliver(d, key, files) {
     if (d.tag && vnTag && d.tag !== vnTag) return { ok: false, err: "Profile changed: this note belongs to another profile" };
     const here = location.href.split("#")[0];
     if (here !== d.url) return { ok: false, err: "Chat changed: this note was recorded in " + (d.title || "another chat") + " (" + d.url.replace("https://hark.com", "") + "). Open that chat again and press Send." };
     if (/sign-?in|login/i.test(location.pathname)) return { ok: false, err: "Not signed in to Hark" };
-    const prior = vnInChat(name);
-    if (prior) return { ok: true, msgId: prior.getAttribute("data-message-id") || "", name, already: true };   // an earlier try went out
+    const prior = vnPosted(d);
+    if (prior) return { ok: true, msgId: prior.e.getAttribute("data-message-id") || "", name: prior.name, already: true };   // an earlier try went out
     const ed = document.querySelector("textarea[data-testid=chat-input]");
     if (!ed) return { ok: false, err: "Chat not found: no Hark message box in this tab" };
     const locked = ed.disabled || ed.readOnly || !!ed.closest("[inert],[aria-disabled=true],fieldset[disabled]");
@@ -1016,48 +1256,47 @@
     const pillBox = ed.closest("[data-composer-pill]");
     const scope = (pillBox && pillBox.parentElement) || document;
     if (scope.querySelector("[data-testid=carousel] [aria-label^='Open preview for ']")) return { ok: false, err: "Not sent: the message box already has an attachment" };
-    const inp = (pillBox && pillBox.querySelector("input[type=file]")) || document.querySelector("input[type=file]");
-    if (!inp) return { ok: false, err: "Upload failed: Hark's attach input not found" };
-    const t0 = performance.now();
-    try {
-      const dt = new DataTransfer();
-      dt.items.add(new File([blob], name, { type: "audio/wav", lastModified: Date.now() }));
-      inp.files = dt.files;
-      inp.dispatchEvent(new Event("change", { bubbles: true }));
-    } catch (e) { return { ok: false, err: "Upload failed: " + String(e).slice(0, 80) }; }
-    let chip = null;
-    for (let i = 0; i < 40 && !chip; i++) { await vnWait(250); chip = vnChip(name, scope); }
-    if (!chip) return { ok: false, err: "Upload failed: Hark did not take the audio file" };
-    // the upload itself: Hark presigns (/api/files/upload/.../presign) then uploads; wait for both, max 25 s
-    let upErr = "";
-    for (let i = 0; i < 100; i++) {
-      const es = performance.getEntriesByType("resource").filter(x => x.startTime >= t0 - 5);
-      const pre = es.find(x => /\/api\/files\/upload\//.test(x.name));
-      if (pre && pre.responseStatus >= 400) { upErr = "Upload failed (HTTP " + pre.responseStatus + ")"; break; }
-      if (pre && es.some(x => x.startTime >= pre.startTime && x !== pre && x.initiatorType === "xmlhttprequest" && x.responseEnd > 0)) break;
-      if (!pre && i >= 12) break;                       // no presign seen (page changed how it uploads): go by the chip
-      await vnWait(250);
+    const sendBtn = () => Array.from((pillBox || document).querySelectorAll("button[aria-label]")).find(b => /^send message$/i.test(b.getAttribute("aria-label") || "") && !b.disabled && shown(b)) || null;
+    if (vnStopBtn(pillBox || document) && !sendBtn()) return { ok: false, err: VN_BUSY };
+    let f = null, at = null;
+    for (const cand of files) {
+      vnStatus("Uploading " + window.__hbmVoiceSize(cand.blob.size) + "…");
+      at = await vnAttach(cand, scope, pillBox);
+      if (at.ok) { f = cand; break; }
+      if (!at.other) return at;                                 // a real upload problem: do not try another format
     }
-    if (upErr) { vnRemoveChip(name); return { ok: false, err: upErr }; }
-    await vnWait(400);
-    if (location.href.split("#")[0] !== d.url) { vnRemoveChip(name); return { ok: false, err: "Chat changed while sending: nothing sent" }; }
+    if (!f) return at || { ok: false, err: "Upload failed" };
+    if (location.href.split("#")[0] !== d.url) { vnRemoveChip(f.name); return { ok: false, err: "Chat changed while sending: nothing sent" }; }
     let btn = null;
-    for (let i = 0; i < 40 && !btn; i++) {
-      btn = Array.from((pillBox || document).querySelectorAll("button[aria-label]")).find(b => /^send message$/i.test(b.getAttribute("aria-label") || "") && !b.disabled && shown(b));
-      if (!btn) await vnWait(150);
-    }
-    if (!btn) { vnRemoveChip(name); return { ok: false, err: "Not sent: Hark's Send button did not get ready" }; }
+    for (let i = 0; i < 40 && !btn; i++) { btn = sendBtn(); if (!btn) await vnWait(150); }
+    if (!btn) { vnRemoveChip(f.name); return { ok: false, err: vnStopBtn(pillBox || document) ? VN_BUSY : "Not sent: Hark's Send button did not get ready" }; }
     const list = document.querySelector("[data-testid=message-list]");
-    const beforeIds = new Set(list ? Array.from(list.querySelectorAll("[data-entry-kind]")).map(e => e.getAttribute("data-message-id") || "") : []);
+    const ids = () => list ? Array.from(list.querySelectorAll("[data-entry-kind]")).map(e => e.getAttribute("data-message-id") || "") : [];
+    const beforeIds = new Set(ids());
+    vnStatus("Sending…");
     window.__hbmVoiceClicks = (window.__hbmVoiceClicks || 0) + 1;
     btn.click();
-    for (let i = 0; i < 60; i++) {
+    let clicks = 1;
+    const t1 = Date.now(), TO = Object.assign({ confirm: 90000, reclick: 12000 }, window.__hbmVoiceTimeouts || {});
+    while (Date.now() - t1 < TO.confirm) {
       await vnWait(500);
-      const e = vnInChat(name);
-      if (e && !beforeIds.has(e.getAttribute("data-message-id") || "")) return { ok: true, msgId: e.getAttribute("data-message-id") || "", name };
+      const e = vnInChat(f.name);
+      if (e && !beforeIds.has(e.getAttribute("data-message-id") || "")) return { ok: true, msgId: e.getAttribute("data-message-id") || "", name: f.name, bytes: f.blob.size, ext: f.ext };
+      const fresh = ids().filter(x => x && !beforeIds.has(x));
+      const inBox = !!vnChip(f.name, scope);
+      // Hark ignored the press (file still in the box, nothing new in the chat, no run started): press once more
+      if (clicks === 1 && inBox && !fresh.length && Date.now() - t1 > TO.reclick && !vnStopBtn(pillBox || document) && location.href.split("#")[0] === d.url) {
+        const b2 = sendBtn();
+        if (b2) { clicks = 2; window.__hbmVoiceClicks += 1; b2.click(); }
+      }
+      vnStatus((inBox ? "Sending… " : "Confirming… ") + Math.round((Date.now() - t1) / 1000) + " s");
     }
-    if (vnChip(name, scope)) { vnRemoveChip(name); return { ok: false, err: "Send failed: Hark did not post the voice note (draft kept, press Send to retry)" }; }
-    return { ok: false, err: "Not confirmed in the chat after 30 s (draft kept; Send again checks the chat first, never twice)" };
+    if (vnChip(f.name, scope)) {
+      vnRemoveChip(f.name);
+      if (liveRun().length) return { ok: false, err: VN_BUSY };
+      return { ok: false, err: "Send failed: Hark did not post the voice note (" + window.__hbmVoiceSize(f.blob.size) + ", Send pressed " + clicks + "x, the file stayed in the box). Draft kept, press Send to retry" };
+    }
+    return { ok: false, err: "Not confirmed in the chat after " + Math.round(TO.confirm / 1000) + " s (draft kept; Send again checks the chat first, never twice)" };
   }
   async function vnSend() {
     if (vnS.st === "recording" && vnS.locked) vnPauseLocked();      // Send in locked mode = stop + send
@@ -1069,18 +1308,29 @@
     if (vnS.st !== "sending" || vnS.sending !== key) return;
     window.__hbmVoiceSending = Object.assign(window.__hbmVoiceSending || {}, { [key]: Date.now() });
     await vnSaveQ;                                           // the draft is saved before anything is attached
-    const blob = new Blob([window.__hbmVoiceWav(vnPcm, VN_RATE)], { type: "audio/wav" });
+    const base = "voice-note-" + d.id + "-" + d.segs;
+    const wav = { blob: new Blob([window.__hbmVoiceWav(vnPcm, VN_RATE)], { type: "audio/wav" }), name: base + ".wav", type: "audio/wav", ext: "wav" };
+    const files = [];
+    if (vnOpusOk !== false && !window.__hbmVoiceNoOpus) {
+      vnStatus("Compressing…");
+      try { const b = await vnEncodeOpus(vnPcm); files.push({ blob: b, name: base + ".ogg", type: "audio/ogg", ext: "ogg" }); }
+      catch (e) { vnEncErr = String((e && e.message) || e).slice(0, 80); }
+    }
+    files.push(wav);                                         // fallback when the Opus file cannot be made or Hark refuses it
     let r;
-    try { r = await vnDeliver(d, key, blob); } catch (e) { r = { ok: false, err: "Send failed: " + String((e && e.message) || e).slice(0, 80) }; }
+    try { r = await vnDeliver(d, key, files); } catch (e) { r = { ok: false, err: "Send failed: " + String((e && e.message) || e).slice(0, 80) }; }
     delete window.__hbmVoiceSending[key];
+    vnSendSub = "";
     if (r.ok) {
-      try { if (vnSentUrl) URL.revokeObjectURL(vnSentUrl); vnSentUrl = URL.createObjectURL(blob); vnSentAudio = new Audio(vnSentUrl); } catch (e) {}
-      vnDispatch({ t: "send_ok", key, msgId: r.msgId, name: r.name });
+      const sentF = files.find(x => x.name === r.name) || files[0];
+      try { if (vnSentUrl) URL.revokeObjectURL(vnSentUrl); vnSentUrl = URL.createObjectURL(sentF.blob); vnSentAudio = new Audio(vnSentUrl); } catch (e) {}
+      vnDispatch({ t: "send_ok", key, msgId: r.msgId, name: r.name, bytes: r.bytes || (r.already ? 0 : sentF.blob.size) });
       vnClearSaved(d);                                         // confirmed in the chat: the saved draft is done
       vnPcm = []; vnDoneT = Date.now() + 12000;
     } else vnDispatch({ t: "send_fail", key, err: r.err });
     try {
       chrome.runtime.sendMessage({ type: "voice_result", result: { ok: !!r.ok, err: r.err || "", msgId: r.msgId || "", name: r.name || "", already: !!r.already,
+        bytes: r.bytes || 0, wav_bytes: wav.blob.size, enc_err: vnEncErr,
         tag: d.tag, url: d.url, key: d.key, dur: d.dur, segs: d.segs, send_key: key, at: Date.now() } });
     } catch (e) {}
   }
@@ -1093,13 +1343,22 @@
     }
   } catch (e) {}
   setTimeout(() => { vnWho().then(() => vnRestore()); }, 50);               // after the first hark_state report; then a saved draft of this chat
-  setInterval(vnUrlCheck, 500);
-  setInterval(vnTick, 100);
-  setInterval(() => { if (vnEnabled || vnS.st !== "idle") vnRender(); }, 500);
-  window.addEventListener("resize", () => vnRender());
-  setInterval(() => tick(false), 2000);
+  hbmEvery(vnUrlCheck, 500);
+  hbmEvery(vnTick, 100);
+  hbmEvery(() => { if (vnEnabled || vnS.st !== "idle") vnRender(); }, 500);
+  window.addEventListener("resize", () => { if (!hbmDead) vnRender(); });
+  hbmEvery(() => tick(false), 2000);
+  // orphaned (the extension was reloaded / updated / removed): this copy can no longer save or report, stop it; the
+  // service worker of the new version injects a fresh copy, which restores a saved draft of this chat
+  hbmEvery(() => { if (!hbmAliveFn()) hbmStop("extension context gone"); }, 1500);
+  hbmStops.push(() => {
+    try { vnPreviewStop(); } catch (e) {}
+    try { const seg = vnSeg; vnSeg = null; if (seg) { seg.stream.getTracks().forEach(x => x.stop()); seg.ctx.close(); } } catch (e) {}
+    if (vnHost) vnHost.remove(); vnHost = null;
+  });
   let lastMut = 0;
-  new MutationObserver(() => {
+  const hbmMo = new MutationObserver(() => {
+    if (hbmDead) return;
     const now = Date.now();
     if (now - lastMut > 700) { lastMut = now; tick(false); }  // run inline: timers are throttled in background tabs
     clearTimeout(window.__hbmT); window.__hbmT = setTimeout(() => tick(false), 800);

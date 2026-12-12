@@ -545,7 +545,7 @@ try:
         wait(lambda: all(ready(t) for t in SRC), 60)
         check("bot: Multi-View tiles -> bot enabled for exactly these profiles (bridge command 'bot' ON)", ok and ok2,
               {"bot_dirs": sorted(ctl.bot_dirs), "sent": {t: (ctl.state.get(prof[t].directory) or {}).get("bot_sent") for t in SRC}})
-        BOT_JS = r"""(()=>{const h=document.getElementById('hbm-running-bot'); const stop=[...document.querySelectorAll('button[aria-label]')].some(b=>/^stop( generating| run| task)?$/i.test(b.getAttribute('aria-label')));
+        BOT_JS = r"""(()=>{const h=document.getElementById('hbm-runbot'); const stop=[...document.querySelectorAll('button[aria-label]')].some(b=>/^stop( generating| run| task)?$/i.test(b.getAttribute('aria-label')));
           const l=document.querySelector('[data-testid=message-list]'); const es=l?[...l.querySelectorAll('[data-entry-kind]')].filter(e=>!e.parentElement.closest('[data-entry-kind]')):[];
           const le=es[es.length-1]; const lastKey=le?((le.getAttribute('data-message-id')||'')+':'+(le.textContent||'').length):'';
           if(!h) return {host:false, stop, lastKey};

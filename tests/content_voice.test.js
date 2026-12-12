@@ -57,10 +57,21 @@ function page(opts) {
   Object.defineProperty(file, "files", { get: () => files, set: v => { files = v; } });
   w.DataTransfer = class { constructor() { const l = []; this.items = { add: f => l.push(f) }; this.files = l; } };
   w.performance.getEntriesByType = () => [];
+  // v1.0.24: Hark's upload as the page's PerformanceObserver sees it: presign -> PUT of the file (URL carries its
+  // name) -> finalize. Send presses before the finalize are IGNORED (as the real page does), opts.upMs = upload time
+  const pos = [];
+  w.PerformanceObserver = class { constructor(cb) { this.cb = cb; } observe() { pos.push(this); } disconnect() { const i = pos.indexOf(this); if (i >= 0) pos.splice(i, 1); } };
+  const emit = (name, it, st) => pos.slice().forEach(o => o.cb({ getEntries: () => [{ name, initiatorType: it, startTime: w.performance.now(), responseStatus: st || 200 }] }));
+  hark.ignored = 0; hark.uploaded = true;
   const sendb = d.getElementById("sendb");
   file.addEventListener("change", () => {
     if (opts.noChip) return;
     const f = files[0];
+    if (opts.refuse && opts.refuse.test(f.name)) { setTimeout(() => emit("https://hark.com/api/files/upload/u1/presign", "fetch", 415), 30); return; }
+    hark.uploaded = false;
+    setTimeout(() => emit("https://hark.com/api/files/upload/u1/presign", "fetch", 200), 30);
+    setTimeout(() => { emit("https://store.example/u1/files/123_" + encodeURIComponent(f.name), "xmlhttprequest", opts.putFail || 200); if (!opts.putFail) hark.uploaded = true; }, 60 + (opts.upMs || 50));
+    setTimeout(() => { if (!opts.putFail) emit("https://hark.com/api/files/u1/abc/finalize", "fetch", 200); }, 90 + (opts.upMs || 50));
     d.getElementById("carousel-slot").innerHTML = `<div data-testid="carousel"><div role="button" aria-label="Open preview for ${f.name}">${f.name}</div><button type="button" aria-label="Remove ${f.name}">x</button></div>`;
     d.querySelector(`[aria-label="Remove ${f.name}"]`).addEventListener("click", () => { d.getElementById("carousel-slot").innerHTML = ""; sendb.setAttribute("aria-label", "Start dictation"); });
     sendb.setAttribute("aria-label", "Send message");
@@ -68,6 +79,7 @@ function page(opts) {
   });
   sendb.addEventListener("click", () => {
     if (sendb.getAttribute("aria-label") !== "Send message") { hark.dictation = (hark.dictation || 0) + 1; return; }
+    if (!hark.uploaded || opts.ignoreSend) { hark.ignored++; return; }          // still uploading: the real page does nothing
     const f = hark.lastFile, id = "m" + (hark.posts.length + 1);
     hark.posts.push({ id, name: f.name, size: f.size, type: f.type, file: f });
     d.getElementById("carousel-slot").innerHTML = "";
@@ -82,7 +94,7 @@ function page(opts) {
   const store = opts.store || {};
   store.hbm_bot = opts.enabled !== false;
   const pick = k => { const o = {}; (k == null ? Object.keys(store) : [].concat(k)).forEach(x => { if (store[x] !== undefined) o[x] = JSON.parse(JSON.stringify(store[x])); }); return o; };
-  w.chrome = { runtime: { getManifest: () => ({ version: "1.0.26" }), lastError: null,
+  w.chrome = { runtime: { id: "hbmtestext", getManifest: () => ({ version: opts.ver || "1.0.27" }), lastError: null,
                           sendMessage: (m, cb) => { msgs.push(m); if (m.type === "hbm_who" && cb) setTimeout(() => cb({ tag: opts.tag || "umb001" }), 5); },
                           onMessage: { addListener() {} } },
                storage: { local: { get: k => Promise.resolve(pick(k)), set: o => { Object.assign(store, JSON.parse(JSON.stringify(o))); return Promise.resolve(); },
@@ -98,9 +110,10 @@ function page(opts) {
     play() { this.paused = false; this.ended = false; this.fire("play"); return Promise.resolve(); }
     pause() { if (!this.paused) { this.paused = true; this.fire("pause"); } }
     end() { this.paused = true; this.ended = true; this.fire("ended"); } };
+  if (opts.before) opts.before(w, d);
   w.eval(src);
   const setEnabled = v => listeners.forEach(f => f({ hbm_bot: { newValue: v } }, "local"));
-  const host = () => d.getElementById("hbm-voice-note");
+  const host = () => d.getElementById("hbm-vnote");
   const sr = () => host() && host().shadowRoot;
   const q = s => sr() && sr().querySelector(s);
   const ev = (type, x, y) => { const e = new w.Event(type, { bubbles: true, cancelable: true, composed: true }); e.button = 0; e.pointerId = 1; e.clientX = x || 0; e.clientY = y || 0; return e; };
@@ -109,7 +122,7 @@ function page(opts) {
   const release = async () => { q(".mic").dispatchEvent(ev("pointerup")); await sleep(30); };
   const A = k => host() && host().getAttribute(k);
   const until = async (f, ms) => { for (let i = 0; i < (ms || 3000) / 50 && !f(); i++) await sleep(50); return f(); };
-  return { w, d, mic, hark, msgs, setEnabled, host, q, hold, release, A, file, move, audio, store, until };
+  return { w, d, mic, hark, msgs, setEnabled, host, q, hold, release, A, file, move, audio, store, until, emit };
 }
 
 (async () => {
@@ -386,6 +399,125 @@ function page(opts) {
   ok("error: upload not taken by Hark -> 'Upload failed', draft kept, Send never pressed", U.A("data-state") === "paused" && /Upload failed/.test(U.A("data-err")) && U.hark.posts.length === 0 && !U.hark.dictation, [U.A("data-state"), U.A("data-err"), U.hark.posts.length]);
   const T = page({ tag: "uma001" }); await sleep(40);
   ok("pages are independent: a second page shows its own idle mic", T.A("data-state") === "idle" && !T.A("data-err"));
+
+  // ================= v1.0.24: size, Opus / Ogg, upload wait, busy, retired old UI, takeover, orphan =================
+  ok("size: 0.73 MB / 1.2 MB / 12 MB formatting", w0.__hbmVoiceSize(0.73 * 1048576) === "0.73 MB" && w0.__hbmVoiceSize(1.24 * 1048576) === "1.2 MB" && w0.__hbmVoiceSize(12.4 * 1048576) === "12 MB",
+     [w0.__hbmVoiceSize(0.73 * 1048576), w0.__hbmVoiceSize(1.24 * 1048576)]);
+  ok("size: 3:12 estimate = 6144044 B WAV (5.9 MB) vs ~0.59 MB Opus (measured ~25 kbps)", w0.__hbmVoiceEst(192, false) === 6144044 && w0.__hbmVoiceEst(192, true) === 614520,
+     [w0.__hbmVoiceEst(192, false), w0.__hbmVoiceEst(192, true)]);
+  // Ogg Opus muxer: parse it back and check every page
+  const crcRef = b => { let c = 0; for (const x of b) { c ^= x << 24; for (let j = 0; j < 8; j++) c = (c & 0x80000000) ? ((c << 1) ^ 0x04c11db7) : (c << 1); c >>>= 0; } return c >>> 0; };
+  const pk = []; for (let i = 0; i < 150; i++) { const b = new w0.Uint8Array(i === 7 ? 300 : 80); b.fill(i & 255); pk.push({ data: b, samples48: 960 }); }
+  const ogg = w0.__hbmOggOpus(pk, { rate: 16000, preSkip: 312, total48: 150 * 960 - 500 });
+  const pages = []; let off = 0, crcOk = true, packetsBack = 0;
+  while (off < ogg.length) {
+    const v = new DataView(ogg.buffer, ogg.byteOffset + off);
+    const tagS = String.fromCharCode(ogg[off], ogg[off + 1], ogg[off + 2], ogg[off + 3]);
+    const nseg = ogg[off + 26], lace = Array.from(ogg.slice(off + 27, off + 27 + nseg)), len = 27 + nseg + lace.reduce((a, x) => a + x, 0);
+    const pg = ogg.slice(off, off + len), want = v.getUint32(22, true); pg[22] = pg[23] = pg[24] = pg[25] = 0;
+    if (crcRef(pg) !== want) crcOk = false;
+    packetsBack += lace.filter(x => x < 255).length;
+    pages.push({ tagS, flags: ogg[off + 5], gran: v.getUint32(6, true), seq: v.getUint32(18, true), body: String.fromCharCode.apply(null, Array.from(ogg.slice(off + 27 + nseg, off + 27 + nseg + 8))) });
+    off += len;
+  }
+  const hd = new DataView(ogg.buffer, ogg.byteOffset + 28);
+  ok("ogg: OggS pages, CRC valid on every page, OpusHead (BOS) + OpusTags, sequence numbers 0..n", crcOk && pages.every((p, i) => p.tagS === "OggS" && p.seq === i) && pages[0].flags === 2
+     && pages[0].body === "OpusHead" && pages[1].body === "OpusTags" && pages.length === 5, pages.map(p => [p.flags, p.gran, p.body.slice(0, 4)]));
+  ok("ogg: OpusHead v1, mono, pre-skip 312, input rate 16000", ogg[28 + 8] === 1 && ogg[28 + 9] === 1 && hd.getUint16(10, true) === 312 && hd.getUint32(12, true) === 16000);
+  ok("ogg: all 150 packets (one > 255 B laced in 2 segments), last page EOS with granule = pre-skip + real length", packetsBack === 152 && pages[4].flags === 4 && pages[4].gran === 312 + 150 * 960 - 500
+     && pages[2].gran === 312 + 50 * 960 && pages[3].gran === 312 + 100 * 960, [packetsBack, pages[4].gran]);
+  // fake WebCodecs Opus encoder in the page: 320 samples (20 ms @ 16 kHz) -> one 80-byte packet
+  const fakeEnc = (w) => {
+    w.AudioData = class { constructor(o) { this.numberOfFrames = o.numberOfFrames; this.sampleRate = o.sampleRate; } close() {} };
+    w.AudioEncoder = class { constructor(cb) { this.cb = cb; this.left = 0; w.__encMade = (w.__encMade || 0) + 1; } configure(c) { w.__encCfg = c; }
+      out() { const b = new Uint8Array(80); this.cb.output({ byteLength: 80, duration: 20000, copyTo: t => t.set(b) }, w.__encMeta ? { decoderConfig: { description: w.__encMeta } } : undefined); }
+      encode(a) { this.left += a.numberOfFrames; while (this.left >= 320) { this.left -= 320; this.out(); } }
+      flush() { if (this.left > 0) { this.left = 0; this.out(); } return Promise.resolve(); } close() {} };
+    w.AudioEncoder.isConfigSupported = c => Promise.resolve({ supported: c.codec === "opus" && c.sampleRate === 16000, config: c });
+  };
+  const O = page({ before: fakeEnc }); await sleep(60);
+  await O.hold(); O.mic.feed(24); await sleep(150);
+  ok("size: live while recording: '≈0.01 MB' estimate next to the timer (Opus available)", /^≈0\.0\d MB$/.test(O.q(".pill .size").textContent) && O.A("data-opus") === "true", [O.q(".pill .size").textContent, O.A("data-bytes")]);
+  await O.release();
+  ok("size: paused pill shows the estimated compressed size", /^≈0\.0\d MB$/.test(O.q(".pill .size").textContent) && Number(O.A("data-bytes")) < 20000, [O.q(".pill .size").textContent, O.A("data-bytes")]);
+  O.q(".pill .send").click();
+  await O.until(() => O.A("data-state") === "sent", 8000);
+  const op = O.hark.posts[0] || {};
+  const ob = op.file ? new Uint8Array(await new Promise(r => { const fr = new O.w.FileReader(); fr.onload = () => r(fr.result); fr.readAsArrayBuffer(op.file); })) : new Uint8Array(0);
+  ok("opus: Send posts ONE .ogg (audio/ogg, OggS + OpusHead), 16 kHz mono 32 kbps voip/voice config, confirmed", O.hark.posts.length === 1 && /^voice-note-.+-1\.ogg$/.test(op.name || "") && op.type === "audio/ogg"
+     && String.fromCharCode.apply(null, Array.from(ob.slice(0, 4))) === "OggS" && String.fromCharCode.apply(null, Array.from(ob.slice(28, 36))) === "OpusHead"
+     && O.w.__encCfg.sampleRate === 16000 && O.w.__encCfg.bitrate === 32000 && O.w.__encCfg.opus.signal === "voice", [op.name, op.type, op.size, O.A("data-err")]);
+  ok("opus: the .ogg is much smaller than the WAV (2.048 s: " + op.size + " B vs 65580 B) and the sent pill shows its real size", op.size > 0 && op.size < 65580 / 4 && O.q(".pill .size").textContent === O.w.__hbmVoiceSize(op.size),
+     [op.size, O.q(".pill .size") && O.q(".pill .size").textContent]);
+  const vr = O.msgs.filter(m => m.type === "voice_result").pop();
+  ok("opus: bridge told bytes + wav_bytes", vr && vr.result.ok && vr.result.bytes === op.size && vr.result.wav_bytes === 65580, vr && vr.result);
+  const F = page({ before: fakeEnc, refuse: /\.ogg$/ }); await sleep(60);
+  await F.hold(); F.mic.feed(12); await sleep(120); await F.release();
+  F.q(".pill .send").click(); await F.until(() => F.A("data-state") === "sent" || !!F.A("data-err"), 25000);
+  ok("opus refused by Hark (presign HTTP 415) -> falls back to ONE .wav, sent once", F.hark.posts.length === 1 && /\.wav$/.test((F.hark.posts[0] || {}).name || "") && F.A("data-state") === "sent",
+     [F.hark.posts.map(x => x.name), F.A("data-err")]);
+  // upload still running: Send is pressed only after Hark finished the upload (finalize), never before
+  const W2 = page({ upMs: 2500 }); await sleep(60);
+  await W2.hold(); W2.mic.feed(12); await sleep(120); await W2.release();
+  W2.q(".pill .send").click(); await sleep(1200);
+  const subUp = W2.A("data-sending");
+  await W2.until(() => W2.A("data-state") !== "sending", 10000);
+  ok("upload: waits for Hark's upload (presign -> PUT -> finalize) before pressing Send: 0 ignored presses, ONE note, 'Uploading…' shown", W2.hark.ignored === 0 && W2.hark.posts.length === 1
+     && W2.A("data-state") === "sent" && /^Uploading .*MB/.test(subUp || ""), [W2.hark.ignored, W2.hark.posts.length, subUp, W2.A("data-err")]);
+  const W3 = page({ putFail: 403 }); await sleep(60);
+  await W3.hold(); W3.mic.feed(12); await sleep(120); await W3.release();
+  W3.q(".pill .send").click(); await W3.until(() => W3.A("data-state") !== "sending", 6000);
+  ok("upload: file PUT HTTP 403 -> 'Upload failed: … HTTP 403', draft kept, chip removed, Send never pressed", W3.A("data-state") === "paused" && /Upload failed.*403/.test(W3.A("data-err"))
+     && W3.hark.posts.length === 0 && !W3.d.querySelector("[data-testid=carousel]") && W3.hark.ignored === 0, W3.A("data-err"));
+  // Hark ignores Send: pressed once more after the re-click delay, then a specific error, draft kept, nothing posted
+  const G = page({ ignoreSend: true, before: w => { w.__hbmVoiceTimeouts = { confirm: 3000, reclick: 1000 }; } }); await sleep(60);
+  await G.hold(); G.mic.feed(12); await sleep(120); await G.release();
+  G.q(".pill .send").click(); await G.until(() => G.A("data-state") !== "sending", 8000);
+  ok("send ignored: Send pressed 2x max, then 'Hark did not post … (size, Send pressed 2x …)', draft kept, chip removed", G.A("data-state") === "paused" && /did not post.*MB.*pressed 2x/.test(G.A("data-err"))
+     && G.hark.ignored === 2 && G.hark.posts.length === 0 && !G.d.querySelector("[data-testid=carousel]"), [G.A("data-err"), G.hark.ignored]);
+  // agent running: Stop button instead of Send -> clear busy error, nothing attached
+  const Bz = page({ before: (w, d) => { const b = d.createElement("button"); b.setAttribute("aria-label", "Stop"); b.type = "button"; d.getElementById("pill").appendChild(b); } }); await sleep(60);
+  await Bz.hold(); Bz.mic.feed(12); await sleep(120); await Bz.release();
+  Bz.q(".pill .send").click(); await Bz.until(() => Bz.A("data-state") !== "sending", 3000);
+  ok("busy: agent running (Stop button) -> 'Hark is busy … wait for it to finish, then press Send', draft kept, nothing attached", Bz.A("data-state") === "paused" && /Hark is busy.*wait for it to finish, then press Send/i.test(Bz.A("data-err"))
+     && !Bz.file.files && Bz.hark.posts.length === 0, Bz.A("data-err"));
+  // retry after a send that DID go out (posted, only the confirmation was missed): no second note
+  const Rt = page(); await sleep(60);
+  await Rt.hold(); Rt.mic.feed(12); await sleep(120); await Rt.release();
+  const did = Rt.A("data-url") && Rt.d.querySelector("[data-testid=message-list]");
+  const nm = "voice-note-" + JSON.parse(JSON.stringify(Rt.w.__hbmVoice().draft)).id + "-1.ogg";
+  const row = Rt.d.createElement("div"); row.innerHTML = `<div data-entry-kind="message" data-message-id="mx"><button type="button" data-attachment-file aria-label="Open preview for ${nm}">x</button></div>`;
+  did.appendChild(row);
+  Rt.q(".pill .send").click(); await Rt.until(() => Rt.A("data-state") !== "sending", 3000);
+  ok("retry: the note is already in the chat (any format, same draft + parts) -> treated as sent, NOTHING attached again", Rt.A("data-state") === "sent" && Rt.A("data-sent-msg") === "mx" && !Rt.file.files && Rt.hark.posts.length === 0,
+     [Rt.A("data-state"), Rt.A("data-sent-msg")]);
+  // an OLDER bridge's voice UI (<= 1.0.26, id hbm-voice-note, its own shadow DOM + handlers) already in the page
+  const legacy = (w, d) => { const h = d.createElement("div"); h.id = "hbm-voice-note"; h.style.display = "block";
+    const r = h.attachShadow({ mode: "open" }); r.innerHTML = "<div class='pill'>Paused</div><button class='mic'>old</button>"; d.documentElement.appendChild(h);
+    const b = d.createElement("div"); b.id = "hbm-running-bot"; b.attachShadow({ mode: "open" }).innerHTML = "<svg></svg>"; d.documentElement.appendChild(b); };
+  const Lg = page({ before: legacy }); await sleep(80);
+  const old1 = Lg.d.getElementById("hbm-voice-note-retired");
+  ok("upgrade: the old script's UI is retired (renamed, emptied, inert) and NOT reused; the new UI has the lock target + Pause button", !Lg.d.getElementById("hbm-voice-note") && !!old1 && old1.shadowRoot.childElementCount === 0
+     && old1.style.getPropertyValue("pointer-events") === "none" && !!Lg.d.getElementById("hbm-running-bot-retired") && !!Lg.q(".lock") && !!Lg.q(".pausebtn") && Lg.host().getAttribute("data-ver") === "1.0.27",
+     [!!old1, old1 && old1.shadowRoot.childElementCount, !!Lg.q(".lock")]);
+  await Lg.hold(); Lg.mic.feed(12); await sleep(120); await Lg.release();
+  Lg.q(".pill .restart").click(); await sleep(50);
+  ok("upgrade: after that, hold -> Paused -> Restart -> plain idle lime mic (no pill, timer 00:00)", Lg.A("data-state") === "idle" && Lg.q(".pill").hidden && Lg.A("data-timer") === "00:00" && !Lg.q(".mic").hidden
+     && Lg.q(".mic").title === "Hold to record" && Lg.d.querySelectorAll("[id^=hbm-vnote]").length === 1, [Lg.A("data-state"), Lg.A("data-timer")]);
+  // a newer copy injected into the same tab: the older (1.0.27+) one stops and removes its own UI
+  const inst1 = Lg.host().getAttribute("data-inst");
+  Lg.w.eval(src);                                    // same version, still alive: no second copy
+  ok("guard: the same live version injected again does nothing", Lg.host().getAttribute("data-inst") === inst1 && Lg.d.querySelectorAll("#hbm-vnote").length === 1);
+  Lg.w.chrome.runtime.getManifest = () => ({ version: "1.0.28" });
+  Lg.w.eval(src); await sleep(80); Lg.setEnabled(true); await sleep(600);
+  const hs = Array.from(Lg.d.querySelectorAll("[id^=hbm-vnote]"));
+  ok("takeover: a newer copy -> the older copy stops and removes its UI; exactly one voice UI (the new one)", hs.length === 1 && hs[0].getAttribute("data-ver") === "1.0.28" && hs[0].getAttribute("data-inst") !== inst1,
+     hs.map(h => [h.id, h.getAttribute("data-ver")]));
+  // orphaned (extension reloaded, nothing injected): the copy stops itself and takes its UI away
+  const Or = page(); await sleep(80);
+  ok("orphan: UI shown while the extension is alive", !!Or.host() && Or.host().style.display === "block");
+  delete Or.w.chrome.runtime.id; await sleep(1800);
+  ok("orphan: extension context gone -> this copy stops and removes its voice UI", !Or.d.querySelector("[id^=hbm-vnote]"));
   const pass = out.filter(x => x.startsWith("PASS")).length, fail = out.length - pass;
   console.log(out.join("\n"));
   console.log(`\n${pass}/${out.length} PASS, ${fail} FAIL`);

@@ -541,6 +541,16 @@ class Pane(QFrame):
         self.vpn.set_state(*ctl.vpn(p), who=p.name)
         self.setAccessibleName(f"Pane {p.name}")
         self.head.setAccessibleName(f"Pane header {p.name}")
+        # the bridge (extension) version this profile really runs, on hover over the tile's title bar
+        from ..core import EXT_VERSION
+        try:
+            ver = ctl.bridge_ver(p)
+        except Exception:          # a controller without bridge state (tests / not started)
+            ver = ""
+        tip = (f"{p.name} · Bridge v{ver}" + ("" if ver == EXT_VERSION else f" → v{EXT_VERSION} update ho raha hai")) if ver else \
+              f"{p.name} · Bridge abhi connect nahi"
+        if self.head.toolTip() != tip:
+            self.head.setToolTip(tip)
         self.set_expanded(self.mv.expanded is self)
 
     def get_note(self):

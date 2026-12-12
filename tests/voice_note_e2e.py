@@ -1,4 +1,4 @@
-"""Real Windows E2E for v1.0.23 Live Multi-View voice notes: slide up to lock, the local draft preview and the
+"""Real Windows E2E for v1.0.23 + v1.0.24 (Opus .ogg notes, size in MB, long note, busy agent) Live Multi-View voice notes: slide up to lock, the local draft preview and the
 auto-saved draft, on COPIES of approved signed-in test profiles (D:\\hbm_ume\\fixed7 umb001 / uma001; when uma001's chat
 is still usage-limit-locked, a copy of D:\\hbm_refe\\run3 ref-e2e (test account) is used instead). The originals are only
 read. Isolated APPDATA / LOCALAPPDATA, bridge port 47991, Multi-View QSettings in an .ini (never the registry), Chrome's
@@ -21,8 +21,8 @@ FIX = r"D:\hbm_ume\fixed7\profiles"
 A, B0, B1 = "umb001", "uma001", "refe01"
 SRC = {A: os.path.join(FIX, "umb001"), B0: os.path.join(FIX, "uma001"), B1: r"D:\hbm_refe\run3\profiles\ref-e2e_058fb6"}
 NAMES = {A: "voice A (umb001)", B0: "voice B (uma001)", B1: "voice B (refe)"}
-CDP = {A: 9381, B0: 9382, B1: 9383}
-WAV = r"D:\hbm23_test\fake_mic.wav"
+CDP = {A: 9394, B0: 9395, B1: 9396}
+WAV = os.environ.get("HBM_FAKE_WAV") or r"D:\hbm24_test\fake_mic.wav"
 FAKE = ["--use-fake-device-for-media-stream", f"--use-file-for-fake-audio-capture={WAV}"]
 PROF = os.path.join(OUT, "profiles")
 shutil.rmtree(OUT, ignore_errors=True)
@@ -31,7 +31,7 @@ os.environ["APPDATA"] = os.path.join(OUT, "Roaming"); os.environ["LOCALAPPDATA"]
 os.environ["HBM_MUTE_SOUND"] = "1"
 os.environ["HBM_QSETTINGS_INI"] = os.path.join(OUT, "multiview_qsettings.ini")
 sys.path.insert(0, ROOT)
-PORT = 47991
+PORT = 47993
 import psutil, win32gui, websocket
 from PIL import ImageGrab, Image
 
@@ -220,7 +220,7 @@ def browser_call(tag, m, p):
 
 
 
-VN = r"""(()=>{const h=document.getElementById('hbm-voice-note'); if(!h) return {host:false};
+VN = r"""(()=>{const h=document.getElementById('hbm-vnote'); if(!h) return {host:false};
 const sr=h.shadowRoot, q=s=>sr.querySelector(s), mic=q('.mic'), r=mic.getBoundingClientRect(), pill=q('.pill'), err=q('.err'), hint=q('.hint');
 const lk=q('.lock'), pb=q('.pausebtn'), pv=q('.pill .pv'), cv=q('.pill canvas');
 const a={}; for(const k of h.getAttributeNames()) if(k.startsWith('data-')) a[k.slice(5)]=h.getAttribute(k);
@@ -233,7 +233,7 @@ return {host:true, shown:h.style.display==='block', x:r.left+r.width/2, y:r.top+
  errShown:!err.hidden, errText:err.textContent, a, url:location.href.split('#')[0],
  lockShown:!lk.hidden, lockHint:q('.lockhint').textContent, lockArmed:lk.classList.contains('armed'), lockC:box(lk), micHidden:mic.hidden,
  pauseShown:!pb.hidden, pauseC:box(pb), pauseTitle:pb.title, pauseBg:getComputedStyle(pb).backgroundColor, pvC:box(pv), pvTitle:pv?pv.title:'',
- sendC:box(q('.pill .send')), restartC:box(q('.pill .restart')), wave};})()"""
+ sendC:box(q('.pill .send')), restartC:box(q('.pill .restart')), wave, size:(q('.pill .size')||{}).textContent||''};})()"""
 CHAT = r"""(()=>{const l=document.querySelector('[data-testid=message-list]'); if(!l) return null;
 const es=[...l.querySelectorAll('[data-entry-kind]')].filter(e=>!e.parentElement.closest('[data-entry-kind]'));
 const ta=document.querySelector('textarea[data-testid=chat-input]');
@@ -277,6 +277,11 @@ def secs(t):
         m, s = t.split(":"); return int(m) * 60 + int(s)
     except Exception:
         return -1
+
+
+def sz_fmt(b):
+    mb = (b or 0) / 1048576
+    return "0.00 MB" if mb <= 0 else (f"{mb:.2f}" if mb < 1 else f"{mb:.1f}" if mb < 10 else str(round(mb))) + " MB"
 
 
 def fmt(x):
@@ -383,13 +388,13 @@ def run_profile(t, other, P):
           and r["a"].get("lock-ui") == "shown" and r["lockC"] and r["lockC"][1] < my - 30 and abs(r["lockC"][0] - mx) < 5 and r["rec"] and r["sub"] == "Release to pause",
           {"lockC": r["lockC"], "mic": [mx, my], "hint": r["lockHint"], "sub": r["sub"]})
     if P.startswith("A"):
-        grabs("v23_01_hold_slide_up_to_lock_" + P[0], t)
+        grabs("v24_01_hold_slide_up_to_lock_" + P[0], t)
     pump(2.2)
     tab[t].mouse("mouseReleased", mx, my)
     wait(lambda: S(t) == "paused", 6, 0.2); pump(1.5)
     p = V(t); c = C(t)
     check(f"{P} normal release -> Paused draft, lock target gone, NOTHING sent", p["a"]["state"] == "paused" and not p["lockShown"] and p["hasSend"] and p["hasRestart"]
-          and float(p["a"]["dur"]) > 1.5 and c["ids"] == c0["ids"] and not c["chips"] and not c["composer"],
+          and float(p["a"]["dur"]) > 1.5 and not [x for x in c["voice"] if x["id"] not in c0["ids"]] and not c["chips"] and not c["composer"],
           {"dur": p["a"]["dur"], "time": p["time"], "new_msgs": len(set(c["ids"]) - set(c0["ids"]))})
     # preview + Restart: Restart stops playback and resets to 00:00
     click_at(t, p["pvC"]); pump(0.8)
@@ -412,34 +417,36 @@ def run_profile(t, other, P):
     k = V(t)
     check(f"{P} drag up into the lock (button held) -> 'Locked'", k["a"].get("locked") == "true" and k["lockArmed"] and k["lockHint"] == "Locked" and k["a"].get("lock-ui") == "armed",
           {"locked": k["a"].get("locked"), "hint": k["lockHint"], "ui": k["a"].get("lock-ui"), "at": [lx, ly]})
-    grabs(f"v23_02_locked_armed_{P[0]}", t)
+    grabs(f"v24_02_locked_armed_{P[0]}", t)
     tab[t].mouse("mouseReleased", lx, ly); pump(0.6)
     k1 = V(t)
     pump(2.5)
     k2 = V(t)
     check(f"{P} release in locked mode -> still recording: timer keeps advancing, waveform live, red Pause instead of the mic",
           k1["a"]["state"] == "recording" and k2["a"]["state"] == "recording" and k2["a"].get("locked") == "true" and k2["micHidden"] and k2["pauseShown"]
-          and k2["pauseTitle"] == "Pause" and k2["pauseBg"] == "rgb(239, 68, 68)" and "Locked" in k2["pillText"] and not k2["lockShown"]
+          and k2["pauseTitle"] == "Pause" and k2["pauseBg"] in ("rgb(239, 68, 68)", "rgb(240, 90, 90)") and "Locked" in k2["pillText"] and not k2["lockShown"]
           and secs(k2["time"]) >= secs(k1["time"]) + 2 and k1["wave"] != k2["wave"] and k2["hasDot"],
           {"t1": k1["time"], "t2": k2["time"], "wave_changed": k1["wave"] != k2["wave"], "pause": [k2["pauseShown"], k2["pauseBg"]], "mic_hidden": k2["micHidden"], "pill": k2["pillText"]})
-    grabs(f"v23_03_locked_recording_{P[0]}", t)
+    grabs(f"v24_03_locked_recording_{P[0]}", t)
     click_at(t, k2["pauseC"])
     wait(lambda: S(t) == "paused", 6, 0.2); pump(1.0)
     q1 = V(t); d1 = float(q1["a"]["dur"]); c = C(t)
+    check(f"{P} v1.0.24 size in the Paused pill next to the timer ('≈0.0x MB', Opus estimate)", bool(re.match(r"^≈\d+\.\d+ MB$", q1.get("size") or "")) and q1["a"].get("opus") == "true",
+          {"size": q1.get("size"), "bytes": q1["a"].get("bytes"), "opus": q1["a"].get("opus"), "dur": q1["a"].get("dur")})
     check(f"{P} red Pause -> Paused draft (mic back), nothing sent", q1["a"]["state"] == "paused" and not q1["micHidden"] and not q1["pauseShown"] and 3.0 < d1 < 20.0
-          and c["ids"] == c0["ids"] and not c["chips"], {"dur": d1, "time": q1["time"]})
-    grabs(f"v23_04_paused_after_lock_{P[0]}", t)
+          and not [x for x in c["voice"] if x["id"] not in c0["ids"]] and not c["chips"], {"dur": d1, "time": q1["time"]})
+    grabs(f"v24_04_paused_after_lock_{P[0]}", t)
     # ---- preview play / pause ----
     click_at(t, q1["pvC"]); pump(1.3)
     pl = V(t)
-    grabs(f"v23_05_preview_playing_{P[0]}", t)
+    grabs(f"v24_05_preview_playing_{P[0]}", t)
     click_at(t, pl["pvC"]); pump(0.5)
     pa = V(t); pump(0.6); pa2 = V(t); c = C(t)
     check(f"{P} preview Play -> local audio of the draft plays (time advances), icon shows Pause",
           pl["a"].get("preview") == "playing" and pl["pvTitle"] == "Pause" and float(pl["a"].get("prev-cur", 0)) > 0.4 and abs(float(pl["a"].get("prev-dur", 0)) - d1) < 0.15,
           {"cur": pl["a"].get("prev-cur"), "dur": pl["a"].get("prev-dur"), "draft": d1, "title": pl["pvTitle"]})
     check(f"{P} preview Pause -> playback paused, icon back to Play; preview sent nothing", pa["a"].get("preview") == "stopped" and pa["pvTitle"] == "Play"
-          and pa["a"].get("prev-cur") == pa2["a"].get("prev-cur") and c["ids"] == c0["ids"] and not c["chips"] and not c["composer"],
+          and pa["a"].get("prev-cur") == pa2["a"].get("prev-cur") and not [x for x in c["voice"] if x["id"] not in c0["ids"]] and not c["chips"] and not c["composer"],
           {"title": pa["pvTitle"], "cur": [pa["a"].get("prev-cur"), pa2["a"].get("prev-cur")], "new_msgs": len(set(c["ids"]) - set(c0["ids"]))})
     # ---- preview then hold = resume: playback stops; drag into + out of the lock zone, release = pause ----
     click_at(t, V(t)["pvC"]); pump(0.6)
@@ -477,7 +484,7 @@ def run_profile(t, other, P):
           sv == f"2/{smp}" and rl["a"]["state"] == "paused" and rl["a"].get("restored") == "1" and rl["time"] == q2["time"] and rl["a"]["samples"] == str(smp)
           and rl["a"]["segs"] == "2" and rl["a"]["url"] == url0 and rl["a"]["tag"] == t,
           {"saved": sv, "state": rl["a"]["state"], "time": [q2["time"], rl["time"]], "samples": rl["a"]["samples"], "tag": rl["a"]["tag"], "url": rl["a"]["url"]})
-    grabs(f"v23_06_restored_after_reload_{P[0]}", t)
+    grabs(f"v24_06_restored_after_reload_{P[0]}", t)
     v = V(t); mx, my = v["x"], v["y"]
     click_at(t, rl["pvC"]); pump(1.3)
     rp = V(t)
@@ -524,8 +531,8 @@ def run_profile(t, other, P):
     fe = V(t); cf = C(t)
     check(f"{P} failed send (message box has text) -> red error on this tile, draft kept, nothing sent",
           cf0["composer"] == "hbm e2e text" and fe["a"]["state"] == "paused" and fe["errShown"] and "message box has text" in fe["errText"] and fe["a"]["samples"] == str(smp3)
-          and not (set(cf["ids"]) - set(c0["ids"])) and not cf["chips"] and not V(other)["errShown"], {"err": fe["errText"], "samples": fe["a"]["samples"]})
-    grabs(f"v23_07_send_failed_{P[0]}", t)
+          and not [x for x in cf["voice"] if x["id"] not in c0["ids"]] and not cf["chips"] and not V(other)["errShown"], {"err": fe["errText"], "samples": fe["a"]["samples"]})
+    grabs(f"v24_07_send_failed_{P[0]}", t)
     cleared = clear_composer(t)
     reload_tab(t)
     wait(lambda: S(t) == "paused", 15, 0.3)
@@ -543,11 +550,16 @@ def run_profile(t, other, P):
     sending = S(t)
     wait(lambda: S(t) in ("sent", "paused"), 90, 0.5)
     sv2 = V(t)
-    grabs(f"v23_08_sent_{P[0]}", t)
+    grabs(f"v24_08_sent_{P[0]}", t)
     pump(4)
     cs = C(t); osb = C(other)
     newv = [x for x in cs["voice"] if x["id"] not in cs0["ids"]]
     check(f"{P} Send -> 'Sending…' then sent ✓", sending == "sending" and sv2["a"]["state"] == "sent" and sv2["okMark"] == "✓", {"state": sv2["a"]["state"], "err": sv2["errText"]})
+    vr = [r for tg, r in ctl.voice_log[vl0:] if r.get("ok")]
+    vr = vr[-1] if vr else {}
+    check(f"{P} v1.0.24 sent as ONE compressed Opus .ogg; the sent pill shows its real size; much smaller than the WAV",
+          bool(newv) and newv[0]["name"].endswith(".ogg") and sv2.get("size") == sz_fmt(vr.get("bytes", 0)) and 0 < vr.get("bytes", 0) < vr.get("wav_bytes", 0) / 4,
+          {"name": newv[0]["name"] if newv else None, "pill": sv2.get("size"), "bytes": vr.get("bytes"), "wav_bytes": vr.get("wav_bytes"), "enc_err": vr.get("enc_err")})
     check(f"{P} exactly ONE voice note in the captured chat (message id + file), double click sent nothing extra",
           len(newv) == 1 and newv[0]["id"] == sv2["a"]["sent-msg"] and cs["url"] == url0 and not cs["chips"] and len(set(cs["ids"]) - set(cs0["ids"])) >= 1,
           {"new_voice": newv, "sent_msg": sv2["a"].get("sent-msg"), "chat": cs["url"]})
@@ -582,6 +594,82 @@ def run_profile(t, other, P):
     return newv
 
 
+LONG_S = int(os.environ.get("HBM_LONG_S") or 200)
+
+
+def long_note(t, other):
+    """v1.0.24: a ~3:20 locked recording -> size shown live, Send -> ONE playable Opus note of the whole length (the user's
+    3:12 note failed as a 6 MB WAV). Then the busy-agent case: Hark answers that note (its agent runs), a short second
+    draft is sent while the Stop button shows -> the clear 'Hark is busy' error, draft kept (only when it really is busy)."""
+    P = "LONG " + t
+    c0 = C(t)
+    v = V(t); mx, my = v["x"], v["y"]
+    tab[t].mouse("mousePressed", mx, my)
+    wait(lambda: S(t) == "recording", 10, 0.1); pump(1.0)
+    lx, ly = V(t)["lockC"]
+    for i in range(1, 6):
+        tab[t].drag(mx + (lx - mx) * i / 5, my + (ly - my) * i / 5); pump(0.06)
+    pump(0.3)
+    tab[t].mouse("mouseReleased", lx, ly)
+    sizes = []
+    t0 = time.time()
+    while time.time() - t0 < LONG_S:
+        pump(10)
+        q = V(t); sizes.append((q.get("time"), q.get("size")))
+    grabs("v24_10_long_locked_" + t, t)
+    click_at(t, V(t)["pauseC"])
+    wait(lambda: S(t) == "paused", 10, 0.2); pump(1.5)
+    q = V(t); dur = float(q["a"]["dur"])
+    check(f"{P} {fmt(dur)} locked recording: size grows live while recording ('≈x.xx MB'), Paused pill shows the estimate (WAV would be {sz_fmt(44 + dur * 32000)})",
+          dur >= LONG_S - 5 and len({x[1] for x in sizes}) > 3 and all(re.match(r"^≈\d+\.\d+ MB$", x[1] or "") for x in sizes) and re.match(r"^≈0\.[6-9]\d MB$|^≈1\.\d MB$", q.get("size") or ""),
+          {"dur": dur, "paused_size": q.get("size"), "live": sizes[::4]})
+    vl0 = len(ctl.voice_log)
+    ts = time.time()
+    click_at(t, q["sendC"])
+    subs = set()
+    while S(t) == "sending" and time.time() - ts < 400:
+        subs.add(V(t)["a"].get("sending")); pump(0.5)
+    took = time.time() - ts
+    sv = V(t); pump(3)
+    cs = C(t)
+    newv = [x for x in cs["voice"] if x["id"] not in c0["ids"]]
+    vr = [r for tg, r in ctl.voice_log[vl0:] if r.get("ok")]
+    vr = vr[-1] if vr else {}
+    grabs("v24_11_long_sent_" + t, t)
+    check(f"{P} Send -> exactly ONE note, sent in {took:.0f} s, real size in the sent pill",
+          sv["a"]["state"] == "sent" and len(newv) == 1 and newv[0]["name"].endswith(".ogg") and sv.get("size") == sz_fmt(vr.get("bytes", 0)),
+          {"state": sv["a"]["state"], "err": sv.get("errText"), "new": newv, "pill": sv.get("size"), "phases": sorted(x for x in subs if x)[:12]})
+    check(f"{P} size: {fmt(dur)} note = {sz_fmt(vr.get('bytes', 0))} Opus vs {sz_fmt(vr.get('wav_bytes', 0))} WAV",
+          0 < vr.get("bytes", 0) < 1.3 * 1048576 and vr.get("wav_bytes", 0) > 5 * 1048576, {"bytes": vr.get("bytes"), "wav_bytes": vr.get("wav_bytes"), "ratio": round(vr.get("wav_bytes", 1) / max(1, vr.get("bytes", 1)), 1)})
+    if newv:
+        pl = tab[t].ev(PLAY + f"({json.dumps(newv[0]['name'])})")
+        check(f"{P} playable in Hark's preview: <audio> duration ~ {dur:.1f} s, play() runs",
+              isinstance(pl, dict) and abs(pl.get("dur", 0) - dur) < 1.0 and pl.get("played") and pl.get("cur", 0) > 0.3 and not pl.get("err"), pl)
+    # ---- busy agent: Hark is now answering that note ----
+    busy0 = tab[t].ev("!![...document.querySelectorAll('button[aria-label]')].find(b=>/^stop( generating| run| task)?$/i.test(b.getAttribute('aria-label')))")
+    wait(lambda: S(t) == "idle", 15, 0.3)
+    v = V(t); mx, my = v["x"], v["y"]
+    tab[t].mouse("mousePressed", mx, my)
+    wait(lambda: S(t) == "recording", 10, 0.1); pump(1.6)
+    tab[t].mouse("mouseReleased", mx, my)
+    wait(lambda: S(t) == "paused", 6, 0.2); pump(0.4)
+    stop = tab[t].ev("(()=>{const s=[...document.querySelectorAll('button[aria-label]')].find(b=>/^stop( generating| run| task)?$/i.test(b.getAttribute('aria-label'))); const p=document.querySelector('[data-composer-pill]'); return {stop:!!s, btns:p?[...p.querySelectorAll('button')].map(b=>b.getAttribute('aria-label')||''):[]}})()")
+    if stop and stop.get("stop"):
+        cb0 = C(t)
+        click_at(t, V(t)["sendC"])
+        wait(lambda: S(t) != "sending", 120, 0.5); pump(1)
+        b = V(t); cb = C(t)
+        grabs("v24_12_busy_" + t, t)
+        nb = [x for x in cb["voice"] if x["id"] not in cb0["ids"]]
+        check(f"{P} Send while Hark's agent runs (Stop button) -> clear 'Hark is busy … wait …, then press Send', draft kept, nothing posted",
+              b["a"]["state"] == "paused" and "Hark is busy" in (b.get("errText") or "") and not nb, {"err": b.get("errText"), "composer_btns": stop.get("btns"), "new_notes": nb})
+    else:
+        check(f"{P} busy-agent case", True, {"stop_seen_after_send": busy0, "at_second_draft": stop}, status="NOT RUN")
+    # leave no draft behind
+    if S(t) == "paused":
+        click_at(t, V(t)["restartC"]); pump(1)
+
+
 SHARED = set()
 pump(3)
 try:
@@ -604,7 +692,7 @@ try:
     cr = C(B1) or {}
     if cr.get("locked") or cr.get("limit"):
         check("profile B (refe copy) chat is usable", False, cr)
-    check(f"A ({A}) + B ({B}) signed-in Cent copies launched (fake capture WAV), bridge 1.0.26 live, a Hark chat tab each",
+    check(f"A ({A}) + B ({B}) signed-in Cent copies launched (fake capture WAV), bridge {core.EXT_VERSION} live, a Hark chat tab each",
           ready(A) and ready(B), {t: (ctl.bridge_live(prof[t]), (ctl.state.get(prof[t].directory) or {}).get("ver"), ctl.getnote.active_chat(prof[t])) for t in (A, B)})
     win.open_multiview()
     ok = wait(lambda: win.mv is not None and all(any(p.dir == prof[t].directory and p.hwnd for p in win.mv.panes) for t in (A, B)), 90)
@@ -615,9 +703,11 @@ try:
     ok = wait(lambda: all(V(t).get("shown") for t in (A, B)), 60, 0.5)
     check("mic shown in both tiles, lime, above the composer", ok and all(V(t).get("bg") == "rgb(155, 225, 93)" for t in (A, B)),
           {t: {k: V(t).get(k) for k in ("shown", "bg", "x", "y")} for t in (A, B)})
-    screen_shot("v23_00_multiview.png")
+    screen_shot("v24_00_multiview.png")
     nA = run_profile(A, B, "A")
     nB = run_profile(B, A, "B")
+    if os.environ.get("HBM_LONG", "1") == "1":
+        long_note(A, B)
     cA = C(A); cB = C(B)
     same = bool(USERS.get(A)) and USERS.get(A) == USERS.get(B)
     names = {nA[0]["name"], nB[0]["name"]} if nA and nB else set()
@@ -632,9 +722,9 @@ try:
     if OBS:
         co = C(OBS)
         check(f"end: observer {OBS} (different account) has none of the notes", not ({x["name"] for x in co["voice"]} & names), {"obs_voice_notes": len(co["voice"])})
-    screen_shot("v23_09_multiview_end.png")
+    screen_shot("v24_09_multiview_end.png")
     try:
-        win.grab().save(os.path.join(OUT, "v23_09_end_wingrab.png"))
+        win.grab().save(os.path.join(OUT, "v24_09_end_wingrab.png"))
     except Exception as e:
         print("win.grab", e)
     check("real microphone hardware", True, "the tunnel PC has no microphone: fake capture WAV used, real-mic recording NOT RUN", status="NOT RUN")

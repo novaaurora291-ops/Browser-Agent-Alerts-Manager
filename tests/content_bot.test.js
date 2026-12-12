@@ -29,7 +29,7 @@ function page(running, enabled, url) {
   const setEnabled = v => listeners.forEach(f => f({ hbm_bot: { newValue: v } }, "local"));
   return { w, setEnabled };
 }
-const host = w => w.document.getElementById("hbm-running-bot");
+const host = w => w.document.getElementById("hbm-runbot");
 const visible = w => !!host(w) && host(w).style.display === "block";
 (async () => {
   // ---- pure mapping (enabled, liveRun reasons, path) ----
