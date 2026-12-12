@@ -2208,6 +2208,10 @@ class AlertsPage(QWidget):
 
 
 # ======================= Settings =======================
+LOW_VOICE_LABEL = "Low Usage Voice Alert"   # Settings > Live Usage Monitor (v1.0.21; was "Low Usage Sound")
+TEST_VOICE_LABEL = "Test Voice"             # plays the same voice line once
+
+
 def row(text, widget, line=True):
     w = QWidget()
     h = QHBoxLayout(w)
@@ -2336,25 +2340,29 @@ class SettingsPage(QWidget):
                                 "OFF: usage sirf Profiles page ke Refresh se check hogi.")
         v1.addWidget(row("Live Usage Monitor", self.t_usage))
         self.t_usage.toggled.connect(lambda on: self.ctl.set_usage_monitor(on) if not getattr(self, "_loading", False) else None)
-        # Low Usage Sound (v1.0.17): one horn + popup when a Running profile's fresh reading drops below 15 % daily left
+        # Low Usage Voice Alert (v1.0.21, replaces the v1.0.17 horn): one calm voice line + popup when a Running
+        # profile's fresh reading shows Daily or Monthly left at 15 % or below (same settings key low_usage_sound)
         v1.addWidget(hline())
         self.t_lowsound = Toggle()
-        self.t_lowsound.setAccessibleName("Low Usage Sound")
-        self.t_lowsound.setToolTip("ON: jab kisi Running profile ki fresh usage reading mein Daily left 15% se kam ho,\n"
-                                   "ek dafa horn bajega aur popup (profile + remaining usage) aayega.\n"
-                                   "Har profile ke liye sirf ek dafa: daily reset ya 15%+ par wapas aane ke baad hi dobara.")
+        self.t_lowsound.setAccessibleName(LOW_VOICE_LABEL)
+        self.t_lowsound.setToolTip("ON: jab kisi Running profile ki fresh usage reading mein Daily ya Monthly left 15% ya kam ho,\n"
+                                   "ek dafa awaaz aayegi \"Some profiles are nearing their usage limits.\" aur popup (profile + remaining usage).\n"
+                                   "Har profile ke liye sirf ek dafa: reset ya 15% se upar wapas aane ke baad hi dobara.\n"
+                                   "OFF: koi awaaz nahi.")
         self.t_lowsound.toggled.connect(lambda on: self.ctl.set_low_usage_sound(on) if not getattr(self, "_loading", False) else None)
-        self.test_sound_b = button("Test Sound", "outline")
-        self.test_sound_b.setAccessibleName("Test Sound")
-        self.test_sound_b.setMinimumHeight(36)
-        self.test_sound_b.clicked.connect(self.test_low_sound)
+        self.test_voice_b = button(TEST_VOICE_LABEL, "outline")
+        self.test_voice_b.setAccessibleName(TEST_VOICE_LABEL)
+        self.test_voice_b.setToolTip("Wohi awaaz ek dafa sunayein (toggle ON ho ya OFF); koi popup nahi.")
+        self.test_voice_b.setMinimumHeight(36)
+        self.test_voice_b.clicked.connect(self.test_low_voice)
         ls_w = QWidget()
         lsh = QHBoxLayout(ls_w)
         lsh.setContentsMargins(0, 0, 0, 0)
         lsh.setSpacing(12)
-        lsh.addWidget(self.test_sound_b)
+        lsh.addWidget(self.test_voice_b)
         lsh.addWidget(self.t_lowsound)
-        v1.addWidget(row("Low Usage Sound", ls_w))
+        self.low_voice_row = row(LOW_VOICE_LABEL, ls_w)
+        v1.addWidget(self.low_voice_row)
         # Auto Handoff (v1.0.18): its own toggle, independent of the sound
         v1.addWidget(hline())
         self.t_handoff = Toggle()
@@ -2474,10 +2482,10 @@ class SettingsPage(QWidget):
         ctl.telegram_status.connect(self.on_tg)
         self.load()
 
-    def test_low_sound(self):
-        """Test Sound: plays the Low Usage horn once (toggle ON or OFF); no popup, nothing saved."""
+    def test_low_voice(self):
+        """Test Voice: speaks the Low Usage line once (toggle ON or OFF); no popup, nothing saved."""
         from .. import low_usage
-        low_usage.play_horn("Test Sound")
+        low_usage.play_voice(TEST_VOICE_LABEL)
 
     def preview_theme(self, name):
         from . import style

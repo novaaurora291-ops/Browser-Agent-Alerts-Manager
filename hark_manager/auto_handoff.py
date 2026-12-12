@@ -5,7 +5,7 @@ the handoff prompt (low_usage_prompt.PROMPT, the same text Copy Prompt puts on t
 ACTIVE Hark chat, through the same Safe Dispatch path as Get Note:
   verify_tab (bridge live, same profile, exact tab, signed in, composer ready + empty; a busy agent does not hold it
   back: Hark queues it) -> send_prompt (its own dispatch ID, one-send guard) -> confirmed by the new user message ID.
-Once per profile ID per low episode (state under "handoff" in low_usage.json, separate from the horn's flags):
+Once per profile ID per low episode (state under "handoff" in low_usage.json, separate from the voice alert's flags):
   pending   the episode started; waiting for a ready active Hark chat (up to READY_MAX), nothing typed yet
   sending   handed to the bridge; the dispatch ID is saved BEFORE anything is typed
   sent      confirmed (new user message ID, or found as the chat's latest user message): final for the episode

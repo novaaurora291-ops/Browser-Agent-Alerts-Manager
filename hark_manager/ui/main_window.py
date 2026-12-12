@@ -310,7 +310,7 @@ class MainWindow(QMainWindow):
                 QApplication.beep()
 
     def on_low_usage(self, directory, info):
-        """Low Usage Sound: the horn was already played by the controller; show the popup with the profile name and
+        """Low Usage Voice Alert: the voice line was already played by the controller; show the popup with the profile name and
         its remaining daily usage, e.g. 'ref 2 \u00b7 Daily 14% left', and a Focus Profile button."""
         from .low_usage_popup import LowUsagePopup
         pop = self.low_popups.get(directory)

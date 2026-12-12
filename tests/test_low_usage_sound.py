@@ -65,14 +65,13 @@ check("popup text 'ref 2 · Daily 14% left'", alert_text("ref 2", 14) == "ref 2 
 check("reset_ts reads the bridge ISO form + Hark screen form",
       reset_ts(RESET1) == 1796983200.0 and reset_ts("Thu 2026-12-10 3:12 PM PKT (UTC+05:00)") == reset_ts("2026-12-10T10:12:00Z") and reset_ts("") is None)
 
-# horn: WAV is valid and short; play hook + log
-hp = low_usage.make_horn(os.path.join(d, "horn.wav"))
-with wave.open(hp) as w:
+# voice (v1.0.21, replaced the horn): bundled WAV is valid (2-5 s); play hook + log
+with wave.open(low_usage.VOICE_PATH) as w:
     dur = w.getnframes() / w.getframerate()
-check("horn WAV valid, short (0.3-1.0 s)", 0.3 <= dur <= 1.0, dur)
+check("voice WAV valid (2-5 s)", 2.0 <= dur <= 5.0, dur)
 n0 = len(low_usage.PLAYED)
-check("play_horn records the hook + logs", low_usage.play_horn("unit") and len(low_usage.PLAYED) == n0 + 1 and
-      "low usage horn played (unit)" in open(config.LOG_PATH, encoding="utf-8").read())
+check("play_voice records the hook + logs", low_usage.play_voice("unit") and len(low_usage.PLAYED) == n0 + 1 and
+      "low usage voice played (unit)" in open(config.LOG_PATH, encoding="utf-8").read())
 
 # controller logic (unbound Controller methods on a fake): fresh / running / toggle wiring, signal + horn
 from hark_manager import core

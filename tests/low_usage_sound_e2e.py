@@ -1,4 +1,4 @@
-"""Real Windows E2E: Low Usage Sound (v1.0.17). Isolated APPDATA / LOCALAPPDATA + bridge port 47982; two NEW empty
+"""Real Windows E2E: Low Usage Sound (v1.0.17; v1.0.21: the horn is now the voice line, Test Sound is Test Voice). Isolated APPDATA / LOCALAPPDATA + bridge port 47982; two NEW empty
 Cent profiles (no Hark account: nothing can ever be sent to Hark). The real Manager window, Settings page, Controller
 and popup are used; usage readings are INJECTED through the controller's real bridge-report handler
 (handle_report -> _on_usage -> low_usage_check), and Running is simulated (Controller.is_working patched for the test
@@ -25,6 +25,27 @@ os.environ["HBM_MUTE_SOUND"] = "1"
 sys.path.insert(0, ROOT)
 PORT = 47982
 import psutil
+
+
+def hard_exit(code):
+    """End the test process with `code` WITHOUT DLL-detach teardown. os._exit() still runs Qt's DLL_PROCESS_DETACH
+    with the QApplication never destroyed and Python / Qt worker threads Qt still tracks (QThreadStorage warnings);
+    that intermittently crashed with 0xC0000005 (-1073741819) AFTER the summary. The real app is not affected: it
+    returns from app.exec() and Python finalises normally (isolated probe: 3/3 exit 0). TerminateProcess keeps the
+    exit code and skips that teardown."""
+    sys.stdout.flush(); sys.stderr.flush()
+    try:
+        import ctypes
+        from ctypes import wintypes
+        k = ctypes.windll.kernel32
+        k.GetCurrentProcess.restype = wintypes.HANDLE          # 64-bit pseudo-handle -1: needs the real types,
+        k.TerminateProcess.argtypes = [wintypes.HANDLE, wintypes.UINT]   # a default c_int truncates it
+        k.TerminateProcess.restype = wintypes.BOOL
+        if not k.TerminateProcess(k.GetCurrentProcess(), int(code) & 0xFFFFFFFF):
+            print(f"TerminateProcess failed: {ctypes.GetLastError()}", flush=True)
+    except Exception as e:
+        print(f"hard_exit note: {e!r}", flush=True)
+    os._exit(int(code))
 
 
 def kill_cents(paths):
@@ -143,7 +164,7 @@ def horns():
 
 def log_horns():
     try:
-        return open(config.LOG_PATH, encoding="utf-8", errors="replace").read().count("low usage horn played")
+        return open(config.LOG_PATH, encoding="utf-8", errors="replace").read().count("low usage voice played")
     except OSError:
         return 0
 
@@ -180,11 +201,11 @@ if PHASE == "phase1":
     # Test Sound: real audio (unmuted) once
     os.environ["HBM_MUTE_SOUND"] = "0"
     h0, l0 = horns(), log_horns()
-    S.test_sound_b.click(); pump(1.2)
+    S.test_voice_b.click(); pump(1.2)
     os.environ["HBM_MUTE_SOUND"] = "1"
-    check("Test Sound plays (hook + app.log 'low usage horn played (Test Sound)', real winsound, no error)",
-          horns() == h0 + 1 and low_usage.PLAYED[-1][1] == "Test Sound" and log_horns() == l0 + 1 and
-          "low usage horn failed" not in open(config.LOG_PATH, encoding="utf-8").read() and os.path.getsize(low_usage.HORN_PATH) > 1000,
+    check("Test Voice plays (hook + app.log 'low usage voice played (Test Voice)', real winsound, no error)",
+          horns() == h0 + 1 and low_usage.PLAYED[-1][1] == "Test Voice" and log_horns() == l0 + 1 and
+          "low usage voice failed" not in open(config.LOG_PATH, encoding="utf-8").read() and os.path.getsize(low_usage.VOICE_PATH) > 1000,
           low_usage.PLAYED[-1:])
     check("Test Sound shows no popup", not alerts and not win.low_popups)
     # browsers: R1 docked (Manager), R2 undocked (desktop)
@@ -234,17 +255,21 @@ if PHASE == "phase1":
     check("Running R2 (toggle ON again) 12%: horn + popup 'ref 3 · Daily 12% left'",
           horns() == h0 + 2 and len(alerts) == 2 and pop2 is not None and pop2.isVisible() and pop2.text() == "ref 3 \u00b7 Daily 12% left",
           {"alerts": alerts})
-    # Focus Profile: docked R1 -> the Manager shows R1's own window in front
+    # Focus Profile: docked R1 -> (v1.0.18 rule, was: the Manager's single view) the Live Multi-View opens / comes up
+    # with R1's own Cent window in its tile, and that tile is highlighted
     win.go(0); pump(1)
     pop.show(); pop.raise_(); pump(0.5)
     pop.focus_b.click()
-    ok = wait(lambda: win.stack.currentIndex() == 3 and win.view.dir == prof[R1].directory and fg_root()[0] == int(win.winId())
-              and win.view.hwnd and root_of(win.view.hwnd) == int(win.winId()) and win32gui.IsWindowVisible(int(win.view.hwnd)), 15)
-    hosted = win.view.hwnd
+    ok = wait(lambda: win.mv is not None and win.mv.isVisible()
+              and any(pn.dir == prof[R1].directory and pn.hwnd for pn in win.mv.panes)
+              and win.mv.highlight is not None and win.mv.highlight.starts >= 1, 25)
+    pane = next((pn for pn in win.mv.panes if pn.dir == prof[R1].directory), None) if win.mv is not None else None
+    hosted = pane.hwnd if pane is not None else None
     pump(1)
-    check("Focus Profile (docked R1): Manager in front showing R1's own Cent window",
-          ok and pop.focused is True and not pop.isVisible() and chrome.window_profile_ok(int(hosted), prof[R1].data_dir),
-          {"stack": win.stack.currentIndex(), "view_dir": win.view.dir, "fg": fg_root(), "win": int(win.winId()), "hosted": hosted})
+    check("Focus Profile (docked R1): Live Multi-View shows R1's own Cent window in its tile + tile highlighted",
+          ok and pop.focused is True and not pop.isVisible() and hosted and chrome.window_profile_ok(int(hosted), prof[R1].data_dir),
+          {"mv": bool(win.mv is not None and win.mv.isVisible()), "panes": [pn.dir for pn in win.mv.panes] if win.mv is not None else [],
+           "hosted": hosted, "hl_starts": win.mv.highlight.starts if win.mv is not None and win.mv.highlight is not None else None})
     shot("3_focus_docked_r1.png")
     # Focus Profile: undocked R2 -> R2's desktop Cent window becomes the foreground window
     win.go(0); pump(0.5)
@@ -269,10 +294,10 @@ if PHASE == "phase2":
     h0 = horns()
     inject(R1, 12)
     check("restart: Running R1 12% -> no repeat", horns() == h0 and not alerts)
-    inject(R1, 15)
-    check("R1 back to 15%: re-armed, no horn", horns() == h0 and not ctl.low_usage.alerted(R1))
+    inject(R1, 16)                      # v1.0.18 rule: 15 % still alerts, a reading ABOVE 15 % re-arms
+    check("R1 back to 16%: re-armed, no voice", horns() == h0 and not ctl.low_usage.alerted(R1))
     inject(R1, 14)
-    check("R1 15% -> 14% again: horn + popup again", horns() == h0 + 1 and len(alerts) == 1 and alerts[-1][1]["text"] == "ref 2 \u00b7 Daily 14% left", alerts)
+    check("R1 16% -> 14% again: voice + popup again", horns() == h0 + 1 and len(alerts) == 1 and alerts[-1][1]["text"] == "ref 2 \u00b7 Daily 14% left", alerts)
     inject(R1, 13)
     check("R1 14% -> 13%: no repeat after re-arm", horns() == h0 + 1 and len(alerts) == 1)
     wait(lambda: time.time() > D["r2_reset_ts"] + 2, 60)
@@ -299,6 +324,20 @@ except Exception:
     pass
 kill_cents([PROF]); pump(1)
 print(f"\n[{PHASE}] {res.count('PASS')}/{len(res)} PASS", flush=True)
-win.quitting = True
-ctl.bridge.stop()
-os._exit(0 if res and all(r == "PASS" for r in res) else 1)
+# clean teardown through the app's own exit path before the hard exit (v1.0.21: os._exit with the window, popups,
+# tray and Qt worker threads still alive crashed with 0xC0000005 after the summary), then hard_exit
+try:
+    import winsound
+    winsound.PlaySound(None, 0)
+except Exception:
+    pass
+try:
+    win.quit()                          # quitting=True, Multi-View closed, docks released, tray hidden, bridge stopped
+    pump(0.8)
+    from PySide6.QtCore import QCoreApplication, QEvent, QThreadPool
+    QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+    QThreadPool.globalInstance().waitForDone(3000)
+    app.processEvents()
+except Exception as e:
+    print(f"teardown note: {e!r}", flush=True)
+hard_exit(0 if res and all(r == "PASS" for r in res) else 1)

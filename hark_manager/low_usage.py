@@ -1,6 +1,7 @@
-"""Low Usage Alert (Settings > Live Usage Monitor > Low Usage Sound): one short horn + the Low Usage Alert popup when a
+"""Low Usage Alert (Settings > Live Usage Monitor > Low Usage Voice Alert): the calm voice line "Some profiles are nearing
+their usage limits." (v1.0.21; a short horn in v1.0.17 - v1.0.20) + the Low Usage Alert popup when a
 RUNNING profile's FRESH bridge reading shows Daily left OR Monthly left at 15 % or below (v1.0.18; v1.0.17 was Daily
-only and strictly below 15 %). The horn sounds ONCE per profile and metric: the alerted state is saved per stable
+only and strictly below 15 %). The voice plays ONCE per profile and metric: the alerted state is saved per stable
 profile ID (tag) in %APPDATA%\\HarkBrowserManager\\low_usage.json (Daily at the top level as in v1.0.17, Monthly under
 "monthly"), so further usage checks and Manager restarts do not repeat it. A metric is re-armed only by
   * a new period of THAT metric (the daily / monthly reset time saved with its alert has passed), or
@@ -14,15 +15,13 @@ import datetime
 import json
 import os
 import re
-import struct
 import time
-import wave
 
 from . import config
 from .usage import valid_reading
 
 PATH = os.path.join(config.APPDATA, "low_usage.json")
-THRESHOLD = 15            # popup + horn: Daily OR Monthly left AT OR BELOW this (15 % yes, 16 % no)
+THRESHOLD = 15            # popup + voice: Daily OR Monthly left AT OR BELOW this (15 % yes, 16 % no)
 HANDOFF_BELOW = 15        # Auto Handoff: Daily OR Monthly left STRICTLY below this (14 % yes, 15 % no)
 FRESH_S = 180             # a reading counts as fresh only if it arrived within this many seconds of being taken
 METRICS = ("daily", "monthly")
@@ -152,7 +151,7 @@ class LowUsageAlerts:
         return now >= rts
 
     def evaluate(self, tag, reading, running, enabled, fresh, now=None):
-        """Decide for ONE reading. Returns (alert, why): alert is True only when the horn + popup must happen now
+        """Decide for ONE reading. Returns (alert, why): alert is True only when the voice + popup must happen now
         (the triggering metrics are then saved as alerted and listed in self.fired). `why` says what was decided."""
         now = now or time.time()
         self.fired = ()
@@ -184,7 +183,7 @@ class LowUsageAlerts:
         if not fire:
             return False, "; ".join(whys) or "nothing low"
         if not enabled:
-            return False, "Low Usage Sound OFF"
+            return False, "Low Usage Voice Alert OFF"
         if not running:
             return False, "profile not Running"
         for m, left in fire:
@@ -248,51 +247,29 @@ class LowUsageAlerts:
         return True, "episode start: " + ", ".join(f"{m} {d if m == 'daily' else mo}% left" for m in low)
 
 
-# ---------- the horn ----------
-HORN_PATH = os.path.join(config.LOCALDATA, "low_usage_horn.wav")
-PLAYED = []               # test hook: (time, why) of every horn played (or muted) in this process
+# ---------- the voice (v1.0.21; replaces the v1.0.17 horn) ----------
+VOICE_TEXT = "Some profiles are nearing their usage limits."
+# a calm English voice line, generated offline with Windows SAPI (Microsoft Zira Desktop, rate -1, volume 100,
+# 22.05 kHz 16-bit mono) and bundled by build.bat's hark_manager\ui\assets --add-data
+VOICE_PATH = config.resource_path("hark_manager", "ui", "assets", "low_usage_voice.wav")
+PLAYED = []               # test hook: (time, why) of every voice line played (or muted) in this process
 
 
-def make_horn(path=None):
-    """A short (~0.6 s) two-tone car-horn style WAV, written once next to the Manager's local data."""
-    path = path or HORN_PATH
-    if os.path.exists(path) and os.path.getsize(path) > 1000:
-        return path
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    rate, dur = 22050, 0.6
-    n = int(rate * dur)
-    frames = bytearray()
-    for i in range(n):
-        t = i / rate
-        env = min(1.0, t / 0.02, (dur - t) / 0.06)            # quick attack, short fade out
-        x = 0.0
-        for f, a in ((392.0, 1.0), (494.0, 0.8)):              # G4 + B4: a horn chord
-            ph = (t * f) % 1.0
-            x += a * (2 * ph - 1)                              # sawtooth: brassy
-        x = max(-1.0, min(1.0, x * 0.35 * env))
-        frames += struct.pack("<h", int(x * 32000))
-    tmp = path + ".tmp"
-    with wave.open(tmp, "wb") as w:
-        w.setnchannels(1)
-        w.setsampwidth(2)
-        w.setframerate(rate)
-        w.writeframes(bytes(frames))
-    os.replace(tmp, path)
-    return path
-
-
-def play_horn(why=""):
-    """Play the horn once, asynchronously. Logged as 'low usage horn played (<why>)' and recorded in PLAYED.
-    HBM_MUTE_SOUND=1 (tests) records + logs it without any audio. Returns True when it was played (or muted)."""
+def play_voice(why=""):
+    """Speak the Low Usage line ONCE, asynchronously (no loop). Logged as 'low usage voice played (<why>)' and recorded
+    in PLAYED. HBM_MUTE_SOUND=1 (tests) records + logs it without any audio. Returns True when it was played (or
+    muted). A missing / unplayable WAV falls back to a system beep (logged 'low usage voice failed')."""
     muted = os.environ.get("HBM_MUTE_SOUND") == "1"
     ok = True
     if not muted:
         try:
             import winsound
-            winsound.PlaySound(make_horn(), winsound.SND_FILENAME | winsound.SND_ASYNC | winsound.SND_NODEFAULT)
+            if not os.path.isfile(VOICE_PATH):
+                raise FileNotFoundError(VOICE_PATH)
+            winsound.PlaySound(VOICE_PATH, winsound.SND_FILENAME | winsound.SND_ASYNC | winsound.SND_NODEFAULT)
         except Exception as e:
             ok = False
-            config.log(f"low usage horn failed ({why}): {e}")
+            config.log(f"low usage voice failed ({why}): {e}")
             try:
                 import winsound
                 winsound.MessageBeep(winsound.MB_ICONEXCLAMATION)
@@ -301,5 +278,5 @@ def play_horn(why=""):
                 pass
     if ok:
         PLAYED.append((time.time(), why))
-        config.log(f"low usage horn played ({why}){' [muted]' if muted else ''}")
+        config.log(f"low usage voice played ({why}){' [muted]' if muted else ''}")
     return ok

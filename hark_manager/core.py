@@ -78,7 +78,7 @@ class Controller(QObject):
     refresh_done = Signal(dict)          # profile_dir -> {"vpn", "activity", "limit"}: fresh value or "unknown"
     stop_done = Signal(str, bool, str)   # profile_dir, closed, detail (Stop button: that profile's own Cent only)
     delete_done = Signal(list, list)     # deleted [{key, name, ...}], refused / failed [{key, name, why}]
-    low_usage_alert = Signal(str, dict)  # profile_dir, {tag, name, left, text}: Low Usage Alert popup (horn already played)
+    low_usage_alert = Signal(str, dict)  # profile_dir, {tag, name, left, text}: Low Usage Alert popup (voice already played)
     _del_finish = Signal(list, list)     # worker thread -> UI thread: folders removed / refused
 
     def __init__(self):
@@ -106,7 +106,7 @@ class Controller(QObject):
         self.hello.changed.connect(lambda _tag: self.changed.emit())
         self.usage = UsageStore()            # Live Usage Monitor: last reading per profile, survives close + restart
         self.usage_asked = {}                # profile tag -> time the last usage_check was queued
-        self.low_usage = low_usage.LowUsageAlerts()   # Low Usage Sound: alerted state per profile ID, survives restart
+        self.low_usage = low_usage.LowUsageAlerts()   # Low Usage Voice Alert: alerted state per profile ID, survives restart
         from .auto_handoff import AutoHandoff
         self.handoff = AutoHandoff(self, self.low_usage)   # Auto Handoff: the handoff prompt once per low episode
         self.handoff.changed.connect(lambda _tag: self.changed.emit())
@@ -1086,7 +1086,7 @@ class Controller(QObject):
         self.low_usage_check(p, r, res)
         return True
 
-    # ---------- Low Usage Sound (v1.0.17) ----------
+    # ---------- Low Usage Voice Alert (v1.0.17 horn, v1.0.21 voice) ----------
     def usage_fresh(self, p, res, now=None):
         """A reading is FRESH when the bridge took it just now (its 'at' within FRESH_S) in answer to a check this
         Manager queued for this profile in this run (never a leftover / replayed report)."""
@@ -1101,7 +1101,7 @@ class Controller(QObject):
         return bool(asked) and now - asked <= low_usage.FRESH_S + 120
 
     def low_usage_check(self, p, r, res):
-        """After every usage reading: horn + Low Usage Alert popup once when a RUNNING profile's fresh reading shows
+        """After every usage reading: the voice line + Low Usage Alert popup once when a RUNNING profile's fresh reading shows
         Daily OR Monthly left at 15 % or below (per metric, once); then the separate Auto Handoff decision."""
         try:
             fresh = bool(r) and not res.get("err") and self.usage_fresh(p, res)
@@ -1109,13 +1109,13 @@ class Controller(QObject):
             on = bool(self.settings["low_usage_sound"])
             alert, why = self.low_usage.evaluate(p.tag, r, running, on, fresh)
             if r and (alert or max(r.get("daily_used", 0), r.get("monthly_used", 0)) >= 100 - low_usage.THRESHOLD):
-                log(f"low usage {p.tag}: {why} (running={running}, sound={'ON' if on else 'OFF'}, fresh={fresh})")
+                log(f"low usage {p.tag}: {why} (running={running}, voice={'ON' if on else 'OFF'}, fresh={fresh})")
             if alert:
                 left = low_usage.daily_left(r)
                 mleft = low_usage.monthly_left(r)
                 fired = self.low_usage.fired or ("daily",)
                 what = " + ".join(f"{m} {left if m == 'daily' else mleft}%" for m in fired)
-                low_usage.play_horn(f"{p.tag} {what} left")
+                low_usage.play_voice(f"{p.tag} {what} left")   # once per episode; never when OFF (evaluate)
                 info = {"tag": p.tag, "name": p.name, "left": left,
                         "text": low_usage.alert_text(p.name, left, mleft, fired)}
                 if fired != ("daily",):
@@ -1146,7 +1146,7 @@ class Controller(QObject):
             log(f"auto handoff {getattr(p, 'tag', '?')}: check error {e}")
 
     def set_auto_handoff(self, on):
-        """Settings toggle: saved at once (restored after a restart); independent of Low Usage Sound."""
+        """Settings toggle: saved at once (restored after a restart); independent of Low Usage Voice Alert."""
         on = bool(on)
         if bool(self.settings["auto_handoff"]) != on:
             self.settings["auto_handoff"] = on
@@ -1155,12 +1155,13 @@ class Controller(QObject):
         self.changed.emit()
 
     def set_low_usage_sound(self, on):
-        """Settings toggle: saved at once (restored after a restart)."""
+        """Settings > Low Usage Voice Alert (v1.0.21; was Low Usage Sound): saved at once under the same settings key
+        `low_usage_sound` (restored after a restart, default OFF)."""
         on = bool(on)
         if bool(self.settings["low_usage_sound"]) != on:
             self.settings["low_usage_sound"] = on
             self.settings.save()
-        log(f"low usage sound {'ON' if on else 'OFF'}")
+        log(f"low usage voice alert {'ON' if on else 'OFF'}")
 
     # ---------- Profiles page Refresh: fresh VPN + activity + Check Limit for every open profile ----------
     REFRESH_TIMEOUT = 45      # s: a bridge picks commands up on its next report (Hark tab change or 30 s heartbeat)
