@@ -1,7 +1,8 @@
 """Update from GitHub (v1.0.29), the Manager's side: checks GitHub every 30 min (and on Check now), tells the PC
 (sidebar notice + Settings > Updates) and the phone (Phone Link banner) "New update available: vX", and on a
 confirmed Update now starts the detached updater (hark_manager/update_runner.py, see updater.py) and follows its
-progress. When the updater asks it to, the Manager closes cleanly (docked Cent windows back to the desktop, Phone
+progress. v1.0.31: a source run (not frozen: RUN_HARK_MANAGER.bat / python run.py) only pulls, installs and restarts
+from source (no EXE build); Settings > Updates > Update mode can make an EXE run do the same. When the updater asks it to, the Manager closes cleanly (docked Cent windows back to the desktop, Phone
 Link stopped); the new version marks the update done when it starts and Phone Link comes back on the same link."""
 import os
 import secrets
@@ -33,7 +34,7 @@ class UpdateManager(QObject):
         self.ctl = ctl
         self.current = _version()
         self.repo = updater.find_repo(config.TOOL_DIR, os.environ.get("HBM_UPDATE_REPO", ""))
-        self.mode = "exe" if getattr(sys, "frozen", False) else "source"
+        self.frozen = bool(getattr(sys, "frozen", False))
         self.dir = updater.update_dir(config.LOCALDATA)
         self.status_path = os.path.join(self.dir, "status.json")
         self.log_path = os.path.join(self.dir, "update.log")
@@ -50,6 +51,28 @@ class UpdateManager(QObject):
         self.t_check.start(int(every * 1000))
         if self.ctl.settings.get("update_check", True):
             QTimer.singleShot(int(float(os.environ.get("HBM_UPDATE_FIRST_S") or FIRST_CHECK) * 1000), self.check_now)
+
+    # ---------- Update mode (v1.0.31) ----------
+    @property
+    def mode_setting(self):
+        return updater.norm_mode_setting(self.ctl.settings.get("update_mode", updater.MODE_AUTO))
+
+    @property
+    def mode(self):
+        """'source' (pull, install, restart; no build) or 'exe' (the v1.0.29 rebuild)."""
+        return updater.resolve_mode(self.frozen, self.mode_setting)
+
+    def set_mode(self, value):
+        v = updater.norm_mode_setting(value)
+        if v == self.mode_setting:
+            return
+        self.ctl.settings["update_mode"] = v
+        try:
+            self.ctl.settings.save()
+        except Exception as e:
+            log(f"update: could not save the update mode: {e!r}")
+        log(f"update: Update mode = {v} -> {self.mode} ({'EXE' if self.frozen else 'source'} run)")
+        self.changed.emit()
 
     # ---------- start-up: the update that restarted us ----------
     def _startup(self):
@@ -124,10 +147,14 @@ class UpdateManager(QObject):
             st = "error"
         avail = bool(self.check.get("available")) and updater.is_newer(self.check.get("latest"), self.current)
         link = self.ctl.settings.get("phone_link_type", "quick") if hasattr(self.ctl, "settings") else "quick"
+        # the steps of the update that is running / failed (its own mode), else of the next one
+        mode = s.get("mode") if (st in updater.RUNNING or st in ("error", "done")) and s.get("mode") in ("source", "exe") else self.mode
+        steps = updater.steps_for(mode)
         return {"current": self.current, "latest": self.check.get("latest", ""), "available": avail,
                 "checking": self.checking, "checked_at": self.check.get("checked_at", 0), "check_error": self.check.get("error", ""),
-                "can_update": bool(self.repo), "repo": self.repo, "mode": self.mode, "link_type": link,
-                "state": st, "step": (int(s.get("step") or 0) if st == "error" else updater.step_no(st)),
+                "can_update": bool(self.repo), "repo": self.repo, "mode": mode, "mode_text": updater.MODE_TEXT[mode],
+                "mode_setting": self.mode_setting, "frozen": self.frozen, "steps": steps, "link_type": link,
+                "state": st, "step": (int(s.get("step") or 0) if st == "error" else updater.step_no(st, mode)),
                 "step_text": updater.STATE_TEXT.get(st, st),
                 "msg": s.get("msg", "") if st != "idle" else "", "to": s.get("to", ""), "from": s.get("from", ""),
                 "tail": s.get("tail", []) if st == "error" else [], "t": s.get("t", 0)}
@@ -138,29 +165,31 @@ class UpdateManager(QObject):
         if self.running():
             return True, "An update is already running"
         if not self.repo:
-            return False, "Updates need the GitHub folder: put the EXE in the synced Hark Browser Manager folder"
+            return False, ("Updates need the GitHub folder: put the EXE in the synced Hark Browser Manager folder" if self.frozen
+                           else "Updates need the synced GitHub folder (a git clone with run.py)")
         if not self.check.get("available"):
             return False, "No newer version found. Press Check now first."
         latest = self.check.get("latest", "")
         if version and updater.parse_version(version) != updater.parse_version(latest):
             return False, f"GitHub now has v{latest}. Check again."
         env = updater.clean_env()
+        mode = self.mode
         py = updater.find_python(env)
         if not py:
-            return False, "Python not found (build.bat needs it too). Install Python 3.12 from python.org"
+            return False, "Python not found (the update needs it). Install Python 3.12 from python.org"
         src = os.path.join(self.repo, "hark_manager", "update_runner.py")
         if not os.path.isfile(src):
             src = config.resource_path("hark_manager", "update_runner.py")
         inst = "HarkBrowserManager" + (("-" + os.environ["HBM_INSTANCE"]) if os.environ.get("HBM_INSTANCE") else "")
         job_id = secrets.token_hex(6)
-        pyw = py[:-10] + "pythonw.exe" if py.lower().endswith("python.exe") else py
+        pyw = updater.pythonw_for(py)
         job = {"job_id": job_id, "repo": self.repo, "branch": self.check.get("branch") or updater.current_branch(self.repo) or updater.DEFAULT_BRANCH,
-               "mode": self.mode, "exe": sys.executable if self.mode == "exe" else "", "python": py,
-               "pythonw": pyw if os.path.isfile(pyw) else py, "manager_pid": os.getpid(), "pipe": inst,
+               "mode": mode, "exe": sys.executable if self.frozen else "", "python": py,
+               "pythonw": pyw, "manager_pid": os.getpid(), "pipe": inst, "steps": updater.steps_for(mode),
                "status": self.status_path, "log": self.log_path, "from": self.current, "to": latest,
                "start_wait": float(os.environ.get("HBM_UPDATE_START_WAIT") or 180)}
         st = {"state": "starting", "msg": "Starting the updater…", "job_id": job_id, "from": self.current, "to": latest,
-              "t": time.time(), "started": time.time(), "manager_pid": os.getpid(), "mode": self.mode}
+              "t": time.time(), "started": time.time(), "manager_pid": os.getpid(), "mode": mode, "step": 1}
         try:
             updater.write_status(self.status_path, st)
             pid = updater.launch_runner(job, src, self.dir, env)
@@ -173,7 +202,7 @@ class UpdateManager(QObject):
         st["runner_pid"] = pid
         self.status = st
         self._quit_asked = False
-        log(f"update: Update now -> v{latest} ({self.mode}; updater pid {pid}; folder {self.repo}; log {self.log_path})")
+        log(f"update: Update now -> v{latest} ({mode}{'' if mode == 'exe' else ', no build'}; updater pid {pid}; folder {self.repo}; log {self.log_path})")
         self.t_poll.start()
         self.changed.emit()
         return True, f"Updating to v{latest}…"

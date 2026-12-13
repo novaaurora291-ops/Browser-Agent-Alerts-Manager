@@ -18,6 +18,13 @@ import sys
 import time
 
 STATES = ["pulling", "installing", "building", "closing", "restarting"]       # in order; then done / error
+# v1.0.31 Update mode (Settings > Updates): "auto" = a source run (python run.py / RUN_HARK_MANAGER.bat) only syncs and
+# restarts from source, an EXE run rebuilds the EXE (the v1.0.29 flow); "source" = always sync + restart from source,
+# never build (an EXE run is closed and the Manager comes back from source, the way RUN_HARK_MANAGER.bat starts it).
+MODE_AUTO, MODE_SOURCE = "auto", "source"
+UPDATE_MODES = [(MODE_AUTO, "Auto (source: restart only, EXE: rebuild)"), (MODE_SOURCE, "Source: sync + restart (no build)")]
+STEPS = {"source": ["Pull", "Install", "Restart"], "exe": ["Pull", "Install", "Build", "Restart"]}
+MODE_TEXT = {"source": "Source mode: sync + restart, no build", "exe": "EXE mode: sync + rebuild the EXE"}
 STATE_TEXT = {"idle": "", "starting": "starting the updater", "pulling": "pulling the update from GitHub",
               "installing": "installing Python packages", "building": "building the EXE",
               "closing": "restarting the Manager", "restarting": "restarting the Manager",
@@ -169,8 +176,43 @@ def pid_alive(pid):
             return False
 
 
-def step_no(state):
+def norm_mode_setting(v):
+    return v if v in (MODE_AUTO, MODE_SOURCE) else MODE_AUTO
+
+
+def resolve_mode(frozen, setting=MODE_AUTO):
+    """-> 'source' (pull, install, restart from source; no build) or 'exe' (pull, install, build, replace the EXE).
+    Not frozen (python run.py / RUN_HARK_MANAGER.bat) is always source; an EXE run is 'exe' unless Update mode = Source."""
+    if not frozen:
+        return "source"
+    return "source" if norm_mode_setting(setting) == MODE_SOURCE else "exe"
+
+
+def steps_for(mode):
+    return list(STEPS["source" if mode == "source" else "exe"])
+
+
+def step_no(state, mode="exe"):
+    """1-based step shown on the PC / phone; len(steps)+1 = done. Source mode has no Build step."""
+    if mode == "source":
+        return {"pulling": 1, "installing": 2, "closing": 3, "restarting": 3, "done": 4}.get(state, 0)
     return {"pulling": 1, "installing": 2, "building": 3, "closing": 4, "restarting": 4, "done": 5}.get(state, 0)
+
+
+def pythonw_for(py):
+    """pythonw.exe next to python.exe (no console window), as RUN_HARK_MANAGER.bat does: set PYW=%PY:python.exe=pythonw.exe%."""
+    if py and py.lower().endswith("python.exe"):
+        w = py[:-len("python.exe")] + "pythonw.exe"
+        if os.path.isfile(w):
+            return w
+    return py
+
+
+def source_launch(repo, py):
+    """How a source run is started: exactly what RUN_HARK_MANAGER.bat does (cd /d the folder; start "" pythonw.exe
+    <folder>\\run.py, python.exe when there is no pythonw.exe). update_runner.py restarts the Manager the same way
+    (its own copy, checked equal by tests/test_updater.py). -> (cmd list, cwd)"""
+    return [pythonw_for(py), os.path.join(repo, "run.py")], repo
 
 
 # ---------------- starting the updater ----------------

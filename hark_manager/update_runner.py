@@ -1,15 +1,18 @@
-"""Hark Browser Manager updater (v1.0.29). Runs as its OWN hidden process (python update_runner.py job.json), never
+"""Hark Browser Manager updater (v1.0.29; v1.0.31 source mode). Runs as its OWN hidden process (python update_runner.py job.json), never
 inside the running Manager; standard library only. Started by the Manager (Update now, on the PC or the phone).
 
   1 pulling     git fetch + fast-forward of the folder's branch (SYNC_FROM_GITHUB.bat rules: stops on local edits or
                 commits GitHub does not have; restore point branch backup/before-update-<time>)
   2 installing  python -m pip install -r requirements.txt (same Python build.bat uses)
-  3 building    build.bat (HBM_NOPAUSE=1) into build\\update_dist (never over the running EXE)        [EXE only]
+  3 building    build.bat (HBM_NOPAUSE=1) into build\\update_dist (never over the running EXE)    [EXE mode only]
   4 closing     asks the Manager to close cleanly (status file, then its pipe "quit"); waits for it to exit
     restarting  the new EXE goes where the running one is (old one kept as .exe.old), started; waits for the new
-                version to report "done" in the status file (source runs: run.py again)
-Any failure: the source goes back to the commit it was on; before step 4 the old Manager simply keeps running, after
-it the old EXE is put back and started again. status.json + update.log in %LOCALAPPDATA%\\HarkBrowserManager\\update.
+                version to report "done" in the status file
+Source mode (v1.0.31; a source run, or Update mode = Source): steps Pull / Install / Restart, NO build: after the
+pull + pip install the Manager is closed and started again from source exactly like RUN_HARK_MANAGER.bat does it
+(pythonw.exe next to the same python.exe, <folder>\\run.py, working dir = the folder; see source_launch).
+Any failure: the source goes back to the commit it was on; before closing the old Manager simply keeps running, after
+it the old EXE is put back and started again (source mode: the old commit is started again from source). status.json + update.log in %LOCALAPPDATA%\\HarkBrowserManager\\update.
 BrowserProfiles\\ and %APPDATA%\\HarkBrowserManager are never touched."""
 import json
 import os
@@ -170,7 +173,7 @@ def launch(cmd, cwd):
         try:
             p = subprocess.Popen(cmd, cwd=cwd, env=env, creationflags=fl, close_fds=True,
                                  stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            log(f"started {cmd} pid {p.pid}")
+            log(f"started {cmd} in {cwd} pid {p.pid}")
             return p
         except OSError as e:
             log(f"start {cmd} with flags {fl:#x} failed: {e!r}")
@@ -179,6 +182,35 @@ def launch(cmd, cwd):
 
 class Fail(Exception):
     pass
+
+
+STEP_NO = {"source": {"pulling": 1, "installing": 2, "closing": 3, "restarting": 3},
+           "exe": {"pulling": 1, "installing": 2, "building": 3, "closing": 4, "restarting": 4}}
+
+
+def pythonw_for(py):
+    """Same as updater.pythonw_for (RUN_HARK_MANAGER.bat: set PYW=%PY:python.exe=pythonw.exe%)."""
+    if py and py.lower().endswith("python.exe"):
+        w = py[:-len("python.exe")] + "pythonw.exe"
+        if os.path.isfile(w):
+            return w
+    return py
+
+
+def source_launch(repo, py):
+    """Same as updater.source_launch: what RUN_HARK_MANAGER.bat starts (pythonw.exe <folder>\\run.py in <folder>)."""
+    return [pythonw_for(py), os.path.join(repo, "run.py")], repo
+
+
+def start_source(repo):
+    cmd, cwd = source_launch(repo, job.get("python") or sys.executable)
+    return launch(cmd, cwd)
+
+
+def why_no_start(repo):
+    """pythonw shows nothing when the new code crashes at start: import it once with python.exe so the traceback
+    lands in update.log (and in the log tail on the phone / PC)."""
+    run([job.get("python") or sys.executable, "-c", "import hark_manager.app"], repo, 90)
 
 
 def main():
@@ -191,8 +223,11 @@ def main():
     ST.update(job_id=job.get("job_id"), mode=job["mode"], started=time.time(), new_pid=0, quit=False,
               manager_pid=job["manager_pid"])
     log("=" * 70)
-    log(f"update {job.get('from')} -> {job.get('to') or '?'} ({job['mode']}) in {job['repo']} branch {job['branch']}; "
-        f"running {job.get('exe') or 'run.py'} pid {job['manager_pid']}")
+    mode = "source" if job["mode"] == "source" else "exe"
+    sn = STEP_NO[mode]
+    ST["steps"] = job.get("steps") or (["Pull", "Install", "Restart"] if mode == "source" else ["Pull", "Install", "Build", "Restart"])
+    log(f"update {job.get('from')} -> {job.get('to') or '?'} ({mode}{', no build' if mode == 'source' else ''}) in {job['repo']} "
+        f"branch {job['branch']}; running {job.get('exe') or 'run.py'} pid {job['manager_pid']}")
     repo, branch, py = job["repo"], job["branch"], job["python"]
     old_head = ""
     pulled = False
@@ -201,7 +236,7 @@ def main():
     backup_exe = target + ".old" if target else ""
     try:
         # ---------- 1 pulling ----------
-        status("pulling", "Pulling the update from GitHub…", step=1)
+        status("pulling", "Pulling the update from GitHub…", step=sn["pulling"])
         rc, old_head = git("rev-parse", "HEAD")
         if rc != 0:
             raise Fail("This folder is not a git clone")
@@ -224,22 +259,26 @@ def main():
                 raise Fail("The fast-forward failed (an untracked file in the way?). Nothing was overwritten.")
             pulled = True
         else:
-            log("source already at GitHub's commit (the running EXE is older): building it")
+            log("source already at GitHub's commit (the running version is older): " + ("restarting it" if mode == "source" else "building it"))
         to = read_version(os.path.join(repo, "hark_manager", "version.py"))
         ST["to"] = to
         ST["to_sha"] = remote[:7]
         log(f"source now {remote[:7]} = v{to}")
 
         # ---------- 2 installing ----------
-        status("installing", "Installing Python packages…", step=2)
+        status("installing", "Installing Python packages…", step=sn["installing"])
         rc = run([py, "-m", "pip", "install", "-q", "--disable-pip-version-check", "-r", "requirements.txt"], repo, 1200)
         if rc != 0:
             raise Fail(f"pip could not install requirements.txt (exit {rc}; no internet?)")
+        # the new code must at least compile, before the running Manager is closed (a syntax error stops here)
+        rc = run([py, "-m", "compileall", "-q", "hark_manager", "run.py"], repo, 300)
+        if rc != 0:
+            raise Fail(f"The new code has a Python error (compile check exit {rc}). The running version is unchanged.")
 
         # ---------- 3 building ----------
         new_exe = ""
-        if job["mode"] == "exe":
-            status("building", "Building the new EXE (2-5 min)…", step=3)
+        if mode == "exe":
+            status("building", "Building the new EXE (2-5 min)…", step=sn["building"])
             dist = os.path.join(repo, "build", "update_dist")
             new_exe = os.path.join(dist, EXE_NAME)
             if os.path.exists(new_exe):
@@ -251,10 +290,10 @@ def main():
                 raise Fail(f"build.bat failed (exit {rc}). The running version is unchanged.")
             log(f"built {new_exe} ({os.path.getsize(new_exe)} bytes)")
         else:
-            status("building", "Running from source: nothing to build", step=3)
+            log("source mode: no EXE build (the Manager restarts from source)")
 
         # ---------- 4 closing ----------
-        status("closing", "Closing the Manager…", step=4, quit=True)
+        status("closing", "Closing the Manager…", step=sn["closing"], quit=True)
         pid = job["manager_pid"]
         t_end = time.time() + 120
         piped = False
@@ -269,8 +308,8 @@ def main():
         log(f"Manager pid {pid} exited after {time.time() - t0:.1f} s")
 
         # ---------- restarting ----------
-        status("restarting", f"Starting v{ST.get('to')}…", step=4, quit=False)
-        if job["mode"] == "exe":
+        status("restarting", f"Starting v{ST.get('to')}" + (" from source…" if mode == "source" else "…"), step=sn["restarting"], quit=False)
+        if mode == "exe":
             shutil.copy2(target, backup_exe)
             for i in range(40):
                 try:
@@ -283,7 +322,7 @@ def main():
             log(f"replaced {target} (old one kept as {backup_exe})")
             p = launch([target], os.path.dirname(target))
         else:
-            p = launch([job.get("pythonw") or py, os.path.join(repo, "run.py")], repo)
+            p = start_source(repo)
         if p is None:
             raise Fail("The new version could not be started")
         ok = False
@@ -303,6 +342,8 @@ def main():
                     p.kill()
                 except OSError:
                     pass
+            if mode == "source" and code is not None:
+                why_no_start(repo)
             raise Fail("The new version didn't start" + (f" (exit {code})" if code is not None else " in time") + ".")
         log(f"UPDATE DONE: v{job.get('from')} -> v{ST.get('to')}, new pid {p.pid}")
         return 0
@@ -315,7 +356,7 @@ def main():
         relaunched = ""
         if closed:
             try:
-                if job["mode"] == "exe" and backup_exe and os.path.isfile(backup_exe):
+                if mode == "exe" and backup_exe and os.path.isfile(backup_exe):
                     for i in range(40):
                         try:
                             shutil.copyfile(backup_exe, target)
@@ -323,8 +364,10 @@ def main():
                         except PermissionError:
                             time.sleep(0.5)
                     p = launch([target], os.path.dirname(target))
+                elif target and os.path.isfile(target):
+                    p = launch([target], os.path.dirname(target))     # Update mode = Source from an EXE run: the EXE was never touched
                 else:
-                    p = launch([job.get("pythonw") or py, os.path.join(repo, "run.py")], repo)
+                    p = start_source(repo)                           # source run: the old commit, started like RUN_HARK_MANAGER.bat
                 relaunched = " The old version was started again." if p else " Start the Manager again yourself."
             except Exception as e2:
                 log(f"relaunch failed: {e2!r}")

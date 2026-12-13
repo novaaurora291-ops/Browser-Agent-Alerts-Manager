@@ -2465,8 +2465,9 @@ class SettingsPage(QWidget):
             v6.addWidget(self.phone_sec)
         g.addWidget(c6, 2, 0, 1, 2)
         g.addWidget(c5, 3, 0, 1, 2)
-        # Updates (v1.0.29): GitHub check every 30 min, Update now (pull, install, build, restart)
-        c7, v7 = section("Updates", "Get the newest version from GitHub: pull, install, build and restart in one step")
+        # Updates (v1.0.29): GitHub check every 30 min, Update now (pull, install, build, restart; v1.0.31 source: no build)
+        c7, v7 = section("Updates", "Get the newest version from GitHub in one step: pull, install and restart "
+                         "(the EXE is rebuilt only when you run the EXE)")
         if getattr(ctl, "updates", None) is not None:
             from .update_ui import UpdateSection
             self.update_sec = UpdateSection(ctl)

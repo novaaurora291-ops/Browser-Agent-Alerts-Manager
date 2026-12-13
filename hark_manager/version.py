@@ -3,7 +3,7 @@ import os
 import subprocess
 import sys
 
-APP_VERSION = "1.0.30-getnote"
+APP_VERSION = "1.0.31-getnote"
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 

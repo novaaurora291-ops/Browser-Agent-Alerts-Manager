@@ -161,7 +161,8 @@ def _watch(win, ctl):
             up = getattr(ctl, "updates", None)
             if up is not None:
                 i = up.info()
-                rec["update"] = {k: i.get(k) for k in ("current", "latest", "available", "state", "step", "msg", "check_error")}
+                rec["update"] = {k: i.get(k) for k in ("current", "latest", "available", "state", "step", "msg", "check_error",
+                                                       "mode", "steps")}
             b = getattr(win, "upd_btn", None)
             rec["notice"] = b.text() if b is not None and not b.isHidden() else ""
         except Exception as e:

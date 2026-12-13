@@ -37,7 +37,7 @@ check("is_newer: only a higher number counts (suffix ignored, 100 > 99, junk nev
 check("read_app_version", up.read_app_version('"""x"""\nimport os\n\nAPP_VERSION = "1.0.30-getnote"\n') == "1.0.30-getnote"
       and up.read_app_version("nothing") == "")
 cur = up.read_app_version(open(os.path.join(ROOT, "hark_manager", "version.py"), encoding="utf-8").read())
-check("this code's version.py is 1.0.30-getnote", cur == "1.0.30-getnote", cur)
+check("this code's version.py is 1.0.31-getnote", cur == "1.0.31-getnote", cur)
 
 
 # ---------- find_repo ----------
@@ -117,6 +117,51 @@ check("status file round trip (in LOCALAPPDATA\\…\\update, not APPDATA)", up.r
 check("missing / broken status -> {}", up.read_status(os.path.join(TMP, "none.json")) == {})
 check("steps: pulling 1, installing 2, building 3, closing/restarting 4, done 5",
       [up.step_no(s) for s in ("pulling", "installing", "building", "closing", "restarting", "done", "idle")] == [1, 2, 3, 4, 4, 5, 0])
+
+# ---------- v1.0.31 Update mode + steps ----------
+check("mode: a source run (not frozen) is always Source, whatever the setting",
+      [up.resolve_mode(False, m) for m in ("auto", "source", "", None, "junk")] == ["source"] * 5)
+check("mode: an EXE run is EXE on Auto (default / unknown setting), Source when Update mode = Source",
+      [up.resolve_mode(True, m) for m in ("auto", "", None, "junk", "source")] == ["exe", "exe", "exe", "exe", "source"])
+check("Update mode choices (English): Auto default, Source no build",
+      up.UPDATE_MODES == [("auto", "Auto (source: restart only, EXE: rebuild)"), ("source", "Source: sync + restart (no build)")]
+      and up.norm_mode_setting("x") == "auto")
+check("steps: source = Pull / Install / Restart (no Build), EXE = Pull / Install / Build / Restart",
+      up.steps_for("source") == ["Pull", "Install", "Restart"] and up.steps_for("exe") == ["Pull", "Install", "Build", "Restart"])
+check("source step numbers: pulling 1, installing 2, closing/restarting 3, done 4; building is no step",
+      [up.step_no(s, "source") for s in ("pulling", "installing", "building", "closing", "restarting", "done", "idle")] == [1, 2, 0, 3, 3, 4, 0])
+check("mode texts", up.MODE_TEXT["source"] == "Source mode: sync + restart, no build" and "rebuild" in up.MODE_TEXT["exe"])
+
+# ---------- v1.0.31 the updater restarts a source run exactly like RUN_HARK_MANAGER.bat ----------
+import importlib.util   # noqa: E402
+spec = importlib.util.spec_from_file_location("hbm_runner_ut", os.path.join(ROOT, "hark_manager", "update_runner.py"))
+rn = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(rn)
+fake = os.path.join(TMP, "Py312")
+os.makedirs(fake)
+for f in ("python.exe", "pythonw.exe"):
+    open(os.path.join(fake, f), "w").close()
+fake2 = os.path.join(TMP, "venv_nopyw")
+os.makedirs(fake2)
+open(os.path.join(fake2, "python.exe"), "w").close()
+cases = [(os.path.join(fake, "python.exe"), rp), (os.path.join(fake2, "python.exe"), rp), (sys.executable, rp)]
+same = [(up.source_launch(r_, p_), rn.source_launch(r_, p_)) for p_, r_ in cases]
+check("source launch: updater.py and update_runner.py agree (same command, same folder)", all(a == b for a, b in same), same)
+cmd, cwd = up.source_launch(rp, os.path.join(fake, "python.exe"))
+check("source launch: pythonw.exe next to the same python.exe (no console), <folder>\\run.py, working dir = the folder",
+      cmd == [os.path.join(fake, "pythonw.exe"), os.path.join(rp, "run.py")] and cwd == rp, (cmd, cwd))
+check("source launch: no pythonw.exe -> python.exe (RUN_HARK_MANAGER.bat's fallback)",
+      up.source_launch(rp, os.path.join(fake2, "python.exe"))[0][0] == os.path.join(fake2, "python.exe"))
+run_bat = open(os.path.join(ROOT, "RUN_HARK_MANAGER.bat"), encoding="utf-8", errors="replace").read()
+check("RUN_HARK_MANAGER.bat starts it the same way: cd /d its folder, PYW = python.exe -> pythonw.exe, start pythonw run.py, else python",
+      'cd /d "%~dp0"' in run_bat and 'set "PYW=%PY:python.exe=pythonw.exe%"' in run_bat
+      and 'start "" "%PYW%" "%~dp0run.py"' in run_bat and 'start "" "%PY%" "%~dp0run.py"' in run_bat
+      and "-m pip install" in run_bat and "requirements.txt" in run_bat)
+sync_bat = open(os.path.join(ROOT, "SYNC_FROM_GITHUB.bat"), encoding="utf-8", errors="replace").read()
+check("SYNC_FROM_GITHUB.bat launches through RUN_HARK_MANAGER.bat (one launch command everywhere)",
+      'call "%cd%\\RUN_HARK_MANAGER.bat"' in sync_bat)
+check("find_python in a source run = the Python running the Manager (python.exe for pythonw.exe; same venv)",
+      os.path.normcase(os.path.dirname(up.find_python())) == os.path.normcase(os.path.dirname(sys.executable)))
 check("pid_alive: this process yes, a dead pid no", up.pid_alive(os.getpid()) and not up.pid_alive(4_000_000))
 
 # ---------- clean environment for the updater / the new EXE ----------
@@ -167,9 +212,67 @@ check("updater: pip fails after the pull -> error at 'installing', source back o
       and "backup/before-update-" in g(app, "branch", "--list", "backup/*"), (rc, st.get("msg"), g(app, "rev-parse", "HEAD")[:7]))
 check("updater log has each step + the failing command output", "STATE pulling" in lg and "STATE installing" in lg and "pip" in lg)
 check("the old Manager was never asked to close (failure before step 4)", "STATE closing" not in lg and st.get("quit") is False)
+check("source mode: no Build step in the updater (no 'STATE building', steps Pull / Install / Restart in status.json)",
+      "STATE building" not in lg and st.get("steps") == ["Pull", "Install", "Restart"] and "no build" in lg, (st.get("steps"), lg[-400:]))
+# v1.0.31: a commit whose code does not even compile stops before the Manager is closed
+write(os.path.join(seed, "requirements.txt"), "# nothing to install\n")
+write(os.path.join(seed, "hark_manager", "broken.py"), "def oops(:\n    pass\n")
+g(seed, "add", "-A")
+g(seed, "commit", "-qm", "syntax error")
+g(seed, "push", "-q", "origin", "step1-cent-team")
+rc, st, lg = runner(app, "syntax")
+check("updater: a syntax error in the new commit -> 'Python error' before closing, source back on the old commit",
+      rc == 1 and "Python error" in st.get("msg", "") and g(app, "rev-parse", "HEAD") == head0 and "STATE closing" not in lg
+      and "broken.py" in "\n".join(st.get("tail") or []), (rc, st.get("msg"), st.get("tail")))
 
 # ---------- texts ----------
 from hark_manager.ui import update_ui as uu     # noqa: E402
+
+# ---------- v1.0.31 UpdateManager: mode from the run type + the setting ----------
+os.environ["HBM_UPDATE_FIRST_S"] = "99999"
+from PySide6.QtCore import QCoreApplication     # noqa: E402
+qapp = QCoreApplication.instance() or QCoreApplication([])
+from hark_manager import update_mgr             # noqa: E402
+
+
+class FakeSettings(dict):
+    saved = 0
+
+    def save(self):
+        FakeSettings.saved += 1
+
+
+class FakeCtl:
+    def __init__(self, s):
+        self.settings = FakeSettings(s)
+
+
+um = update_mgr.UpdateManager(FakeCtl({"update_check": False}))
+inf = um.info()
+check("source run (python run.py): Update mode Auto -> mode source, steps Pull / Install / Restart, mode text on PC + phone",
+      um.frozen is False and inf["mode"] == "source" and inf["steps"] == ["Pull", "Install", "Restart"] and inf["mode_setting"] == "auto"
+      and inf["mode_text"] == "Source mode: sync + restart, no build", inf)
+um.frozen = True
+check("EXE run on Auto -> mode exe, 4 steps (the v1.0.29 rebuild)", um.info()["mode"] == "exe" and len(um.info()["steps"]) == 4)
+um.set_mode("source")
+check("Update mode = Source (saved) -> an EXE run also syncs + restarts with no build",
+      um.ctl.settings["update_mode"] == "source" and FakeSettings.saved == 1 and um.info()["mode"] == "source")
+um.set_mode("auto")
+um.frozen = False
+um.status = {"state": "installing", "mode": "source", "runner_pid": os.getpid(), "t": 0, "to": "1.0.31"}
+inf = um.info()
+check("while a source update runs: step 2 of 3, notice 'step 2/3'", inf["step"] == 2 and uu.notice_text(inf, True) == "Updating… step 2/3", inf)
+um.status = {"state": "restarting", "mode": "source", "runner_pid": os.getpid(), "t": 0}
+check("restarting = step 3 of 3 in source mode", um.info()["step"] == 3)
+um.status = {}
+i = {"state": "idle", "available": True, "latest": "1.0.30-getnote", "current": "1.0.29-getnote", "link_type": "quick", "step": 0}
+i_src = dict(i, mode="source")
+cs = uu.confirm_text(i_src)
+check("PC confirm text in source mode: no EXE build, restarts from source", "no EXE build" in cs and "builds the new EXE" not in cs
+      and "builds the new EXE" in uu.confirm_text(dict(i, mode="exe")))
+html = open(os.path.join(ROOT, "hark_manager", "phone_web", "index.html"), encoding="utf-8").read()
+check("phone page: steps from the update's mode (source: Pull / Install / Restart), mode on the banner + progress",
+      'source: ["Pull", "Install", "Restart"]' in html and 'id="updMode"' in html and 'id="updPM"' in html and "no EXE build" in html)
 i = {"state": "idle", "available": True, "latest": "1.0.30-getnote", "current": "1.0.29-getnote", "link_type": "quick", "step": 0}
 check("PC notice: 'New update available: v1.0.30-getnote' / short '⬆ Update: v1.0.30'",
       uu.notice_text(i) == "New update available: v1.0.30-getnote" and uu.notice_text(i, True) == "⬆ Update: v1.0.30")
@@ -178,7 +281,7 @@ check("PC notice while updating / failed / none", uu.notice_text(dict(i, state="
 ct = uu.confirm_text(i)
 check("PC confirm text names both versions and warns about the Quick link", "v1.0.29-getnote to v1.0.30-getnote" in ct and "Quick link" in ct
       and "Quick link" not in uu.confirm_text(dict(i, link_type="ngrok")))
-txt = " ".join(list(up.STATE_TEXT.values()) + [ct, uu.notice_text(i)]).lower().split()
+txt = " ".join(list(up.STATE_TEXT.values()) + [ct, cs, uu.notice_text(i)] + [t for _, t in up.UPDATE_MODES] + list(up.MODE_TEXT.values())).lower().split()
 check("update texts are English (no Roman Urdu)", not any(w in txt for w in ("karein", "nahi", "hai", "mein", "raha", "ho")))
 
 shutil.rmtree(TMP, ignore_errors=True)

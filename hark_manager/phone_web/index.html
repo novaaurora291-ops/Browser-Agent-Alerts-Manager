@@ -66,12 +66,13 @@ footer{display:flex;justify-content:space-between;align-items:center;margin-top:
 footer button{background:none;border:1px solid var(--line);color:var(--dim);border-radius:12px;padding:8px 14px;font-size:16px}
 .upd{display:flex;align-items:center;gap:10px;justify-content:space-between;background:rgba(155,225,93,.14);border:2px solid var(--lime);
  border-radius:18px;padding:10px 12px;margin-bottom:12px}
-.upd b{font-size:20px;line-height:1.25}
+.upd b{font-size:20px;line-height:1.25;display:block}
+.upd small,.updp .pm{display:block;font-size:15px;color:var(--dim);margin-top:2px}
 .upd .btn{min-height:56px;flex:0 0 auto;padding:6px 14px}
 .updp{border-color:var(--amber)}
 .updp h2{font-size:24px;margin:2px 2px 8px}
 .updp.err{border-color:var(--red)}.updp.ok{border-color:#22c55e}
-.steps{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin:6px 0 10px;padding:0;list-style:none}
+.steps{display:grid;grid-template-columns:repeat(var(--n,4),1fr);gap:6px;margin:6px 0 10px;padding:0;list-style:none}
 .steps li{border-radius:12px;background:var(--card2);border:2px solid var(--line);text-align:center;padding:8px 2px;font-size:16px;font-weight:800;color:var(--dim)}
 .steps li.done{border-color:#22c55e;color:#bbf7d0}
 .steps li.now{border-color:var(--amber);color:var(--amber);animation:pulse 1.2s ease-in-out infinite}
@@ -94,9 +95,10 @@ footer button{background:none;border:1px solid var(--line);color:var(--dim);bord
 </section>
 
 <main id="app" hidden>
-  <div id="upd" class="upd" role="status" hidden><b id="updT">New update available</b><button id="updB" class="btn go" type="button">⬆ Update now</button></div>
+  <div id="upd" class="upd" role="status" hidden><div><b id="updT">New update available</b><small id="updMode"></small></div><button id="updB" class="btn go" type="button">⬆ Update now</button></div>
   <div id="updP" class="card updp" role="status" aria-live="polite" hidden>
     <h2 id="updPT">Updating…</h2>
+    <div id="updPM" class="pm"></div>
     <ol id="updSteps" class="steps"><li>Pull</li><li>Install</li><li>Build</li><li>Restart</li></ol>
     <div id="updMsg" class="um"></div>
     <pre id="updLog" hidden></pre>
@@ -436,10 +438,25 @@ $("#usage").onclick = async () => {
 };
 $("#logout").onclick = async () => { try { await post("/api/logout", {}); } catch (e) {} showLogin(); };
 
-// ---------- Update from GitHub (v1.0.29) ----------
+// ---------- Update from GitHub (v1.0.29; v1.0.31 source mode: Pull / Install / Restart, no Build) ----------
 const U = { info: null, active: false, from: "", t0: 0, timer: 0 };
 const U_RUN = ["starting", "pulling", "installing", "building", "closing", "restarting"];
 const U_WORD = { starting: "starting", pulling: "pulling", installing: "installing", building: "building", closing: "restarting", restarting: "restarting" };
+const U_STEPS = { source: ["Pull", "Install", "Restart"], exe: ["Pull", "Install", "Build", "Restart"] };
+function updStepNames(u) {
+  u = u || {};
+  return (Array.isArray(u.steps) && u.steps.length) ? u.steps : U_STEPS[u.mode === "source" ? "source" : "exe"];
+}
+function updStepList(u) {
+  const names = updStepNames(u), ol = $("#updSteps");
+  if ([...ol.children].map(li => li.textContent).join("|") !== names.join("|")) {
+    ol.innerHTML = "";
+    names.forEach(n => { const li = document.createElement("li"); li.textContent = n; ol.appendChild(li); });
+  }
+  ol.style.setProperty("--n", names.length);
+  $("#updPM").textContent = u.mode_text || "";
+  return names.length;
+}
 function updSteps(step, failed) {
   document.querySelectorAll("#updSteps li").forEach((li, i) => {
     li.className = i + 1 < step ? "done" : (i + 1 === step ? (failed ? "bad" : "now") : "");
@@ -449,9 +466,10 @@ function updShow(u, offline) {
   const p = $("#updP"); p.hidden = false; $("#upd").hidden = true;
   const err = !offline && u.state === "error", done = !offline && u.state === "done";
   p.className = "card updp" + (err ? " err" : done ? " ok" : "");
+  const n = updStepList(offline ? (U.info || u) : (u.steps || u.mode ? u : Object.assign({}, U.info || {}, u)));
   $("#updPT").textContent = offline ? "Updating… restarting" : err ? "Update failed" : done ? (u.msg || "Updated ✓") :
                             "Updating… " + (U_WORD[u.state] || u.state || "");
-  updSteps(offline ? 4 : done ? 5 : (u.step || (err ? 0 : 1)), err);
+  updSteps(offline ? n : done ? n + 1 : (u.step || (err ? 0 : 1)), err);
   const em = u.msg || "";
   $("#updMsg").textContent = offline ? "The Manager is restarting. This page reconnects by itself…" :
                              err ? em + (/unchanged|started again|back/.test(em) ? "" : " The running version is unchanged.") : (done ? "" : em);
@@ -466,7 +484,10 @@ function updRender(u) {
   if (running && !U.active) { U.active = true; U.from = u.current; U.t0 = Date.now(); updPoll(); }
   if (U.active) return;
   $("#upd").hidden = !u.available;
-  if (u.available) $("#updT").textContent = "New update available: v" + u.latest;
+  if (u.available) {
+    $("#updT").textContent = "New update available: v" + u.latest;
+    $("#updMode").textContent = (u.mode_text || "") + (u.mode ? " · " + updStepNames(u).join(" / ") : "");
+  }
   if (u.state === "error" && u.msg && localStorage.getItem("hbm_upd_err") !== u.msg) updShow(Object.assign({}, U.info, u));
   else if (u.state === "done" && u.current && localStorage.getItem("hbm_upd_done") !== u.current) {
     localStorage.setItem("hbm_upd_done", u.current);
@@ -492,7 +513,8 @@ async function updPoll() {
   setLive(true);
   if (u.current && U.from && u.current !== U.from) {       // the new version answers: reload into it
     localStorage.setItem("hbm_upd_done", u.current);
-    updShow({ state: "done", msg: "Updated to v" + u.current + " ✓" });
+    updShow({ state: "done", msg: "Updated to v" + u.current + " ✓", mode: (U.info || {}).mode, steps: (U.info || {}).steps,
+              mode_text: (U.info || {}).mode_text });
     $("#updMsg").textContent = "Reloading…";
     setTimeout(() => location.reload(), 1500);
     return;
@@ -505,8 +527,11 @@ async function updPoll() {
 }
 $("#updB").onclick = async () => {
   const u = U.info; if (!u || !u.available) return;
-  let t = "Update Hark Browser Manager to v" + u.latest + " now?\n\nYour PC pulls the update, builds it and restarts the Manager " +
-          "(about 2-5 min). Profiles and settings are not touched. This page reconnects by itself.";
+  let t = "Update Hark Browser Manager to v" + u.latest + " now?\n\n" +
+          (u.mode === "source" ? "Your PC pulls the update, installs packages and restarts the Manager from source " +
+                                 "(Source mode: no EXE build, about 1 min)."
+                               : "Your PC pulls the update, builds it and restarts the Manager (about 2-5 min).") +
+          " Profiles and settings are not touched. This page reconnects by itself.";
   if (u.link_type !== "ngrok") t += "\n\nYou use the Quick link: after the restart the link changes, so scan the new QR on the PC.";
   if (!confirm(t)) return;
   $("#updB").disabled = true;
@@ -514,7 +539,7 @@ $("#updB").onclick = async () => {
     const j = await post("/api/update/start", { confirm: true, version: u.latest });
     if (!j.ok) { say(j.err || "The update didn't start", "err"); return; }
     U.active = true; U.from = u.current; U.t0 = Date.now();
-    updShow({ state: "starting", step: 1, msg: j.msg || "Starting the updater…" });
+    updShow({ state: "starting", step: 1, msg: j.msg || "Starting the updater…", mode: u.mode, steps: u.steps, mode_text: u.mode_text });
     U.timer = setTimeout(updPoll, 800);
   } catch (e) { say("Can't reach your PC", "err"); }
   finally { $("#updB").disabled = false; }

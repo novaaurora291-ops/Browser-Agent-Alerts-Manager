@@ -677,7 +677,8 @@ class PhoneLink(QObject):
             i = u.info()
         except Exception:
             return None
-        return {k: i.get(k) for k in ("current", "latest", "available", "state", "step", "step_text", "msg", "to", "link_type")}
+        return {k: i.get(k) for k in ("current", "latest", "available", "state", "step", "step_text", "msg", "to", "link_type",
+                                      "mode", "mode_text", "steps")}
 
     def update_info(self):
         u = self._upd()
