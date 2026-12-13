@@ -51,16 +51,18 @@ class Bridge:
             f = self.cast_frames.get(tag)
             return dict(f) if f else None
 
-    def _cast_wait(self, tag, busy, timeout=20.0):
+    def _cast_wait(self, tag, busy, timeout=20.0, cmds=False):
         """/castwait (a bridge's long poll): returns as soon as a phone wants this profile's live view (and the
-        bridge is not already sending it) or a command is queued for it, else after timeout."""
+        bridge is not already sending it) or, for a bridge that runs commands from it (cmds, bridge 1.0.31+), a
+        command is queued for it, else after timeout. Bridge 1.0.30 took commands here and never ran them (the
+        Multi-View 'bot' command was lost: no lime mic); it gets none here, they wait for its next /report."""
         end = time.time() + timeout
         with self.lock:
             while True:
                 w = self.cast_want.get(tag)
                 if w and w["until"] > time.time() and not busy:
                     return {"cast": {"fps": w["fps"], "q": w["q"], "w": w["w"]}}
-                if self.commands.get(tag):
+                if cmds and self.commands.get(tag):
                     return {"cast": None}
                 left = end - time.time()
                 if left <= 0 or self.server is None:
@@ -223,8 +225,9 @@ class Bridge:
                     bridge._reject_log("tag mismatch", tag)
                     return self._reply({"error": "unauthorized"}, 401)
                 if self.path == "/castwait":  # the bridge's long poll (Phone Link live view starts at once)
-                    r = bridge._cast_wait(tag, bool(body.get("busy")))
-                    r["commands"] = bridge._take(tag)
+                    cmds = body.get("cmds") is True
+                    r = bridge._cast_wait(tag, bool(body.get("busy")), cmds=cmds)
+                    r["commands"] = bridge._take(tag) if cmds else []
                     return self._reply(r)
                 if self.path == "/frame":     # screencast frame / keep-alive (Phone Link live view)
                     r = bridge._on_frame(tag, body)

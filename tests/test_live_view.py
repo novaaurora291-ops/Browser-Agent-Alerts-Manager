@@ -73,9 +73,21 @@ with br.lock:
     br.cast_want.clear()
 br.queue_command("lvA", {"type": "rescan"})
 t0 = time.time()
-s, j = bpost("/castwait", {"busy": False})
-check("/castwait hands out a queued command at once", s == 200 and j.get("cast") is None and j.get("commands") == [{"type": "rescan"}]
-      and time.time() - t0 < 1.5, (s, j))
+s, j = bpost("/castwait", {"busy": False, "cmds": True})
+check("/castwait (bridge 1.0.31: cmds) hands out a queued command at once", s == 200 and j.get("cast") is None
+      and j.get("commands") == [{"type": "rescan"}] and time.time() - t0 < 1.5, (s, j))
+# v1.0.30 fix: bridge 1.0.30's castWait never ran the commands it got: it must get none (they wait for /report)
+br.queue_command("lvA", {"type": "bot", "on": True})
+th = threading.Thread(target=lambda: res.update(r2=bpost("/castwait", {"busy": False}, timeout=40)))
+t0 = time.time()
+th.start()
+th.join(4)
+check("/castwait of a 1.0.30 bridge (no cmds flag) does not take a queued command and does not return early for it",
+      th.is_alive() and br.commands.get("lvA") == [{"type": "bot", "on": True}], (br.commands.get("lvA"), res.get("r2")))
+s, j = bpost("/report", {"tabs": []})
+check("... the 'bot' command reaches it with its next /report", s == 200 and {"type": "bot", "on": True} in (j.get("commands") or []), (s, j))
+th.join(25)
+check("... and its long poll ends with no commands", res.get("r2", (0, {}))[1].get("commands") == [], res.get("r2"))
 
 # ---------------- phone server /api/stream ----------------
 
@@ -212,6 +224,40 @@ man = json.load(open(os.path.join(ROOT, "extension", "manifest.json"), encoding=
 from hark_manager import core                                   # noqa: E402
 check("bridge extension: 'debugger' permission, version = core.EXT_VERSION",
       "debugger" in man["permissions"] and man["version"] == core.EXT_VERSION, (man["version"], core.EXT_VERSION))
+
+# ---------------- v1.0.30: the Manager sends 'bot' again when the bridge reports another flag ----------------
+class FakeP:
+    directory, tag = "dirA", "lvA"
+
+
+class FakeCtl:
+    def __init__(self):
+        self.state, self.bridge, self.want = {}, bmod.Bridge(), True
+
+    def bot_wanted(self, p):
+        return self.want
+
+    def bridge_key(self, p):
+        return p.tag
+
+
+fc = FakeCtl()
+sb = lambda **kw: core.Controller.sync_bot(fc, FakeP(), **kw)
+sent1 = sb()
+check("sync_bot: first report -> 'bot' ON queued", sent1 and fc.bridge.commands.get("lvA") == [{"type": "bot", "on": True}])
+fc.bridge.commands.clear()
+check("sync_bot: bridge 1.0.30 (no 'bot' in its report) -> not resent (as before)", not sb(has=None) and not fc.bridge.commands.get("lvA"))
+check("sync_bot: bridge reports OFF within 10 s of the send -> not resent yet", not sb(has=False))
+fc.state["dirA"]["bot_sent_t"] -= 11
+check("sync_bot: bridge still reports OFF 10 s after the send -> 'bot' ON sent again (a lost command is repaired)",
+      sb(has=False) and fc.bridge.commands.get("lvA") == [{"type": "bot", "on": True}])
+fc.bridge.commands.clear()
+fc.state["dirA"]["bot_sent_t"] -= 11
+check("sync_bot: bridge reports ON = wanted -> nothing sent", not sb(has=True) and not fc.bridge.commands.get("lvA"))
+sw_js = open(os.path.join(ROOT, "extension", "sw.js"), encoding="utf-8").read()
+check("sw.js castWait asks for commands (cmds: true) and runs them; /report carries the real hbm_bot flag",
+      'post("/castwait", { busy: !!cast, cmds: true })' in sw_js and "if (r && r.commands && r.commands.length) runCommands(r.commands)" in sw_js
+      and "bot: !!((await chrome.storage.local.get(\"hbm_bot\")" in sw_js)
 br.stop()
 print(f"SUMMARY {sum(R)}/{len(R)} PASS", flush=True)
 sys.exit(0 if all(R) else 1)

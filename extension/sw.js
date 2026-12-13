@@ -318,7 +318,11 @@ async function castWait() {
     for (let i = 0; i < 100000; i++) {
       await chrome.storage.local.get("hbm_tag").catch(() => null);      // an extension call keeps this worker alive
       let r = null;
-      try { r = await post("/castwait", { busy: !!cast }); } catch (e) { r = null; }
+      // v1.0.31 (bridge 1.0.31): the Manager hands queued commands to this long poll too (cmds: true says this script
+      // runs them). 1.0.30 took them here and never ran them, so e.g. the Multi-View 'bot' command (lime mic + running
+      // bot) was lost.
+      try { r = await post("/castwait", { busy: !!cast, cmds: true }); } catch (e) { r = null; }
+      if (r && r.commands && r.commands.length) runCommands(r.commands).catch(() => {});
       if (r && r.cast && !cast) castStart(r.cast).catch(() => {});
       if (!r || r.error) await sleep(5000);
     }
@@ -457,7 +461,9 @@ async function report(extra) {
     windows: wins.map(w => ({ id: w.id, focused: w.focused, state: w.state })),
     tabs: tabs.map(t => ({ id: t.id, windowId: t.windowId, active: t.active, url: t.url || "", title: t.title || "" })),
     hark: extra || null,
-    vpn: await vpnState(false).catch(() => ({ state: "unknown", why: "error" }))
+    vpn: await vpnState(false).catch(() => ({ state: "unknown", why: "error" })),
+    // v1.0.31: the Multi-View flag this bridge really has (the Manager sends 'bot' again when it differs)
+    bot: !!((await chrome.storage.local.get("hbm_bot").catch(() => ({}))) || {}).hbm_bot
   };
   const res = await post("/report", body);
   await runCommands(res && res.commands);

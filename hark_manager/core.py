@@ -2,7 +2,7 @@
 import threading
 import os
 import time
-EXT_VERSION = "1.0.30"   # must equal extension/manifest.json "version"
+EXT_VERSION = "1.0.31"   # must equal extension/manifest.json "version"
 ALERT_GRACE = 15  # an alert Hark no longer shows as waiting (live DOM) is cleared after this many seconds
 
 from PySide6.QtCore import QObject, QTimer, Signal
@@ -610,7 +610,7 @@ class Controller(QObject):
                 QTimer.singleShot(0, lambda p=p: self.usage_check(p, "bridge reconnected"))
         st["t"] = rep["_t"]
         st["full_t"] = rep["_t"]
-        self.sync_bot(p)                     # a tab / Hark state report (not a VPN or Check Limit answer)
+        self.sync_bot(p, has=rep.get("bot"))  # a tab / Hark state report (not a VPN or Check Limit answer)
         st["tabs"] = rep.get("tabs", [])
         live_tabs = {t["id"] for t in st["tabs"]}
         st["hark"] = {k: v for k, v in st["hark"].items() if k in live_tabs}
@@ -1104,17 +1104,24 @@ class Controller(QObject):
         page itself shows it only while its agent runs)."""
         return p.directory in self.bot_dirs
 
-    def sync_bot(self, p, force=False):
+    def sync_bot(self, p, force=False, has=None):
         """Tell the profile's bridge (command 'bot') when the wanted state differs from what it was last told. Runs on
         every report, so a bridge that restarted / reloaded and a Manager restart converge (a fresh session first sends
-        OFF to every profile that is not a tile)."""
+        OFF to every profile that is not a tile). v1.0.30: has = the flag the bridge reports it really has (bridge
+        1.0.31+); when it still differs 10 s after a send, the command is sent again (a lost command no longer leaves
+        a tile without its lime mic for the rest of the session)."""
         st = self.state.setdefault(p.directory, {"t": 0, "tabs": [], "hark": {}})
         want = self.bot_wanted(p)
+        if (not force and st.get("bot_sent") == want and isinstance(has, bool) and has != want
+                and time.time() - st.get("bot_sent_t", 0) > 10):
+            log(f"running bot {p.tag}: bridge reports {'ON' if has else 'OFF'}, wanted {'ON' if want else 'OFF'}: sending again")
+            force = True
         if force or st.get("bot_sent") != want:
             key = self.bridge_key(p)
             self.bridge.drop_command(key, lambda c: c.get("type") == "bot")
             self.bridge.queue_command(key, {"type": "bot", "on": want})
             st["bot_sent"] = want
+            st["bot_sent_t"] = time.time()
             log(f"running bot {p.tag}: {'ON' if want else 'OFF'} (multi-view tile: {want})")
             return True
         return False
