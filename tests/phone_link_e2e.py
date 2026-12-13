@@ -357,7 +357,7 @@ try:
     client = subprocess.Popen([sys.executable, "-u", cl, url, ph.pin, OUT, WAV, A, B], stdout=open(os.path.join(OUT, "client.log"), "w", encoding="utf-8"),
                               stderr=subprocess.STDOUT, env=dict(os.environ, PLAYWRIGHT_BROWSERS_PATH=PW_BROWSERS))
     r = hs_wait("tiles", 180)
-    check("phone: wrong PIN -> 'Ghalat PIN. 4 koshish baqi.', right PIN -> app", bool(r) and "4 koshish" in (r or {}).get("wrong_msg", "") and r.get("app"), r)
+    check("phone: wrong PIN -> 'Wrong PIN. 4 tries left', right PIN -> app", bool(r) and "4 tries left" in (r or {}).get("wrong_msg", "") and r.get("app"), r)
     ids = [t["id"] for t in (r or {}).get("tiles", [])]
     check("phone tile list = the open Multi-View tiles (same profiles, same order, names)", r and ids == [t["id"] for t in tiles_exp]
           and [t["name"] for t in r["tiles"]] == [t["name"] for t in tiles_exp], {"phone": (r or {}).get("tiles"), "mv": tiles_exp})
@@ -403,7 +403,7 @@ try:
     # Focus
     r = hs_wait("focus", 90)
     lf = win.mv.last_focus or {}
-    check("phone 'PC par Focus' -> the Multi-View's own Focus ran on that tile (highlight)", r and "focus ho gayi" in r.get("msg", "") and lf.get("dir") == prof[r.get("tile", A)].directory
+    check("phone 'Focus on PC' -> the Multi-View's own Focus ran on that tile (highlight)", r and "focused" in r.get("msg", "") and lf.get("dir") == prof[r.get("tile", A)].directory
           and win.mv.highlight is not None, {"phone": r, "last_focus": lf.get("dir")})
     hs_ack("focus")
     u0 = ctl.usage.get(A).get("checked") or 0
@@ -427,8 +427,8 @@ try:
     wait(lambda: notes(A, pre), 30, 1)
     found = notes(A, pre)
     vr = [x for tg, x in ctl.voice_log[vl0:] if x.get("phone_vid") == vid]
-    check("phone: hold 🎤 -> Paused draft (▶ Suno plays it) -> ✈ Send (pressed twice) -> 'Bheja gaya ✓'",
-          r and "Bheja gaya" in r.get("msg", "") and r.get("draft") and r.get("played") and r.get("uploads") == 1, r)
+    check("phone: hold 🎤 -> Paused draft (▶ Play plays it) -> ✈ Send (pressed twice) -> 'Sent ✓'",
+          r and "Sent ✓" in r.get("msg", "") and r.get("draft") and r.get("played") and r.get("uploads") == 1, r)
     check("delivered ONCE into tile A's chat as an Opus .ogg (voice-note-ph<vid>-1.ogg), confirmed by its message id",
           len(found) == 1 and found[0]["files"][0].endswith(".ogg") and found[0]["id"] not in ids0 and vr and vr[-1].get("ok") and vr[-1].get("msgId") == found[0]["id"],
           {"found": found, "results": vr[-2:]})

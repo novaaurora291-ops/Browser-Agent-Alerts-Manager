@@ -1,4 +1,4 @@
-"""Phone Link (v1.0.26) in Settings: the toggle, the PIN, Show QR, Logout all phones, and the QR dialog."""
+"""Phone Link (v1.0.26; English text since v1.0.27) in Settings: the toggle, the PIN, Show QR, Logout all phones, and the QR dialog."""
 from PySide6.QtCore import Qt, QRegularExpression
 from PySide6.QtGui import QColor, QImage, QPainter, QPixmap, QRegularExpressionValidator
 from PySide6.QtWidgets import (QDialog, QHBoxLayout, QLabel, QLineEdit, QProgressBar, QVBoxLayout, QWidget)
@@ -8,11 +8,11 @@ from .widgets import Toggle, button, label
 
 STATE_TEXT = {
     "off": ("OFF", "#6B7280"),
-    "downloading": ("cloudflared download ho raha hai…", "#B45309"),
-    "starting": ("Start ho raha hai…", "#B45309"),
-    "connecting": ("Cloudflare se link ban raha hai…", "#B45309"),
+    "downloading": ("Downloading cloudflared…", "#B45309"),
+    "starting": ("Starting…", "#B45309"),
+    "connecting": ("Connecting to Cloudflare…", "#B45309"),
     "live": ("● Live", "#16A34A"),
-    "error": ("Masla", "#DC2626"),
+    "error": ("Error", "#DC2626"),
 }
 
 
@@ -34,7 +34,7 @@ def qr_pixmap(text, size=380, quiet=4):
 
 
 class QrDialog(QDialog):
-    """Big QR + link + PIN + steps in plain Roman Urdu; follows the link when it changes (every restart)."""
+    """Big QR + link + PIN + steps in plain English; follows the link when it changes (every restart)."""
 
     def __init__(self, phone, parent=None):
         super().__init__(parent)
@@ -67,12 +67,12 @@ class QrDialog(QDialog):
         self.pin.setAccessibleName("Phone Link PIN")
         right.addWidget(self.pin)
         right.addSpacing(8)
-        right.addWidget(label("Kaise:", size=22, bold=True))
+        right.addWidget(label("How:", size=22, bold=True))
         for i, s in enumerate(phone_link.STEPS, 1):
             st = label(f"{i}.  {s}", size=22)
             st.setWordWrap(True)
             right.addWidget(st)
-        note = label("Manager restart hone par link badal jata hai: yahan naya QR dobara scan karein.", size=17, color="#5B616B")
+        note = label("The link changes when the Manager restarts. Scan the new QR here.", size=17, color="#5B616B")
         note.setWordWrap(True)
         right.addWidget(note)
         right.addStretch(1)
@@ -90,11 +90,11 @@ class QrDialog(QDialog):
         v.addWidget(self.bar)
         bb = QHBoxLayout()
         bb.addStretch(1)
-        self.b_copy = button("Link copy karein", "outline")
+        self.b_copy = button("Copy link", "outline")
         self.b_copy.setMinimumHeight(44)
         self.b_copy.clicked.connect(self.copy)
         bb.addWidget(self.b_copy)
-        b_close = button("Band karein", "primary")
+        b_close = button("Close", "primary")
         b_close.setMinimumHeight(44)
         b_close.clicked.connect(self.close)
         bb.addWidget(b_close)
@@ -139,9 +139,9 @@ class QrDialog(QDialog):
             self.url.setText(ph.url)
         else:
             self.qr.clear()
-            self.qr.setText("QR nahi ban saka: neeche wala link phone mein likhein" if ph.url else
-                            "Link ban raha hai…" if ph.state in ("starting", "connecting", "downloading") else
-                            (ph.error or "Phone Link OFF hai"))
+            self.qr.setText("Can't make the QR: type the link below on your phone" if ph.url else
+                            "Making the link…" if ph.state in ("starting", "connecting", "downloading") else
+                            (ph.error or "Phone Link is OFF"))
             self.qr.setWordWrap(True)
             self.qr.setStyleSheet("background:#F6F7F8;border:3px dashed #CDD1D6;border-radius:14px;font-size:22px;color:#5B616B;padding:20px;")
             self.url.setText(ph.url or (ph.error if ph.state == "error" else ""))
@@ -169,8 +169,8 @@ class PhoneLinkSection(QWidget):
         r1.addSpacing(12)
         self.toggle = Toggle()
         self.toggle.setAccessibleName("Phone Link")
-        self.toggle.setToolTip("ON: phone se Multi-View tiles live dekhein, usage dekhein aur voice note bhejein\n"
-                               "(PIN se, Cloudflare ke https link par). OFF: server aur tunnel band.")
+        self.toggle.setToolTip("ON: see the Multi-View tiles live, check usage and send voice notes from your phone\n"
+                               "(PIN-protected, over a Cloudflare https link). OFF: server and tunnel stopped.")
         self.toggle.toggled.connect(self.on_toggle)
         r1.addWidget(self.toggle)
         v.addLayout(r1)
@@ -185,10 +185,10 @@ class PhoneLinkSection(QWidget):
         self.pin.setMinimumHeight(40)
         self.pin.setAlignment(Qt.AlignCenter)
         self.pin.setStyleSheet("font-size:22px;font-weight:700;letter-spacing:4px;")
-        self.pin.setToolTip("6 number. Badalne par sab phones dobara PIN mangenge.")
+        self.pin.setToolTip("6 digits. Changing it signs every phone out.")
         self.pin.editingFinished.connect(self.on_pin)
         r2.addWidget(self.pin)
-        self.b_new = button("Naya PIN", "outline")
+        self.b_new = button("New PIN", "outline")
         self.b_new.setMinimumHeight(40)
         self.b_new.clicked.connect(self.new_pin)
         r2.addWidget(self.b_new)
@@ -241,19 +241,19 @@ class PhoneLinkSection(QWidget):
             return
         if not phone_link.valid_pin(p):
             self.pin.setText(self.phone.pin)
-            self.msg.setText("PIN 6 number ka hona chahiye: purana PIN wapas.")
+            self.msg.setText("The PIN must be 6 digits: old PIN kept.")
             return
         self.phone.set_pin(p)
-        self.msg.setText("Naya PIN save ho gaya. Phones dobara PIN mangenge.")
+        self.msg.setText("New PIN saved. Phones must enter it again.")
 
     def new_pin(self):
         self.phone.new_pin()
         self.pin.setText(self.phone.pin)
-        self.msg.setText("Naya PIN ban gaya. Phones dobara PIN mangenge.")
+        self.msg.setText("New PIN made. Phones must enter it again.")
 
     def logout_all(self):
         self.phone.logout_all()
-        self.msg.setText("Sab phones logout ho gaye: dobara PIN dalna hoga.")
+        self.msg.setText("All phones logged out: they must enter the PIN again.")
 
     def show_qr(self):
         if self.dlg is None:

@@ -6,7 +6,7 @@ self.addEventListener("fetch", e => {
   if (e.request.mode !== "navigate") return;
   e.respondWith(fetch(e.request).catch(() => new Response(
     "<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>" +
-    "<body style='background:#0f1216;color:#f2f4f8;font:22px system-ui;padding:28px'><h2>PC se rabta nahi</h2>" +
-    "<p>Hark Browser Manager band hai, Phone Link OFF hai, ya link badal gaya (Manager restart). PC par Settings &rarr; Phone Link &rarr; Show QR se naya link scan karein.</p>",
+    "<body style='background:#0f1216;color:#f2f4f8;font:22px system-ui;padding:28px'><h2>Can't reach your PC</h2>" +
+    "<p>Hark Browser Manager is closed, Phone Link is OFF, or the link changed (the Manager restarted). On the PC open Settings &rarr; Phone Link &rarr; Show QR and scan the new QR.</p>",
     { headers: { "Content-Type": "text/html; charset=utf-8" } })));
 });

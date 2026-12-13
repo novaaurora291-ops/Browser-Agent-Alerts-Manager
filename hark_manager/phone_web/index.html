@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="ur-Latn">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -46,7 +46,8 @@ button{font:inherit}
 @keyframes ring{0%{box-shadow:0 0 0 0 rgba(239,68,68,.6)}100%{box-shadow:0 0 0 18px rgba(239,68,68,0)}}
 .row{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:10px}
 .btn{min-height:68px;border-radius:18px;border:2px solid var(--line);background:var(--card2);color:var(--text);font-size:22px;font-weight:800;
- display:flex;align-items:center;justify-content:center;gap:8px;padding:6px}
+ display:flex;align-items:center;justify-content:center;gap:6px;padding:6px 4px;white-space:nowrap;min-width:0}
+@media (max-width:440px){.btn{font-size:20px}}
 .btn.go{background:var(--lime);color:#0b1a07;border-color:var(--lime)}
 .btn:disabled{opacity:.45}
 .draft{margin-top:10px;font-size:19px;color:var(--dim);text-align:center;min-height:26px}
@@ -70,28 +71,28 @@ footer button{background:none;border:1px solid var(--line);color:var(--dim);bord
 <header><h1>Hark Manager</h1><div id="live" class="live off"><span class="dot"></span><span id="liveT">…</span></div></header>
 
 <section id="login" class="login" hidden>
-  <p>PC par Settings → Phone Link mein jo PIN hai, woh dalein</p>
+  <p>Enter the PIN from Settings → Phone Link on your PC</p>
   <input id="pin" type="tel" inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="[0-9]*" placeholder="••••••" aria-label="PIN">
-  <button id="loginB" class="big" type="button">Kholein</button>
+  <button id="loginB" class="big" type="button">Open</button>
   <div id="loginMsg" class="msg"></div>
 </section>
 
 <main id="app" hidden>
   <div id="tiles" class="tiles" role="tablist" aria-label="Multi-View tiles"></div>
-  <div id="empty" class="empty" hidden>PC par Live Multi-View kholein — tiles yahan nazar aayengi.</div>
+  <div id="empty" class="empty" hidden>Open Live Multi-View on your PC to see its tiles here.</div>
   <div class="card" id="pv">
     <div class="ptitle"><b id="pvName">—</b><span id="pvChat"></span></div>
-    <div class="view"><img id="frame" alt="Tile ki live tasveer"><div id="ph" class="ph"><span id="phT">Tile chunein</span><small id="phS"></small></div><span id="age" class="age" hidden></span></div>
+    <div class="view"><img id="frame" alt="Live picture of the tile"><div id="ph" class="ph"><span id="phT">Pick a tile</span><small id="phS"></small></div><span id="age" class="age" hidden></span></div>
   </div>
-  <button id="mic" class="big" type="button" aria-label="Daba kar bolein">🎤 <span id="micT">Daba kar bolein</span></button>
+  <button id="mic" class="big" type="button" aria-label="Hold to talk">🎤 <span id="micT">Hold to talk</span></button>
   <div id="draft" class="draft"></div>
   <div class="row">
-    <button id="play" class="btn" type="button" disabled>▶ Suno</button>
+    <button id="play" class="btn" type="button" disabled>▶ Play</button>
     <button id="send" class="btn" type="button" disabled>✈ Send</button>
   </div>
   <div class="row">
-    <button id="focus" class="btn" type="button">🔍 PC par Focus</button>
-    <button id="usage" class="btn" type="button">🔄 Usage check</button>
+    <button id="focus" class="btn" type="button">🔍 Focus on PC</button>
+    <button id="usage" class="btn" type="button">🔄 Check usage</button>
   </div>
   <div id="msg" class="msg" role="status" aria-live="polite"></div>
   <footer><span id="ver"></span><button id="logout" type="button">Logout</button></footer>
@@ -123,14 +124,14 @@ function showLogin(m) {
 }
 async function login() {
   const pin = $("#pin").value.replace(/\D/g, "");
-  if (pin.length !== 6) { $("#loginMsg").textContent = "6 number ka PIN dalein"; $("#loginMsg").className = "msg err"; return; }
+  if (pin.length !== 6) { $("#loginMsg").textContent = "Enter the 6-digit PIN"; $("#loginMsg").className = "msg err"; return; }
   $("#loginB").disabled = true;
   try {
     const r = await api("/api/login", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ pin }) });
     const j = await r.json().catch(() => ({}));
     if (r.ok && j.ok) { $("#pin").value = ""; $("#loginMsg").textContent = ""; start(); }
-    else { $("#loginMsg").textContent = j.msg || "Ghalat PIN"; $("#loginMsg").className = "msg err"; $("#pin").select(); }
-  } catch (e) { $("#loginMsg").textContent = "PC se rabta nahi hua"; $("#loginMsg").className = "msg err"; }
+    else { $("#loginMsg").textContent = j.msg || "Wrong PIN"; $("#loginMsg").className = "msg err"; $("#pin").select(); }
+  } catch (e) { $("#loginMsg").textContent = "Can't reach your PC"; $("#loginMsg").className = "msg err"; }
   $("#loginB").disabled = false;
 }
 $("#loginB").onclick = login;
@@ -158,7 +159,7 @@ function renderTiles() {
   $("#pvName").textContent = cur ? cur.name : "—";
   $("#pvChat").textContent = cur && cur.usage ? cur.usage.text : "";
   ["#focus", "#usage", "#mic"].forEach(s => $(s).disabled = !cur);
-  if (!cur) placeholder(S.tiles.length ? "Tile chunein" : "Koi tile khuli nahi", S.tiles.length ? "" : "PC par Live Multi-View kholein");
+  if (!cur) placeholder(S.tiles.length ? "Pick a tile" : "No tiles open", S.tiles.length ? "" : "Open Live Multi-View on your PC");
 }
 async function loadTiles() {
   try {
@@ -167,8 +168,8 @@ async function loadTiles() {
     renderTiles();
     if (S.usageWait) {
       const t = tileById(S.usageWait.id);
-      if (t && t.checked > S.usageWait.before) { say("Usage update ✓ " + t.name + ": " + t.usage.text, "ok"); S.usageWait = null; }
-      else if (Date.now() - S.usageWait.t0 > 40000) { say("Usage ka jawab 40 s mein nahi aaya — dobara koshish karein", "err"); S.usageWait = null; }
+      if (t && t.checked > S.usageWait.before) { say("Usage updated ✓ " + t.name + ": " + t.usage.text, "ok"); S.usageWait = null; }
+      else if (Date.now() - S.usageWait.t0 > 40000) { say("No usage reading in 40 s. Try again.", "err"); S.usageWait = null; }
     }
   } catch (e) { if (String(e.message) !== "auth") setLive(false); }
 }
@@ -220,31 +221,31 @@ async function getMic() {
 function micUi() {
   const b = $("#mic");
   b.classList.toggle("rec", !!S.rec);
-  $("#micT").textContent = S.rec ? "Recording " + fmt((Date.now() - S.rec.t0) / 1000) + " — chhorein" : "Daba kar bolein";
+  $("#micT").textContent = S.rec ? "Recording " + fmt((Date.now() - S.rec.t0) / 1000) + " — release" : "Hold to talk";
 }
 async function startRec(e) {
   if (e) { e.preventDefault(); try { e.target.setPointerCapture(e.pointerId); } catch (x) {} }
   if (S.rec || S.holding) return;
-  if (S.draft && S.draft.busy) return say("Pehla note abhi ja raha hai…", "info");
+  if (S.draft && S.draft.busy) return say("The last note is still sending…", "info");
   const tile = S.sel, t = tileById(tile);
-  if (!t) return say("Pehle upar se tile chunein", "err");
-  if (!navigator.mediaDevices || !window.isSecureContext) return say("Mic sirf https link par chalta hai (QR wala link kholein)", "err");
+  if (!t) return say("Pick a tile above first", "err");
+  if (!navigator.mediaDevices || !window.isSecureContext) return say("The mic needs the https link (open the QR link)", "err");
   const mime = pickMime();
-  if (mime === null) return say("Is browser mein recording nahi ho sakti (Chrome / Safari istemal karein)", "err");
+  if (mime === null) return say("This browser can't record. Use Chrome or Safari.", "err");
   S.holding = true;
   let stream;
   try { stream = await getMic(); }
-  catch (x) { S.holding = false; return say("Mic ki ijazat nahi mili (" + (x.name || x) + "). Browser settings mein Microphone Allow karein.", "err"); }
-  if (!S.holding) return say("Mic tayyar ✓ — ab button daba kar rakhein aur bolein", "ok");
+  catch (x) { S.holding = false; return say("Mic not allowed (" + (x.name || x) + "). Allow the microphone in browser settings.", "err"); }
+  if (!S.holding) return say("Mic ready ✓ Now hold the button and talk", "ok");
   let b;
   try { b = await post("/api/voice/begin", { tile }); }
-  catch (x) { S.holding = false; return say("PC se rabta nahi hua", "err"); }
-  if (!b.ok) { S.holding = false; return say(b.err || "Recording shuru nahi hui", "err"); }
-  if (!S.holding) return say("Bohat chhoti recording — button daba kar rakhein aur bolein", "err");
+  catch (x) { S.holding = false; return say("Can't reach your PC", "err"); }
+  if (!b.ok) { S.holding = false; return say(b.err || "Recording didn't start", "err"); }
+  if (!S.holding) return say("Too short. Hold the button while you talk.", "err");
   const chunks = [];
   let mr;
   try { mr = new MediaRecorder(stream, mime ? { mimeType: mime, audioBitsPerSecond: 32000 } : undefined); }
-  catch (x) { S.holding = false; return say("Recorder start nahi hua: " + (x.message || x), "err"); }
+  catch (x) { S.holding = false; return say("Recorder didn't start: " + (x.message || x), "err"); }
   mr.ondataavailable = ev => { if (ev.data && ev.data.size) chunks.push(ev.data); };
   S.rec = { mr, chunks, tile, vid: b.vid, name: b.name, title: b.title, t0: Date.now(), iv: setInterval(micUi, 250) };
   if (S.draft) { try { URL.revokeObjectURL(S.draft.url); } catch (x) {} S.draft = null; renderDraft(); }
@@ -260,16 +261,16 @@ function stopRec() {
   const dur = (Date.now() - r.t0) / 1000;
   r.mr.onstop = () => {
     const blob = new Blob(r.chunks, { type: (r.mr.mimeType || "audio/webm").split(";")[0] });
-    if (dur < 0.6 || !blob.size) return say("Bohat chhoti recording — button daba kar rakhein aur bolein", "err");
+    if (dur < 0.6 || !blob.size) return say("Too short. Hold the button while you talk.", "err");
     S.draft = { blob, url: URL.createObjectURL(blob), vid: r.vid, tile: r.tile, name: r.name, title: r.title, dur, sent: false, busy: false };
     renderDraft();
-    say("Draft tayyar (Paused): ▶ Suno ya ✈ Send", "info");
+    say("Draft ready (Paused): ▶ Play or ✈ Send", "info");
   };
   try { r.mr.stop(); } catch (x) {}
 }
 function renderDraft() {
   const d = S.draft;
-  $("#draft").textContent = d ? ("Draft " + fmt(d.dur) + " · " + (d.blob.size / 1048576).toFixed(2) + " MB → " + d.name + (d.title ? " · " + d.title : "") + (d.sent ? " · bheja ja chuka" : "")) : "";
+  $("#draft").textContent = d ? ("Draft " + fmt(d.dur) + " · " + (d.blob.size / 1048576).toFixed(2) + " MB → " + d.name + (d.title ? " · " + d.title : "") + (d.sent ? " · already sent" : "")) : "";
   $("#play").disabled = !d;
   $("#send").disabled = !d || d.busy || d.sent;
   $("#send").classList.toggle("go", !!d && !d.busy && !d.sent);
@@ -282,10 +283,10 @@ mic.addEventListener("contextmenu", e => e.preventDefault());
 let player = null;
 $("#play").onclick = () => {
   const d = S.draft; if (!d) return;
-  if (player && !player.paused) { player.pause(); $("#play").textContent = "▶ Suno"; return; }
+  if (player && !player.paused) { player.pause(); $("#play").textContent = "▶ Play"; return; }
   player = new Audio(d.url);
-  player.onended = () => { $("#play").textContent = "▶ Suno"; };
-  player.play().then(() => { $("#play").textContent = "⏸ Roko"; }).catch(x => say("Play nahi hua: " + (x.message || x), "err"));
+  player.onended = () => { $("#play").textContent = "▶ Play"; };
+  player.play().then(() => { $("#play").textContent = "⏸ Pause"; }).catch(x => say("Can't play: " + (x.message || x), "err"));
 };
 
 function upload(d) {
@@ -303,18 +304,18 @@ function upload(d) {
 async function send() {
   const d = S.draft;
   if (!d || d.busy) return;
-  if (d.sent) return say("Yeh note pehle hi bheja ja chuka", "ok");
+  if (d.sent) return say("Already sent", "ok");
   d.busy = true; renderDraft();
   say("Uploading…", "info");
   let j;
   try { j = await upload(d); }
-  catch (e) { d.busy = false; renderDraft(); return say("Upload nahi hua (" + e.message + "). Draft mehfooz hai — Send dobara dabayein.", "err"); }
+  catch (e) { d.busy = false; renderDraft(); return say("Upload failed (" + e.message + "). Draft kept. Press Send again.", "err"); }
   const t0 = Date.now();
   while (true) {
-    if (j.state === "sent") { d.sent = true; d.busy = false; renderDraft(); return say(j.msg || "Bheja gaya ✓", "ok"); }
+    if (j.state === "sent") { d.sent = true; d.busy = false; renderDraft(); return say(j.msg || "Sent ✓", "ok"); }
     if (j.state === "attached") { d.sent = true; say(j.msg, "ok"); renderDraft(); }
-    if (j.state === "error" || j.ok === false) { d.busy = false; renderDraft(); return say(j.err || j.msg || "Nahi gaya", "err"); }
-    if (j.state !== "attached") say(j.msg || "Bheja ja raha hai…", "info");
+    if (j.state === "error" || j.ok === false) { d.busy = false; renderDraft(); return say(j.err || j.msg || "Not sent", "err"); }
+    if (j.state !== "attached") say(j.msg || "Sending…", "info");
     if (Date.now() - t0 > (j.state === "attached" ? 900000 : 480000)) { d.busy = false; renderDraft(); return; }
     await new Promise(r => setTimeout(r, 1000));
     try { j = await api("/api/voice/status?vid=" + encodeURIComponent(d.vid)).then(r => r.json()); } catch (e) { if (e.message === "auth") return; }
@@ -324,17 +325,17 @@ $("#send").onclick = send;
 
 $("#focus").onclick = async () => {
   const t = tileById(S.sel); if (!t) return;
-  say("PC par focus…", "info");
-  try { const j = await post("/api/focus", { tile: t.id }); say(j.ok ? (j.msg || "Focus ✓") : (j.err || "Focus nahi hua"), j.ok ? "ok" : "err"); } catch (e) {}
+  say("Focusing on PC…", "info");
+  try { const j = await post("/api/focus", { tile: t.id }); say(j.ok ? (j.msg || "Focus ✓") : (j.err || "Focus failed"), j.ok ? "ok" : "err"); } catch (e) {}
 };
 $("#usage").onclick = async () => {
   const t = tileById(S.sel); if (!t) return;
-  say("Usage check bheja ja raha hai…", "info");
+  say("Checking usage…", "info");
   try {
     const j = await post("/api/usage", { tile: t.id });
-    if (!j.ok) return say(j.err || "Usage check nahi hua", "err");
+    if (!j.ok) return say(j.err || "Usage check failed", "err");
     S.usageWait = { id: t.id, before: t.checked || 0, t0: Date.now() };
-    say(j.msg || "Usage check bheja…", "info");
+    say(j.msg || "Usage check sent…", "info");
   } catch (e) {}
 };
 $("#logout").onclick = async () => { try { await post("/api/logout", {}); } catch (e) {} showLogin(); };

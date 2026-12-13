@@ -1,5 +1,6 @@
 """Phone Link (v1.0.26) unit tests: PIN, 5-try lockout, session tokens, every API route refused without auth, the
-usage pill colours (Closed tab rule), cloudflared URL parsing, audio sniffing, PIN storage, the tunnel process.
+usage pill colours (Closed tab rule), cloudflared URL parsing, audio sniffing, PIN storage, the tunnel process,
+v1.0.27: every phone / QR dialog text in English (no Roman Urdu left).
 No Qt, no network. usage: python tests/test_phone_link.py [code_root]"""
 import http.client
 import json
@@ -199,11 +200,12 @@ check("forged cookie refused", s == 401)
 s, _, _ = req("POST", "/api/login", {"pin": "246810"})
 check("POST without the X-HBM-Phone header refused (403), even login", s == 403)
 s, _, j = req("POST", "/api/login", {"pin": "111111"}, P)
-check("wrong PIN: 401 'Ghalat PIN. 4 koshish baqi.'", s == 401 and j.get("left") == 4 and "4" in j.get("msg", ""), (s, j))
+check("wrong PIN: 401 'Wrong PIN. 4 tries left'", s == 401 and j.get("left") == 4 and j.get("msg") == "Wrong PIN. 4 tries left", (s, j))
 for _ in range(3):
     req("POST", "/api/login", {"pin": "111111"}, P)
 s, _, j = req("POST", "/api/login", {"pin": "111111"}, P)
-check("5th wrong PIN: 429 locked 300 s", s == 429 and j.get("error") == "locked" and j.get("seconds") == 300, (s, j))
+check("5th wrong PIN: 429 locked 300 s, 'Too many tries. Try again in 5 min'", s == 429 and j.get("error") == "locked" and j.get("seconds") == 300
+      and j.get("msg") == "Too many tries. Try again in 5 min", (s, j))
 s, hd, j = req("POST", "/api/login", {"pin": "246810"}, P)
 check("right PIN during the lockout: still 429, no cookie", s == 429 and "Set-Cookie" not in hd, (s, hd))
 check("the PIN never appears in the log", not any("246810" in x or "111111" in x for x in LOG), LOG)
@@ -303,6 +305,34 @@ check("tunnel: stop() ends the process (no orphan)", not alive and not ft.alive(
 check("tunnel command: quick tunnel to 127.0.0.1:<port>, no autoupdate",
       pl.Tunnel("C:\\x\\cloudflared.exe", 5555).command() == ["C:\\x\\cloudflared.exe", "tunnel", "--no-autoupdate", "--url", "http://127.0.0.1:5555"])
 check("find_cloudflared: '' when missing", pl.find_cloudflared(os.path.join(TMP, "no"), os.path.join(TMP, "no2")) == "")
+
+# ---------- v1.0.27: English text only (phone page, offline page, manifest, QR dialog / Settings, phone messages) ----------
+import re                                                    # noqa: E402
+OLD_WORDS = r"\b(nahi|karein|kholein|chunein|dalein|dabayein|bolein|bheja|koshish|baqi|ghalat|rabta|masla|tayyar|suno|roko|" \
+            r"chhorein|mehfooz|jawab|maujood|masroof|chhupi|tasveer|dobara|pehle|abhi|mein|hai|hua|hui|gaya|gayi|naya|kaise|" \
+            r"bohat|wapas|badal|ijazat|istemal|sirf|dhyan|yeh|wala|lag)\b"
+SRC = ["hark_manager/phone_web/index.html", "hark_manager/phone_web/sw.js", "hark_manager/phone_web/manifest.webmanifest",
+       "hark_manager/ui/phone_ui.py", "hark_manager/phone_link.py", "hark_manager/phone_backend.py"]
+left = []
+for rel in SRC:
+    with open(os.path.join(ROOT, rel), encoding="utf-8") as f:
+        for i, line in enumerate(f, 1):
+            for m in re.finditer(OLD_WORDS, line, re.I):
+                left.append(f"{rel}:{i}: {m.group(0)}")
+check("no Roman Urdu words left in the Phone Link sources", not left, left[:20])
+with open(os.path.join(ROOT, "hark_manager/phone_web/index.html"), encoding="utf-8") as f:
+    page = f.read()
+need = ['lang="en"', "Hold to talk", "▶ Play", "✈ Send", "🔍 Focus on PC", "🔄 Check usage", "Sent ✓", "Uploading…",
+        "Already sent", "Tile hidden", "Can't reach your PC", "Enter the PIN from Settings"]
+check("phone page: the English labels", all(n in page for n in need), [n for n in need if n not in page])
+check("phone page: the two-column buttons never wrap (white-space:nowrap)", re.search(r"\.btn\{[^}]*white-space:nowrap", page), "")
+with open(os.path.join(ROOT, "hark_manager/phone_web/sw.js"), encoding="utf-8") as f:
+    check("offline page: 'Can't reach your PC'", "<h2>Can't reach your PC</h2>" in f.read())
+check("QR steps in English", pl.STEPS == ["Scan with phone camera (or open the link)", "Enter the PIN", "Chrome menu (⋮) → Add to Home screen"], pl.STEPS)
+with open(os.path.join(ROOT, "hark_manager/ui/phone_ui.py"), encoding="utf-8") as f:
+    ui = f.read()
+need = ['"Copy link"', '"Close"', '"New PIN"', '"How:"', "The link changes when the Manager restarts. Scan the new QR here."]
+check("QR dialog / Settings: English buttons and note", all(n in ui for n in need), [n for n in need if n not in ui])
 
 print(f"SUMMARY {sum(R)}/{len(R)} PASS", flush=True)
 sys.exit(0 if all(R) else 1)

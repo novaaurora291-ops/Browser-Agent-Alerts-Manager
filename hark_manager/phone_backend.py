@@ -187,7 +187,7 @@ class PhoneLink(QObject):
         except Exception as e:
             self.server = None
             log(f"phone link: server failed: {e!r}")
-            return self._set("error", f"Phone server start nahi hua: {e}")
+            return self._set("error", f"Phone server didn't start: {e}")
         self.t_snap.start()
         self.t_voice.start()
         self._snapshot()
@@ -224,7 +224,7 @@ class PhoneLink(QObject):
         if exe:
             self._start_tunnel(exe)
         else:
-            self._set("error", f"cloudflared download nahi hua: {err[:160]}. Internet check karke Phone Link OFF/ON karein.")
+            self._set("error", f"cloudflared download failed: {err[:160]}. Check the internet, then turn Phone Link OFF and ON.")
 
     def _start_tunnel(self, exe, protocol=""):
         if self.tunnel:
@@ -239,7 +239,7 @@ class PhoneLink(QObject):
         except Exception as e:
             self.tunnel = None
             log(f"phone link: cloudflared start failed: {e!r}")
-            return self._set("error", f"cloudflared start nahi hua: {e}")
+            return self._set("error", f"cloudflared didn't start: {e}")
         self.t_url.start(int(URL_WAIT * 1000))
         self._set("connecting")
 
@@ -265,7 +265,7 @@ class PhoneLink(QObject):
             return self._start_tunnel(t.exe, "http2")
         t.stop()
         self.tunnel = None
-        self._set("error", "Cloudflare tunnel ka link nahi mila (internet / firewall?). Phone Link OFF/ON karein.")
+        self._set("error", "No Cloudflare tunnel link (internet / firewall?). Turn Phone Link OFF and ON.")
 
     def _on_exit(self, tunnel, code, lines):
         if tunnel is not self.tunnel or self.server is None:
@@ -276,7 +276,7 @@ class PhoneLink(QObject):
             self.tunnel = None
             self.url = ""
             last = " | ".join(str(x) for x in (lines or [])[-2:])[:200]
-            return self._set("error", f"cloudflared baar baar band ho raha hai (code {code}). {last}")
+            return self._set("error", f"cloudflared keeps stopping (code {code}). {last}")
         log(f"phone link: cloudflared ended (code {code}); restarting it (the link changes, scan the new QR)")
         self._start_tunnel(tunnel.exe, tunnel.protocol)
 
@@ -299,7 +299,7 @@ class PhoneLink(QObject):
             self.wanted.clear()
         for j in self.jobs.values():
             if j["state"] in ("recording", "queued", "delivering"):
-                j.update(state="error", msg="Phone Link band ho gaya")
+                j.update(state="error", msg="Phone Link turned off")
         if self.state != "off":
             self._set("off")
 
@@ -318,7 +318,7 @@ class PhoneLink(QObject):
         box, ev = {}, threading.Event()
         self._ui.emit((fn, box, ev))
         if not ev.wait(timeout):
-            raise TimeoutError("Manager abhi masroof hai")
+            raise TimeoutError("Manager is busy, try again")
         if "e" in box:
             raise box["e"]
         return box["r"]
@@ -344,18 +344,18 @@ class PhoneLink(QObject):
                 hw = int(pane.hwnd or 0)
                 why = ""
                 if not hw:
-                    why = "Tile abhi dock nahi hui"
+                    why = "Tile not docked yet"
                 elif mv_min:
-                    why = "PC par Multi-View minimize hai"
+                    why = "Multi-View is minimized on the PC"
                 elif not pane.isVisible() or not pane.host.isVisible():
-                    why = "Tile chhupi hai (dusri tile expand hai)"
+                    why = "Behind an expanded tile"
                 else:
                     try:
                         import win32gui
                         if not win32gui.IsWindow(hw):
-                            why = "Window band ho gayi"
+                            why = "Window closed"
                         elif not win32gui.IsWindowVisible(hw) or win32gui.IsIconic(hw):
-                            why = "Tile hidden (window minimize hai)"
+                            why = "Window minimized"
                     except Exception:
                         pass
                 rec = self.ctl.usage.get(p.tag)
@@ -390,7 +390,7 @@ class PhoneLink(QObject):
                     except Exception as e:
                         log(f"phone link: capture {tid} failed: {e!r}")
                     if jpg is None:
-                        why = "Tile hidden (PC par window nazar nahi aa rahi)"
+                        why = "Window not visible on the PC"
                 with self.lock:
                     self.frames[tid] = {"t": time.time(), "jpeg": jpg, "why": why}
                 self.frame_ev.set()
@@ -407,7 +407,7 @@ class PhoneLink(QObject):
     def frame(self, tile):
         info = self._tile(tile)
         if info is None:
-            return {"why": "Yeh tile ab Multi-View mein nahi"}
+            return {"why": "This tile is no longer in Multi-View"}
         with self.lock:
             self.wanted[tile] = time.time()
         self.frame_ev.set()
@@ -418,16 +418,16 @@ class PhoneLink(QObject):
             if f and time.time() - f["t"] < 4.0:
                 return {"jpeg": f["jpeg"], "at": f["t"], "why": f["why"]} if f["jpeg"] else {"why": f["why"]}
             time.sleep(0.05)
-        return {"why": info["hidden"] or "Tile ki tasveer abhi nahi aayi"}
+        return {"why": info["hidden"] or "No picture of the tile yet"}
 
     def focus(self, tile):
         def run():
             mv, info = self._mv(), self._tile(tile)
             if mv is None or info is None:
-                return {"ok": False, "err": "Yeh tile Multi-View mein nahi"}
+                return {"ok": False, "err": "This tile is not in Multi-View"}
             ok = mv.focus_tile(info["dir"])
             log(f"phone link: Focus {tile} -> {ok}")
-            return {"ok": bool(ok), "msg": "PC par tile focus ho gayi" if ok else "", "err": "" if ok else "Tile nahi mili"}
+            return {"ok": bool(ok), "msg": "Tile focused on PC" if ok else "", "err": "" if ok else "Tile not found"}
         return self.ui(run)
 
     def usage(self, tile):
@@ -435,11 +435,11 @@ class PhoneLink(QObject):
             info = self._tile(tile)
             p = self.ctl.profile(info["dir"]) if info else None
             if p is None:
-                return {"ok": False, "err": "Yeh tile Multi-View mein nahi"}
+                return {"ok": False, "err": "This tile is not in Multi-View"}
             if not self.ctl.bridge_seen(p, 75):
-                return {"ok": False, "err": "Is profile ka bridge connect nahi (Usage check nahi ho sakta)"}
+                return {"ok": False, "err": "This profile's bridge isn't connected (can't check usage)"}
             self.ctl.usage_check(p, "phone link")
-            return {"ok": True, "msg": "Usage check bheja… 5-15 s", "checked": info.get("checked") or 0}
+            return {"ok": True, "msg": "Usage check sent… 5-15 s", "checked": info.get("checked") or 0}
         return self.ui(run)
 
     def voice_begin(self, tile):
@@ -447,10 +447,10 @@ class PhoneLink(QObject):
             info = self._tile(tile)
             p = self.ctl.profile(info["dir"]) if info else None
             if p is None:
-                return {"ok": False, "err": "Yeh tile Multi-View mein nahi"}
+                return {"ok": False, "err": "This tile is not in Multi-View"}
             url, title, send_url = self.ctl.getnote.active_chat(p)
             if not send_url:
-                why = "Is profile ka bridge connect nahi" if not self.ctl.bridge_seen(p, 75) else "Is tile mein Hark chat khuli nahi"
+                why = "This profile's bridge isn't connected" if not self.ctl.bridge_seen(p, 75) else "No Hark chat open in this tile"
                 return {"ok": False, "err": why}
             vid = secrets.token_hex(8)
             now = time.time()
@@ -467,12 +467,12 @@ class PhoneLink(QObject):
         def run():
             j = self.jobs.get(vid)
             if j is None:
-                return {"ok": False, "state": "error", "err": "Recording ka record nahi mila (Manager restart?). Dobara record karein."}
+                return {"ok": False, "state": "error", "err": "Recording not found (Manager restarted?). Record again."}
             if j["state"] in ("queued", "delivering", "sent", "attached"):
                 return self._status(j)                # pressed twice / retried upload: never a second send
             p = self.ctl.profile(j["dir"])
             if p is None:
-                j.update(state="error", msg="Profile ab maujood nahi")
+                j.update(state="error", msg="Profile no longer exists")
                 return self._status(j)
             j.update(data=data, kind=kind, bytes=len(data), tries=j["tries"] + 1, state="queued", msg="", queued=time.time(), picked=0)
             j["dispatch"] = f"ph{vid}-{j['tries']}"
@@ -489,13 +489,13 @@ class PhoneLink(QObject):
     def voice_status(self, vid):
         j = self.jobs.get(vid)
         if j is None:
-            return {"ok": False, "state": "error", "err": "Recording ka record nahi mila"}
+            return {"ok": False, "state": "error", "err": "Recording not found"}
         return self._status(j)
 
     def _status(self, j):
-        msgs = {"recording": "Recording…", "queued": "Uploading… PC par profile ko bheja ja raha hai",
-                "delivering": "Hark mein bheja ja raha hai…", "sent": "Bheja gaya ✓",
-                "attached": "Hark ke box mein lag gaya (wahan pehle se text/file thi) — PC par Hark ka Send dabayein"}
+        msgs = {"recording": "Recording…", "queued": "Uploading… sending to the profile on the PC",
+                "delivering": "Sending to Hark…", "sent": "Sent ✓",
+                "attached": "Added to Hark's message box (it already had text or a file). Press Send in Hark on the PC"}
         ok = j["state"] != "error"
         return {"ok": ok, "state": j["state"], "msg": j["msg"] or msgs.get(j["state"], ""), "err": "" if ok else j["msg"],
                 "name": j["name"], "title": j["title"], "bytes": j["bytes"]}
@@ -511,10 +511,10 @@ class PhoneLink(QObject):
                     p = self.ctl.profile(j["dir"])
                     if p is not None:
                         self.ctl.bridge.drop_command(self.ctl.bridge_key(p), lambda c: c.get("dispatch_id") == j["dispatch"])
-                    j.update(state="error", msg=f"PC par is profile ka bridge {int(PICK_WAIT)} s mein jawab nahi diya. Nahi gaya — Send dobara dabayein.")
+                    j.update(state="error", msg=f"This profile's bridge on the PC didn't answer in {int(PICK_WAIT)} s. Not sent. Press Send again.")
                     log(f"phone link: voice {j['vid']} not picked up by {j['tag']} in {PICK_WAIT:.0f} s")
             elif j["state"] == "delivering" and now - j["picked"] > DELIVER_WAIT:
-                j.update(state="error", msg="Hark se confirm nahi hua. Chat dekh lein; Send dobara dabane se dubara nahi jata (pehle chat check hoti hai).")
+                j.update(state="error", msg="Hark didn't confirm. Check the chat; pressing Send again never sends it twice (the chat is checked first).")
                 log(f"phone link: voice {j['vid']} not confirmed in {DELIVER_WAIT:.0f} s")
 
     def on_voice_result(self, tag, r):
@@ -525,12 +525,12 @@ class PhoneLink(QObject):
             log(f"phone link: voice result for unknown note {vid or '-'} from {tag}")
             return
         if r.get("ok") and r.get("attached"):
-            j.update(state="attached", msg=("Hark ke box mein lag gaya (wahan pehle se text/file thi) — PC par Hark ka Send dabayein"
-                                           + (f". Dhyan: {r.get('warn')}" if r.get("warn") else "")))
+            j.update(state="attached", msg=("Added to Hark's message box (it already had text or a file). Press Send in Hark on the PC"
+                                           + (f". Note: {r.get('warn')}" if r.get("warn") else "")))
         elif r.get("ok"):
-            j.update(state="sent", msg="Bheja gaya ✓" + (" (pehle hi chat mein tha)" if r.get("already") else ""), data=None)
+            j.update(state="sent", msg="Sent ✓" + (" (already in the chat)" if r.get("already") else ""), data=None)
         else:
-            j.update(state="error", msg="Nahi gaya: " + str(r.get("err") or "unknown error")[:220])
+            j.update(state="error", msg="Not sent: " + str(r.get("err") or "unknown error")[:220])
         log(f"phone link: voice {vid} {j['state']}: {j['msg'][:160]}")
 
 

@@ -102,9 +102,9 @@ with sync_playwright() as p:
 
     # ---- Focus + Usage check ----
     page.click("#focus")
-    req("focus", {"msg": wait_msg(page, "focus ho gayi|nahi", 20), "tile": TA})
+    req("focus", {"msg": wait_msg(page, "focused|failed|not ", 20), "tile": TA})
     page.click("#usage")
-    req("usage", {"msg": wait_msg(page, "Usage update|nahi|40 s", 50)})
+    req("usage", {"msg": wait_msg(page, "Usage updated|failed|not |40 s", 50)})
 
     # ---- voice note: hold to record, preview, Send (twice) ----
     req("voice_ready", {})
@@ -129,7 +129,7 @@ with sync_playwright() as p:
         page.click("#send", timeout=1500)
     except Exception:
         pass
-    msg = wait_msg(page, "Bheja gaya|Nahi gaya|nahi|Hark ke box", 240)
+    msg = wait_msg(page, "Sent ✓|Not sent|failed|message box", 240)
     vid = page.evaluate("() => S.draft && S.draft.vid")
     page.wait_for_timeout(800)
     page.screenshot(path=os.path.join(OUT, "phone_03_sent.png"))

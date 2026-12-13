@@ -39,8 +39,8 @@ CF_DOWNLOAD = "https://github.com/cloudflare/cloudflared/releases/latest/downloa
 CF_API = "https://api.github.com/repos/cloudflare/cloudflared/releases/latest"
 CF_NAME = "cloudflared.exe"
 STEPS = [
-    "Phone camera se QR scan karein (ya link kholein)",
-    "PIN dalein",
+    "Scan with phone camera (or open the link)",
+    "Enter the PIN",
     "Chrome menu (⋮) → Add to Home screen",
 ]
 
@@ -362,7 +362,7 @@ class PhoneServer:
 
             def _deny(self):
                 srv.hits["auth_fail"] += 1
-                self._json({"error": "auth", "msg": "PIN dalein"}, 401)
+                self._json({"error": "auth", "msg": "Enter the PIN"}, 401)
 
             def do_HEAD(self):
                 self.do_GET()
@@ -401,7 +401,7 @@ class PhoneServer:
                         return self._json(srv.backend.voice_status(v))
                 except Exception as e:
                     srv.log(f"phone link: GET {path} failed: {e!r}")
-                    return self._json({"error": "server", "msg": "Manager mein masla: " + str(e)[:120]}, 500)
+                    return self._json({"error": "server", "msg": "Manager error: " + str(e)[:120]}, 500)
                 return self._json({"error": "not found"}, 404)
 
             def do_POST(self):
@@ -414,7 +414,7 @@ class PhoneServer:
                 raw, err = self._body(MAX_AUDIO if path == "/api/voice/upload" else MAX_JSON)
                 if err:
                     if err == 413 and path == "/api/voice/upload":
-                        return self._json({"ok": False, "err": "Recording bohat bari hai (20 MB tak)"}, 413)
+                        return self._json({"ok": False, "err": "Recording too big (20 MB max)"}, 413)
                     return self._json({"error": "bad request"}, err)
                 if not path.startswith("/api/"):
                     return self._json({"error": "not found"}, 404)
@@ -436,9 +436,9 @@ class PhoneServer:
                     if st == "locked":
                         srv.log(f"phone link: logins locked for {n} s (too many wrong PINs)")
                         return self._json({"error": "locked", "seconds": n,
-                                           "msg": f"Bohat ghalat PIN. {max(1, (n + 59) // 60)} minute baad dobara koshish karein."}, 429)
+                                           "msg": f"Too many tries. Try again in {max(1, (n + 59) // 60)} min"}, 429)
                     srv.log(f"phone link: wrong PIN ({n} tries left)")
-                    return self._json({"error": "wrong_pin", "left": n, "msg": f"Ghalat PIN. {n} koshish baqi."}, 401)
+                    return self._json({"error": "wrong_pin", "left": n, "msg": f"Wrong PIN. {n} {'try' if n == 1 else 'tries'} left"}, 401)
                 if not srv.authed(self.headers):
                     return self._deny()
                 if path == "/api/logout":
@@ -450,7 +450,7 @@ class PhoneServer:
                             return self._json({"error": "bad vid"}, 400)
                         kind = audio_kind(raw)
                         if not kind:
-                            return self._json({"ok": False, "err": "Yeh audio file nahi pehchani gayi"}, 415)
+                            return self._json({"ok": False, "err": "Not a recognised audio file"}, 415)
                         return self._json(srv.backend.voice_upload(v, raw, kind))
                     try:
                         body = json.loads(raw or b"{}") or {}
@@ -458,7 +458,7 @@ class PhoneServer:
                         return self._json({"error": "bad json"}, 400)
                     t = str(body.get("tile") or "")
                     if path in ("/api/focus", "/api/usage", "/api/voice/begin") and not TILE_RE.match(t):
-                        return self._json({"ok": False, "err": "Tile nahi mili"}, 400)
+                        return self._json({"ok": False, "err": "Tile not found"}, 400)
                     if path == "/api/focus":
                         return self._json(srv.backend.focus(t))
                     if path == "/api/usage":
@@ -467,7 +467,7 @@ class PhoneServer:
                         return self._json(srv.backend.voice_begin(t))
                 except Exception as e:
                     srv.log(f"phone link: POST {path} failed: {e!r}")
-                    return self._json({"ok": False, "err": "Manager mein masla: " + str(e)[:120]}, 500)
+                    return self._json({"ok": False, "err": "Manager error: " + str(e)[:120]}, 500)
                 return self._json({"error": "not found"}, 404)
 
         class S(ThreadingHTTPServer):

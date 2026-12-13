@@ -1,7 +1,7 @@
 {
   "name": "Hark Manager",
   "short_name": "Hark Manager",
-  "description": "Hark Browser Manager ko phone se chalayein: live tiles, usage, voice notes",
+  "description": "Control Hark Browser Manager from your phone: live tiles, usage, voice notes",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
