@@ -28,7 +28,7 @@ def _pix(path):
     return QPixmap(path)
 
 
-def _cover_paint(p, rect, pix, title, radius=10.0, title_px=None, dim=False):
+def _cover_paint(p, rect, pix, title, radius=10.0, title_px=None, dim=False, title_right=None):
     """Paint the cover pixmap filling rect (centre crop, the visual stays centred), a dark left fade and the title."""
     path = QPainterPath()
     path.addRoundedRect(rect, radius, radius)
@@ -56,7 +56,9 @@ def _cover_paint(p, rect, pix, title, radius=10.0, title_px=None, dim=False):
         f.setPixelSize(int(title_px or max(15, min(30, rect.height() * 0.30))))
         p.setFont(f)
         p.setPen(QColor("#FFFFFF"))
-        tr = QRectF(rect.left() + rect.height() * 0.28, rect.top(), rect.width() * 0.5, rect.height())
+        left = rect.left() + rect.height() * 0.28
+        right = min(rect.left() + rect.width() * 0.5, title_right) if title_right else rect.left() + rect.width() * 0.5
+        tr = QRectF(left, rect.top(), max(40.0, right - left), rect.height())
         el = p.fontMetrics().elidedText(title, Qt.ElideRight, int(tr.width()))
         p.drawText(tr, Qt.AlignVCenter | Qt.AlignLeft, el)
     p.setClipping(False)
@@ -96,7 +98,8 @@ class CoverStrip(QFrame):
         h.setSpacing(8)
         self.msg = QLabel("")
         self.msg.setObjectName("coverMsg")
-        self.msg.setWordWrap(True)
+        self.msg.setWordWrap(False)
+        self.msg_full = ""
         self.msg.setAttribute(Qt.WA_TransparentForMouseEvents, True)
         self.msg.setStyleSheet(MSG_DARK)
         self.msg.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Preferred)
@@ -108,9 +111,11 @@ class CoverStrip(QFrame):
         self.b_get.setToolTip("Get Cover: is project chat se Hark se cover, title, khulasa aur Current UI lo")
         self.b_get.clicked.connect(self.get_cover.emit)
         h.addWidget(self.b_get, 0, Qt.AlignVCenter)
-        self.b_full = StripButton("\u2922", "coverFull")
-        self.b_full.setFixedWidth(40)
-        self.b_full.setAccessibleName("Full View")
+        self.b_full = StripButton("", "coverFull")
+        self.b_full.setIcon(icons.icon("expand", 20, "#FFFFFF"))       # the \u2922 Full View button
+        self.b_full.setIconSize(QSize(20, 20))
+        self.b_full.setFixedWidth(42)
+        self.b_full.setAccessibleName("\u2922 Full View")
         self.b_full.setToolTip("Full View")
         self.b_full.clicked.connect(self.full_view.emit)
         h.addWidget(self.b_full, 0, Qt.AlignVCenter)
@@ -124,6 +129,15 @@ class CoverStrip(QFrame):
     def resizeEvent(self, e):
         self.fit_width(e.size().width())
         super().resizeEvent(e)
+        self._set_msg(self.msg_full)
+
+    def _set_msg(self, text):
+        """One line, at most ~45% of the strip, elided (the full text is its tooltip)."""
+        self.msg_full = text or ""
+        w = max(120, int(self.width() * 0.45))
+        self.msg.setMaximumWidth(w)
+        self.msg.setText(self.msg.fontMetrics().elidedText(self.msg_full, Qt.ElideRight, w - 22))
+        self.msg.setToolTip(self.msg_full if self.msg.text() != self.msg_full else "")
 
     def set_cover(self, path, title, state, busy_text="", fail_text="", has_cover=None):
         if path != self.pix_path:
@@ -134,20 +148,21 @@ class CoverStrip(QFrame):
         self.busy_text, self.fail_text = busy_text, fail_text
         has = (not self.pix.isNull()) if has_cover is None else has_cover
         if state == "busy":
-            self.msg.setText(busy_text or "Generating cover\u2026")
+            self._set_msg(busy_text or "Generating cover\u2026")
             self.msg.setStyleSheet(MSG_DARK)
             self.msg.show()
         elif state == "failed":
-            self.msg.setText(fail_text)
+            self._set_msg(fail_text)
             self.msg.setStyleSheet(MSG_RED)
             self.msg.show()
         elif not has:
-            self.msg.setText("Abhi cover nahi \u2014 Get Cover dabayein")
+            self._set_msg("Abhi cover nahi \u2014 Get Cover dabayein")
             self.msg.setStyleSheet(MSG_DARK)
             self.msg.show()
         else:
             self.msg.hide()
-        self.msg.setToolTip(fail_text if state == "failed" else "")
+        if state == "failed":
+            self.msg.setToolTip(fail_text)
         self.b_get.setEnabled(state != "busy")
         self.b_get.setText("Generating\u2026" if state == "busy" else "Retry" if state == "failed" else "Get Cover")
         self.b_get.setAccessibleName("Generating cover" if state == "busy" else "Retry Get Cover" if state == "failed" else "Get Cover")
@@ -160,7 +175,8 @@ class CoverStrip(QFrame):
         p.setRenderHint(QPainter.Antialiasing)
         p.setRenderHint(QPainter.SmoothPixmapTransform)
         r = QRectF(self.rect()).adjusted(6, 4, -6, -4)
-        _cover_paint(p, r, self.pix, self.title, radius=9.0, dim=self.state == "busy" and not self.pix.isNull())
+        lim = (self.msg.geometry().left() if self.msg.isVisible() else self.b_get.geometry().left()) - 12
+        _cover_paint(p, r, self.pix, self.title, radius=9.0, dim=self.state == "busy" and not self.pix.isNull(), title_right=lim)
         p.end()
 
 
@@ -195,17 +211,17 @@ class CoverFullView(QDialog):
         body = QHBoxLayout()
         body.setSpacing(22)
         left = QVBoxLayout()
-        left.setSpacing(14)
+        left.setSpacing(18)
         h1 = QLabel("Project ka khulasa")
         h1.setObjectName("coverSumHead")
-        h1.setStyleSheet("font-size:22px;font-weight:700;color:#14181F;")
+        h1.setStyleSheet("font-size:28px;font-weight:700;color:#14181F;")
         left.addWidget(h1)
         self.sum_labels = []
         for line in [x for x in (self.rec.get("lines") or []) if x] or ["\u2014"]:
             l = QLabel(line)
             l.setWordWrap(True)
             l.setObjectName("coverSumLine")
-            l.setStyleSheet("font-size:19px;color:#22272E;")
+            l.setStyleSheet("font-size:24px;color:#22272E;")
             l.setTextInteractionFlags(Qt.TextSelectableByMouse)
             left.addWidget(l)
             self.sum_labels.append(l)
@@ -222,12 +238,12 @@ class CoverFullView(QDialog):
         rv.setSpacing(8)
         hr = QHBoxLayout()
         h2 = QLabel("Current UI")
-        h2.setStyleSheet("font-size:22px;font-weight:700;color:#14181F;border:none;background:transparent;")
+        h2.setStyleSheet("font-size:28px;font-weight:700;color:#14181F;border:none;background:transparent;")
         hr.addWidget(h2)
         hr.addStretch(1)
         self.cap = QLabel(capture_text(self.rec.get("ui_at")) if not self.ui_pix.isNull() else "")
         self.cap.setObjectName("coverUiTime")
-        self.cap.setStyleSheet("font-size:13px;color:#6B7380;border:none;background:transparent;")
+        self.cap.setStyleSheet("font-size:15px;color:#6B7380;border:none;background:transparent;")
         hr.addWidget(self.cap)
         rv.addLayout(hr)
         self.ui_view = AspectImage(self.ui_pix)

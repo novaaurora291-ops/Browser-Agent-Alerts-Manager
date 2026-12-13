@@ -19,6 +19,7 @@ os.environ["APPDATA"] = os.path.join(OUT, "Roaming")
 os.environ["LOCALAPPDATA"] = os.path.join(OUT, "Local")
 os.environ["HBM_QSETTINGS_INI"] = os.path.join(OUT, "qsettings.ini")
 PHASE = sys.argv[1] if len(sys.argv) > 1 else "run1"
+CENT = sys.argv[2] if len(sys.argv) > 2 else r"C:\Users\PC LINK\AppData\Local\CentBrowser\Application\chrome.exe"
 sys.path.insert(0, ROOT)
 PORT = 47994
 if PHASE == "run1":
@@ -49,10 +50,10 @@ os.makedirs(config.APPDATA, exist_ok=True)
 os.makedirs(config.LOCALDATA, exist_ok=True)
 if PHASE == "run1":
     s = dict(config.DEFAULTS)
-    s.update(browser_exe="", telegram_enabled=False, desktop_alerts=False, keep_docked=False, show_previews=False,
+    s.update(browser_exe=CENT, telegram_enabled=False, desktop_alerts=False, keep_docked=False, show_previews=False,
              usage_monitor=False,
-             managed_profiles=[{"id": A_ID, "name": "reedthea.jeffrey", "exe": "", "data_dir": os.path.join(PROF, "A"), "created": time.time(), "tagged": True},
-                               {"id": B_ID, "name": "ellisblakem11", "exe": "", "data_dir": os.path.join(PROF, "B"), "created": time.time(), "tagged": True}])
+             managed_profiles=[{"id": A_ID, "name": "reedthea.jeffrey", "exe": CENT, "data_dir": os.path.join(PROF, "A"), "created": time.time(), "tagged": True},
+                               {"id": B_ID, "name": "ellisblakem11", "exe": CENT, "data_dir": os.path.join(PROF, "B"), "created": time.time(), "tagged": True}])
     json.dump(s, open(config.SETTINGS_PATH, "w", encoding="utf-8"))
 
 from PySide6.QtWidgets import QApplication
@@ -288,7 +289,7 @@ if PHASE == "run1":
     check("bridges live + active chats captured", ctl.notes.rec(A_ID).get("current", {}).get("url") == P1 and ctl.notes.rec(B_ID).get("current", {}).get("url") == CHAT,
           {A_ID: ctl.notes.rec(A_ID).get("current"), B_ID: ctl.notes.rec(B_ID).get("current")})
     check("empty strip before any cover: 'Get Cover' enabled, Full View disabled", pane[A_ID].cover.b_get.isEnabled() and not pane[A_ID].cover.b_full.isEnabled()
-          and pane[A_ID].cover.b_get.text() == "Get Cover", pane[A_ID].cover.msg.text())
+          and pane[A_ID].cover.b_get.text() == "Get Cover", pane[A_ID].cover.msg_full)
     sA1 = add_file("Cover.png", png(1536, 256, "#0E2A4D", "#1C4E86", "")); uA1 = add_file("Current UI.png", png(1280, 800, "#FFFFFF", "#EEF1F5", "YouTube Workflow  -  Dashboard", ui=True))
     A.reply_for[P1] = ("**Title:** YouTube Workflow\n\nVideos ki production, review aur uploads ek jagah manage hote hain.\nTabs chal rahe hain. Agla faisla channels jorne ya design polish ka hai.",
                        [("Cover.png", 1536, 256, sA1), ("Current UI.png", 1280, 800, uA1)])
@@ -307,7 +308,7 @@ if PHASE == "run1":
         pump(0.3)
         for t in (A_ID, B_ID):
             r = ctl.cover.last_for(t)
-            if r["status"] == "reading" and not pane[t].cover.b_get.isEnabled() and pane[t].cover.msg.text().startswith("Generating cover"):
+            if r["status"] == "reading" and not pane[t].cover.b_get.isEnabled() and pane[t].cover.msg_full.startswith("Generating cover"):
                 busy_seen[t] = pane[t].cover.b_get.text()
                 if t == A_ID:
                     grab(pane[A_ID], "mock_tile_generating.png")
@@ -338,14 +339,14 @@ if PHASE == "run1":
     A.hold = True
     pane[A_ID].cover.b_get.click()
     r2 = wait_status(A_ID, ("reading",), 10)
-    A.tab(11, P1, True)                  # the user switches the tile back to project 1 while Hark works on project 2
+    A.tab(12, P1, True)                  # the user switches the tile's tab to project 1 while Hark works on project 2
     pump(1.0)
     A.hold = False
     pump(4.0)                            # Hark finished project 2's cover, but no tab shows that chat now
     away = ctl.cover.last_for(A_ID)
     check("switch mid-generation: request stays bound to the clicked chat (pending, 'project badla' status), tile shows the other chat",
           away["status"] == "reading" and away.get("away") and pane[A_ID].cover_chat() == P1 and pane[A_ID].cover.title == "YouTube Workflow"
-          and "pichli chat" in pane[A_ID].cover.msg.text(), (away["status"], away.get("away"), pane[A_ID].cover.msg.text()))
+          and "pichli chat" in pane[A_ID].cover.msg_full, (away["status"], away.get("away"), pane[A_ID].cover.msg_full))
     check("project 1's cover untouched while project 2's reply is pending", ctl.cover.cover_for(A_ID, P1).get("rid") == rA["id"], ctl.cover.cover_for(A_ID, P1).get("rid"))
     A.tab(12, P2, True)                  # back on project 2: its reply is read and saved THERE
     r2 = wait_status(A_ID, ("saved", "failed"), 30)
@@ -365,8 +366,8 @@ if PHASE == "run1":
     mv.refresh_status(); pump(0.3, ())
     st = pane[A_ID].cover
     check("failed generation: reason + Retry in the tile, old cover kept (file + index)", rf["status"] == "failed" and "simulated bridge error" in rf["reason"]
-          and st.b_get.text() == "Retry" and st.msg.isVisible() and "simulated bridge error" in st.msg.text() and st.title == "YouTube Workflow"
-          and not st.pix.isNull() and os.path.exists(old_file) and ctl.cover.cover_for(A_ID, P1).get("rid") == old["rid"], (rf["status"], rf["reason"], st.msg.text(), st.b_get.text()))
+          and st.b_get.text() == "Retry" and st.msg.isVisible() and "simulated bridge error" in st.msg_full and st.title == "YouTube Workflow"
+          and not st.pix.isNull() and os.path.exists(old_file) and ctl.cover.cover_for(A_ID, P1).get("rid") == old["rid"], (rf["status"], rf["reason"], st.msg_full, st.b_get.text()))
     grab(pane[A_ID], "mock_tile_failed_retry.png")
     A.reply_for[P1] = ("Sure!", [])                       # Hark answers without any image
     A.fetch_fail = None
@@ -399,8 +400,14 @@ if PHASE == "run1":
           and dlg.ui_view.isVisible() and not dlg.ui_na.isVisible() and abs(shown.width() / shown.height() - ar_pix) < 0.02 and dlg.cap.text().startswith("Captured "),
           {"title": dlg.banner.title, "lines": [l.text() for l in dlg.sum_labels], "ar": (round(shown.width() / shown.height(), 3), round(ar_pix, 3)), "cap": dlg.cap.text()})
     grab(dlg, "mock_full_view.png")
-    dlg.b_close.click(); pump(0.4, ())
-    check("Full View × closes it", not dlg.isVisible() if not dlg.isHidden() else True, "closed")
+    gone = []
+    dlg.destroyed.connect(lambda *_: gone.append(1))
+    dlg.b_close.click(); pump(0.6, ())
+    try:
+        vis = dlg.isVisible()
+    except RuntimeError:
+        vis = False
+    check("Full View × closes it", not vis, {"visible": vis, "deleted": bool(gone)})
     dB = pane[B_ID].full_view(); pump(0.5, ())
     check("Full View without a screenshot: 'Current UI unavailable'", dB.ui_na.isVisible() and not dB.ui_view.isVisible() and dB.ui_na.text() == "Current UI unavailable", dB.ui_na.text())
     grab(dB, "mock_full_view_unavailable.png")

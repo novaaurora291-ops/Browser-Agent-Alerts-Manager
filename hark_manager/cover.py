@@ -55,6 +55,8 @@ _INTRO = re.compile(r"^(yeh|ye|here|lijiye|lo|done|theek|ok|okay|sure|zaroor)\b.
 def _clean_line(x):
     x = _MD.sub("", x or "").strip()
     x = re.sub(r"^[\-\u2022\u25cf\u25aa]\s*", "", x).strip()
+    x = re.sub(r"^\(?[0-9][.)]\s+", "", x).strip()             # '1. Maqsad: ...' / '2) Abhi: ...'
+
     return x.strip("\"'\u201c\u201d\u2018\u2019 ").strip()
 
 
