@@ -2458,15 +2458,22 @@ class SettingsPage(QWidget):
         tb5.addStretch(1)
         v5.addLayout(tb5)
         # Phone Link (v1.0.26): the user's own phone controls this Manager (live tiles, usage, voice notes)
-        c6, v6 = section("Phone Link", "Phone se Multi-View tiles live dekhein, usage check karein aur voice note bhejein (PIN, https)")
+        c6, v6 = section("Phone Link", "See the Multi-View tiles live, check usage and send voice notes from your phone (PIN, https)")
         if getattr(ctl, "phone", None) is not None:
             from .phone_ui import PhoneLinkSection
             self.phone_sec = PhoneLinkSection(ctl)
             v6.addWidget(self.phone_sec)
         g.addWidget(c6, 2, 0, 1, 2)
         g.addWidget(c5, 3, 0, 1, 2)
+        # Updates (v1.0.29): GitHub check every 30 min, Update now (pull, install, build, restart)
+        c7, v7 = section("Updates", "Get the newest version from GitHub: pull, install, build and restart in one step")
+        if getattr(ctl, "updates", None) is not None:
+            from .update_ui import UpdateSection
+            self.update_sec = UpdateSection(ctl)
+            v7.addWidget(self.update_sec)
+        g.addWidget(c7, 4, 0, 1, 2)
         ctl.team_changed.connect(self._team_summary)
-        for c in (c1, c2, c3, c4, c5, c6):
+        for c in (c1, c2, c3, c4, c5, c6, c7):
             c.setMinimumWidth(0)
             c.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Preferred)
         g.setColumnStretch(0, 1)

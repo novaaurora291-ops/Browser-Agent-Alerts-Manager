@@ -328,6 +328,7 @@ class PhoneServer:
         self.httpd = None
         self.port = 0
         self.hits = {"auth_fail": 0, "login_ok": 0, "login_bad": 0}
+        self.sid = secrets.token_hex(8)        # v1.0.29: /healthz answers it, so a fixed link is checked to reach THIS server
 
     # ---- auth ----
     def logout_all(self):
@@ -463,6 +464,9 @@ class PhoneServer:
             def do_GET(self):
                 self._body_read = True                 # a GET carries no body
                 path, q = self._route()
+                if path == "/healthz":
+                    # v1.0.29: public, no data: the Manager checks its fixed (ngrok) link reaches this very server
+                    return self._json({"ok": True, "app": "hbm", "id": srv.sid})
                 if path in STATIC:
                     fn, ctype = STATIC[path]
                     try:
@@ -492,6 +496,8 @@ class PhoneServer:
                         if not TILE_RE.match(t):
                             return self._json({"error": "bad tile"}, 400)
                         return self._stream(t, q)
+                    if path == "/api/update":
+                        return self._json(srv.backend.update_info() if hasattr(srv.backend, "update_info") else {"state": "idle"})
                     if path == "/api/voice/status":
                         v = q.get("vid", "")
                         if not VID_RE.match(v):
@@ -563,6 +569,14 @@ class PhoneServer:
                         return self._json(srv.backend.usage(t))
                     if path == "/api/voice/begin":
                         return self._json(srv.backend.voice_begin(t))
+                    # v1.0.29 Update from GitHub: check now / update now (the page asks the user to confirm first)
+                    if path == "/api/update/check" and hasattr(srv.backend, "update_check"):
+                        return self._json(srv.backend.update_check())
+                    if path == "/api/update/start" and hasattr(srv.backend, "update_start"):
+                        if body.get("confirm") is not True:
+                            return self._json({"ok": False, "err": "Confirm the update first"}, 400)
+                        srv.log(f"phone link: Update now pressed on the phone (v{str(body.get('version') or '')[:30]})")
+                        return self._json(srv.backend.update_start(str(body.get("version") or "")[:40]))
                 except Exception as e:
                     srv.log(f"phone link: POST {path} failed: {e!r}")
                     return self._json({"ok": False, "err": "Manager error: " + str(e)[:120]}, 500)

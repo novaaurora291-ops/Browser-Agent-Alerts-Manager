@@ -25,7 +25,7 @@ import time
 from PySide6.QtCore import QObject, QTimer, Qt, Signal
 from PySide6.QtWidgets import QApplication
 
-from . import config, phone_link
+from . import config, ngrok_link, phone_link
 from .config import log
 
 FRAME_EVERY = 1.0       # s between two captures of one tile (polling fallback)
@@ -35,6 +35,8 @@ WANT_FOR = 5.0          # s a frame request keeps a tile's capture running
 PICK_WAIT = 60.0        # s for the profile's bridge to take the voice note
 DELIVER_WAIT = 420.0    # s for the bridge's page to confirm the send (long upload + Hark's 90 s confirm)
 URL_WAIT = 45.0         # s for cloudflared to name the trycloudflare URL
+NGROK_WAIT = float(os.environ.get("HBM_NGROK_URL_WAIT") or 45)   # s for ngrok to report the fixed link (env: tests)
+IN_USE_RETRIES = 3      # ERR_NGROK_334 right after a restart: the old agent's endpoint may still be closing
 MAX_W, JPEG_Q = 900, 70
 
 
@@ -93,6 +95,8 @@ class PhoneLink(QObject):
     _url = Signal(object, str)         # tunnel, url
     _exit = Signal(object, int, object)  # tunnel, exit code, last lines
     _dl_done = Signal(str, str)        # exe path, error
+    _ngerr = Signal(object, str, str, str)   # ngrok tunnel, kind, message, ERR_NGROK code
+    _verified = Signal(object, bool, str)    # ngrok tunnel, the fixed link reaches this server, detail
 
     def __init__(self, ctl):
         super().__init__()
@@ -101,9 +105,14 @@ class PhoneLink(QObject):
         self.store = phone_link.PhoneStore(os.path.join(config.APPDATA, "phone_link.json"))
         self.server = None
         self.tunnel = None
-        self.state = "off"             # off | downloading | starting | connecting | live | error
+        self.state = "off"             # off | downloading | starting | connecting | verifying | live | error
         self.url = ""
         self.error = ""
+        self.error_kind = ""           # v1.0.29 fixed link: token | domain_in_use | domain_not_yours | sessions | network | setup | …
+        self.warn = ""                 # live, with a note (the fixed link could not be opened from this PC)
+        self.dl_tool = "cloudflared"   # what "downloading" downloads
+        self.link = "quick"            # the link type the running tunnel was started with
+        self._in_use = 0               # ERR_NGROK_334 retries of this start
         self.dl = (0, 0)
         self.restarts = []             # times of automatic tunnel restarts (at most 3 in 10 minutes)
         self.lock = threading.Lock()
@@ -119,6 +128,8 @@ class PhoneLink(QObject):
         self._url.connect(self._on_url, Qt.QueuedConnection)
         self._exit.connect(self._on_exit, Qt.QueuedConnection)
         self._dl_done.connect(self._on_dl, Qt.QueuedConnection)
+        self._ngerr.connect(self._on_ngerr, Qt.QueuedConnection)
+        self._verified.connect(self._on_verified, Qt.QueuedConnection)
         self.t_snap = QTimer(self, interval=700, timeout=self._snapshot)
         self.t_voice = QTimer(self, interval=1000, timeout=self._voice_tick)
         self.t_url = QTimer(self, singleShot=True, timeout=self._url_timeout)
@@ -140,6 +151,51 @@ class PhoneLink(QObject):
             self.start()
         else:
             self.stop()
+
+    # ---------- link type (v1.0.29) ----------
+    def link_type(self):
+        t = self.ctl.settings.get("phone_link_type", ngrok_link.LINK_QUICK)
+        return t if t in (ngrok_link.LINK_QUICK, ngrok_link.LINK_NGROK) else ngrok_link.LINK_QUICK
+
+    def ngrok_domain(self):
+        return ngrok_link.normalize_domain(self.ctl.settings.get("ngrok_domain", ""))
+
+    def token_mask(self):
+        return ngrok_link.mask_authtoken(ngrok_link.get_token())
+
+    def fixed_ready(self):
+        return bool(self.ngrok_domain()) and bool(ngrok_link.get_token())
+
+    def apply_link(self, link_type, domain=None, token=None):
+        """Settings > Phone Link > Save: link type, domain (normalized), a NEW token (None / '' keeps the saved one).
+        -> (ok, message). A running Phone Link restarts on the new link."""
+        if link_type not in (ngrok_link.LINK_QUICK, ngrok_link.LINK_NGROK):
+            return False, "Unknown link type"
+        if token:
+            token = str(token).strip()
+            if not ngrok_link.valid_authtoken(token):
+                return False, "That doesn't look like an ngrok authtoken (copy it from dashboard.ngrok.com › Your Authtoken)"
+            ngrok_link.set_token(token, log)
+        if domain is not None:
+            d = ngrok_link.normalize_domain(domain)
+            if str(domain).strip() and not d:
+                return False, "The domain should look like xyz.ngrok-free.app (dashboard.ngrok.com › Domains)"
+            self.ctl.settings["ngrok_domain"] = d
+        if link_type == ngrok_link.LINK_NGROK and not self.fixed_ready():
+            self.ctl.settings.save()
+            return False, "The fixed link needs both the ngrok authtoken and your static domain"
+        self.ctl.settings["phone_link_type"] = link_type
+        self.ctl.settings.save()
+        log(f"phone link: link type {link_type}" + (f", domain {self.ngrok_domain()}" if link_type == ngrok_link.LINK_NGROK else ""))
+        if self.enabled():
+            self.stop()
+            self.start()
+        self.changed.emit()
+        return True, "Saved"
+
+    def use_quick(self):
+        """'Use Quick link instead' after a fixed-link error."""
+        return self.apply_link(ngrok_link.LINK_QUICK)
 
     @property
     def pin(self):
@@ -177,8 +233,11 @@ class PhoneLink(QObject):
     def running(self):
         return self.state not in ("off", "error") or self.server is not None
 
-    def _set(self, state, error=""):
+    def _set(self, state, error="", kind=""):
         self.state, self.error = state, error
+        self.error_kind = kind if state == "error" else ""
+        if state != "live":
+            self.warn = ""
         self.changed.emit()
 
     def start(self):
@@ -199,16 +258,21 @@ class PhoneLink(QObject):
         self._snapshot()
         self.cap_run = True
         threading.Thread(target=self._cap_loop, daemon=True, name="phone-link-capture").start()
+        self.link = self.link_type()
+        self._in_use = 0
+        if self.link == ngrok_link.LINK_NGROK:
+            return self._start_fixed()
         exe = phone_link.find_cloudflared(config.TOOL_DIR, config.LOCALDATA)
         if exe:
             self._start_tunnel(exe)
         else:
             self._download()
 
-    def _download(self):
+    def _download(self, tool="cloudflared"):
         self.dl = (0, 0)
+        self.dl_tool = tool
         self._set("downloading")
-        log("phone link: cloudflared.exe not found, downloading the official release")
+        log(f"phone link: {tool}.exe not found, downloading the official release")
 
         def prog(done, total):
             self.dl = (done, total)
@@ -216,11 +280,11 @@ class PhoneLink(QObject):
 
         def run():
             try:
-                exe = phone_link.download_cloudflared(config.TOOL_DIR, config.LOCALDATA, prog, log,
-                                                      cancelled=lambda: self.server is None)
+                fn = ngrok_link.download_ngrok if tool == "ngrok" else phone_link.download_cloudflared
+                exe = fn(config.TOOL_DIR, config.LOCALDATA, prog, log, cancelled=lambda: self.server is None)
                 self._dl_done.emit(exe, "")
             except Exception as e:
-                log(f"phone link: cloudflared download failed: {e!r}")
+                log(f"phone link: {tool} download failed: {e!r}")
                 self._dl_done.emit("", str(e))
         threading.Thread(target=run, daemon=True, name="phone-link-download").start()
 
@@ -228,9 +292,84 @@ class PhoneLink(QObject):
         if self.server is None:
             return
         if exe:
-            self._start_tunnel(exe)
+            return self._start_ngrok(exe) if self.dl_tool == "ngrok" else self._start_tunnel(exe)
+        self._set("error", f"{self.dl_tool} download failed: {err[:160]}. Check the internet, then turn Phone Link OFF and ON.",
+                  "download" if self.dl_tool == "ngrok" else "")
+
+    # ---------- fixed link: ngrok (v1.0.29) ----------
+    def _start_fixed(self):
+        if not self.ngrok_domain() or not ngrok_link.get_token():
+            return self._set("error", "The fixed link needs your ngrok authtoken and static domain: paste them below "
+                                      "(or use the Quick link).", "setup")
+        exe = ngrok_link.find_ngrok(config.TOOL_DIR, config.LOCALDATA)
+        if exe:
+            self._start_ngrok(exe)
         else:
-            self._set("error", f"cloudflared download failed: {err[:160]}. Check the internet, then turn Phone Link OFF and ON.")
+            self._download("ngrok")
+
+    def _start_ngrok(self, exe):
+        if self.tunnel:
+            self.tunnel.stop()
+        self.url = ""
+        cfg = os.path.join(config.LOCALDATA, "ngrok", "hbm-ngrok.yml")
+        t = ngrok_link.NgrokTunnel(exe, self.server.port, self.ngrok_domain(), ngrok_link.get_token(), cfg, log=log)
+        self.tunnel = t
+        t.on_url = lambda u: self._url.emit(t, u)
+        t.on_error = lambda kind, msg, code: self._ngerr.emit(t, kind, msg, code)
+        t.on_exit = lambda code, lines: self._exit.emit(t, code, lines)
+        try:
+            t.start()
+        except Exception as e:
+            self.tunnel = None
+            log(f"phone link: ngrok start failed: {e!r}")
+            return self._set("error", f"ngrok didn't start: {e}", "other")
+        self.t_url.start(int(NGROK_WAIT * 1000))
+        self._set("connecting")
+
+    def _on_ngerr(self, tunnel, kind, msg, code):
+        if tunnel is not self.tunnel or self.server is None or self.url:
+            return
+        if kind == "domain_in_use" and self._in_use < IN_USE_RETRIES:
+            self._in_use += 1
+            log(f"phone link: {code or 'domain in use'}: the domain is still online (an old agent closing?), "
+                f"retry {self._in_use}/{IN_USE_RETRIES} in 6 s")
+            tunnel.stop()
+            self.t_url.stop()
+            exe = tunnel.exe
+            QTimer.singleShot(6000, lambda: self._retry_ngrok(tunnel, exe))
+            return
+        self.t_url.stop()
+        tunnel.stop()
+        self.tunnel = None
+        self._set("error", msg, kind)
+
+    def _retry_ngrok(self, old, exe):
+        if self.tunnel is old and self.server is not None and not self.url:
+            self._start_ngrok(exe)
+
+    def _on_verified(self, tunnel, ok, detail):
+        if tunnel is not self.tunnel or self.server is None:
+            return
+        if ok:
+            log(f"phone link: fixed link checked from this PC: {self.url}/healthz answers this Manager")
+            self.warn = ""
+        else:
+            log(f"phone link: fixed link check from this PC failed: {detail}")
+            self.warn = (f"The link is up, but this PC couldn't open it ({detail[:90]}). Try it on the phone.")
+        self._set("live")
+
+    def _verify(self, tunnel, url):
+        sid = self.server.sid if self.server else ""
+
+        def run():
+            ok, detail = False, ""
+            for i in range(4):
+                ok, detail = ngrok_link.verify_url(url, sid)
+                if ok or tunnel is not self.tunnel:
+                    break
+                time.sleep(2.5)
+            self._verified.emit(tunnel, ok, detail)
+        threading.Thread(target=run, daemon=True, name="phone-link-verify").start()
 
     def _start_tunnel(self, exe, protocol=""):
         if self.tunnel:
@@ -260,12 +399,24 @@ class PhoneLink(QObject):
             log(f"phone link: QR code ready ({n}x{n} modules)")
         except Exception as e:                  # the dialog then shows the link as text only
             log(f"phone link: QR code library missing / failed: {e!r}")
+        if isinstance(tunnel, ngrok_link.NgrokTunnel):
+            self._set("verifying")
+            return self._verify(tunnel, url)
         self._set("live")
 
     def _url_timeout(self):
         t = self.tunnel
         if t is None or self.url:
             return
+        if isinstance(t, ngrok_link.NgrokTunnel):
+            t.stop()
+            self.tunnel = None
+            if t.net_seen:
+                kind, msg = ngrok_link.classify_error("", "no internet")
+            else:
+                last = " | ".join(x for x in t.lines[-2:])[:160]
+                kind, msg = "other", f"ngrok didn't report the fixed link in {int(NGROK_WAIT)} s. {last}".strip()
+            return self._set("error", msg, kind)
         if not t.protocol:
             log("phone link: no tunnel URL in time, retrying with protocol http2")
             return self._start_tunnel(t.exe, "http2")
@@ -276,6 +427,8 @@ class PhoneLink(QObject):
     def _on_exit(self, tunnel, code, lines):
         if tunnel is not self.tunnel or self.server is None:
             return
+        if isinstance(tunnel, ngrok_link.NgrokTunnel) and tunnel.err:
+            return                              # its error was already shown (_on_ngerr)
         now = time.time()
         self.restarts = [x for x in self.restarts if now - x < 600] + [now]
         if len(self.restarts) > 3:
@@ -283,6 +436,9 @@ class PhoneLink(QObject):
             self.url = ""
             last = " | ".join(str(x) for x in (lines or [])[-2:])[:200]
             return self._set("error", f"cloudflared keeps stopping (code {code}). {last}")
+        if isinstance(tunnel, ngrok_link.NgrokTunnel):
+            log(f"phone link: ngrok ended (code {code}); restarting it (same fixed link)")
+            return self._start_ngrok(tunnel.exe)
         log(f"phone link: cloudflared ended (code {code}); restarting it (the link changes, scan the new QR)")
         self._start_tunnel(tunnel.exe, tunnel.protocol)
 
@@ -503,7 +659,45 @@ class PhoneLink(QObject):
                                               and (not f.get("jpeg") or now - f.get("t", 0) > 8)) else ""
                 out.append({"id": t["id"], "name": t["name"], "usage": t["usage"], "hidden": hidden,
                             "checked": t["checked"], "bridge": t["bridge"], "mv": t["mv"]})
-            return {"ok": True, "mv_open": s["mv_open"], "version": _version(), "tiles": out}
+            r = {"ok": True, "mv_open": s["mv_open"], "version": _version(), "tiles": out}
+        u = self._update_brief()
+        if u:
+            r["update"] = u
+        return r
+
+    # ---------- Update from GitHub (v1.0.29) ----------
+    def _upd(self):
+        return getattr(self.ctl, "updates", None)
+
+    def _update_brief(self):
+        u = self._upd()
+        if u is None:
+            return None
+        try:
+            i = u.info()
+        except Exception:
+            return None
+        return {k: i.get(k) for k in ("current", "latest", "available", "state", "step", "step_text", "msg", "to", "link_type")}
+
+    def update_info(self):
+        u = self._upd()
+        if u is None:
+            return {"state": "idle", "available": False, "current": _version()}
+        return u.info()
+
+    def update_check(self):
+        u = self._upd()
+        if u is None:
+            return {"ok": False, "err": "Updates are not available"}
+        started = self.ui(u.check_now)
+        return {"ok": True, "msg": "Checking GitHub…" if started else "Already checking", "checking": True}
+
+    def update_start(self, version=""):
+        u = self._upd()
+        if u is None:
+            return {"ok": False, "err": "Updates are not available"}
+        ok, msg = self.ui(lambda: u.start_update(version))
+        return {"ok": ok, "msg": msg if ok else "", "err": "" if ok else msg}
 
     def frame(self, tile):
         """One picture (the phone page's polling fallback)."""

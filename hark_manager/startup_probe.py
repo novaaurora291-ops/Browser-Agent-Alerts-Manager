@@ -8,7 +8,10 @@ fails, the ready main window, and with HBM_SELFTEST_QR=1 the Phone Link QR dialo
   HBM_SELFTEST_GRAB_AT=<status line>   splash picture at that step (default 'Loading profiles…')
   HBM_SELFTEST_FAIL_AT=<status line>   that step fails once (error card test); HBM_SELFTEST_RETRY_MS=<ms> presses Retry
   HBM_SELFTEST_QR=1, HBM_SELFTEST_QR_WAIT=<s>   QR dialog picture (waits for the trycloudflare link)
-  HBM_SELFTEST_QUIT_MS=<ms>            quits the Manager that long after it is ready (after the QR picture)"""
+  HBM_SELFTEST_QUIT_MS=<ms>            quits the Manager that long after it is ready (after the QR picture)
+  HBM_SELFTEST_WATCH=1                 v1.0.29: Phone Link + update state changes -> states.jsonl, and pictures of
+                                       Settings > Phone Link (live / each error) and of the update notice / Updates section
+  HBM_SELFTEST_CLICK_QUICK=1           v1.0.29: on a fixed-link error, press "Use Quick link instead" once"""
 import json
 import os
 import time
@@ -123,10 +126,83 @@ def error_shown(splash):
         QTimer.singleShot(int(ms), splash.b_retry.click)
 
 
+def _watch(win, ctl):
+    """v1.0.29 self-test: every state change of Phone Link / the update, with pictures of what the PC shows."""
+    from PySide6.QtCore import QTimer
+    st = {"last": None, "shots": set(), "quick": False}
+    path = os.path.join(OUT, "states.jsonl")
+
+    def card(attr):
+        w = getattr(getattr(win, "settings", None), attr, None)
+        return w.parentWidget() if w is not None else None
+
+    def shoot(name, attr):
+        try:
+            win.go(2)
+        except Exception:
+            pass
+
+        def g():
+            c = card(attr)
+            if c is not None:
+                _grab(c, "pc_" + name)
+            if getattr(win, "side", None) is not None:
+                _grab(win.side, "pc_side_" + name)
+            _save()
+        QTimer.singleShot(400, g)
+
+    def tick():
+        rec = {}
+        try:
+            ph = getattr(ctl, "phone", None)
+            if ph is not None:
+                rec["phone"] = {"state": ph.state, "kind": getattr(ph, "error_kind", ""), "error": ph.error, "url": ph.url,
+                                "warn": getattr(ph, "warn", ""), "link": getattr(ph, "link", ""), "type": ph.link_type()}
+            up = getattr(ctl, "updates", None)
+            if up is not None:
+                i = up.info()
+                rec["update"] = {k: i.get(k) for k in ("current", "latest", "available", "state", "step", "msg", "check_error")}
+            b = getattr(win, "upd_btn", None)
+            rec["notice"] = b.text() if b is not None and not b.isHidden() else ""
+        except Exception as e:
+            rec["err"] = repr(e)
+        if rec != st["last"]:
+            st["last"] = rec
+            with open(path, "a", encoding="utf-8") as f:
+                f.write(json.dumps(dict(rec, ms=_ms(), t=time.time()), ensure_ascii=False) + "\n")
+            p = rec.get("phone") or {}
+            if p.get("state") in ("live", "error"):
+                key = "phone_" + p["state"] + ("_" + p["kind"] if p.get("kind") else "") + "_" + (p.get("link") or "")
+                if key not in st["shots"]:
+                    st["shots"].add(key)
+                    shoot(key, "phone_sec")
+                if (p.get("state") == "error" and os.environ.get("HBM_SELFTEST_CLICK_QUICK") == "1" and not st["quick"]
+                        and p.get("type") == "ngrok"):
+                    st["quick"] = True
+
+                    def click():
+                        sec = getattr(getattr(win, "settings", None), "phone_sec", None)
+                        if sec is not None and not sec.b_quick.isHidden():
+                            mark("selftest: Use Quick link instead pressed")
+                            sec.b_quick.click()
+                        else:
+                            mark("selftest: Use Quick link instead NOT visible")
+                    QTimer.singleShot(1500, click)
+            u = rec.get("update") or {}
+            uk = u.get("state") if u.get("state") not in (None, "idle") else ("available" if u.get("available") else "")
+            if uk and "update_" + uk not in st["shots"]:
+                st["shots"].add("update_" + uk)
+                shoot("update_" + uk, "update_sec")
+        QTimer.singleShot(400, tick)
+    tick()
+
+
 def ready(win, ctl, splash):
     if not ON:
         return
     from PySide6.QtCore import QTimer
+    if os.environ.get("HBM_SELFTEST_WATCH") == "1":
+        _watch(win, ctl)
     _d["ready_ms"] = _ms()
     _d["main_visible"] = bool(win.isVisible())
     _d["splash_visible_after_ready"] = bool(splash.isVisible()) if splash is not None else False

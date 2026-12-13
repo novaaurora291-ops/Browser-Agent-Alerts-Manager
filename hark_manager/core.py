@@ -93,7 +93,8 @@ class Controller(QObject):
                        ("Loading profiles…", self._prefetch_profiles, True),
                        ("Loading profiles…", self.reload_profiles, False),
                        ("Checking usage…", self._init_timers, False),
-                       ("Starting Phone Link…", self._init_phone, False)]
+                       ("Starting Phone Link…", self._init_phone, False),
+                       ("Checking for updates…", self._init_updates, False)]
         if not staged:
             for _label, f, _thread in self._steps:
                 f()
@@ -207,6 +208,12 @@ class Controller(QObject):
                 self.phone.start()       # splash step: server up + tunnel starting (its own threads) before the window
             else:
                 QTimer.singleShot(2500, self.phone.start)
+
+    def _init_updates(self):
+        # v1.0.29 Update from GitHub: checks every 30 min; Update now runs the detached updater (update_runner.py);
+        # a version started by the updater marks the update done here
+        from .update_mgr import UpdateManager
+        self.updates = UpdateManager(self)
 
     # ---------- profiles ----------
     def reload_profiles(self):

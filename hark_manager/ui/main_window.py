@@ -152,6 +152,14 @@ class MainWindow(QMainWindow):
         self.badge.setObjectName("badge")
         self.badge.move(160, 15)
         sv.addStretch(1)
+        # v1.0.29: "New update available: vX" / "Updating… building the EXE" (opens Settings > Updates)
+        self.upd_btn = button("", "primary")
+        self.upd_btn.setAccessibleName("Update notice")
+        self.upd_btn.setMinimumHeight(40)
+        self.upd_btn.setStyleSheet("font-size:13px;text-align:left;padding:6px 8px;")
+        self.upd_btn.hide()
+        self.upd_btn.clicked.connect(lambda: self.go(2))
+        sv.addWidget(self.upd_btn)
         self.ver_lbl = label(self.version, obj="muted")
         self.ver_lbl.setAccessibleName("App version")
         self.ver_lbl.setToolTip("App version aur commit (GitHub par yahi SHA hona chahiye)")
@@ -188,6 +196,10 @@ class MainWindow(QMainWindow):
         self.mv = None
         if getattr(ctl, "phone", None) is not None:
             ctl.phone.mv_getter = lambda: self.mv          # Phone Link reads / focuses the Live Multi-View's tiles
+        ctl.request_quit = self.quit                       # v1.0.29: the updater asks the Manager to close cleanly
+        if getattr(ctl, "updates", None) is not None:
+            ctl.updates.changed.connect(self._update_notice)
+            self._update_notice()
         from .dock import Dock
         self.dock = Dock(ctl, self)
         self.dock.mv_open = lambda: self.mv is not None and self.mv.isVisible()
@@ -444,3 +456,14 @@ class MainWindow(QMainWindow):
     def quit(self):
         self.quitting = True
         self.close()
+
+    def _update_notice(self):
+        from .update_ui import notice_text
+        try:
+            i = self.ctl.updates.info()
+            t, full = notice_text(i, short=True), notice_text(i)
+        except Exception:
+            t = full = ""
+        self.upd_btn.setText(t)
+        self.upd_btn.setToolTip(full + ("\nOpen Settings > Updates" if full else ""))
+        self.upd_btn.setVisible(bool(t))

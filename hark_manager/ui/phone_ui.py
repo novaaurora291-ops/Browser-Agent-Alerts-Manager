@@ -1,9 +1,11 @@
-"""Phone Link (v1.0.26; English text since v1.0.27) in Settings: the toggle, the PIN, Show QR, Logout all phones, and the QR dialog."""
+"""Phone Link (v1.0.26; English text since v1.0.27) in Settings: the toggle, the PIN, Show QR, Logout all phones, and the QR dialog.
+v1.0.29: Link type (Quick link via cloudflared / Fixed link via ngrok: authtoken in Credential Manager, shown masked,
+static domain), clear fixed-link errors with "Use Quick link instead"."""
 from PySide6.QtCore import Qt, QRegularExpression
 from PySide6.QtGui import QColor, QImage, QPainter, QPixmap, QRegularExpressionValidator
-from PySide6.QtWidgets import (QDialog, QHBoxLayout, QLabel, QLineEdit, QProgressBar, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QComboBox, QDialog, QHBoxLayout, QLabel, QLineEdit, QProgressBar, QVBoxLayout, QWidget)
 
-from .. import phone_link
+from .. import ngrok_link, phone_link
 from .widgets import Toggle, button, label
 
 STATE_TEXT = {
@@ -13,7 +15,25 @@ STATE_TEXT = {
     "connecting": ("Connecting to Cloudflare…", "#B45309"),
     "live": ("● Live", "#16A34A"),
     "error": ("Error", "#DC2626"),
+    "verifying": ("Checking the link…", "#B45309"),
 }
+FIXED_NOTE = ("Fixed link: it stays the same after restarts, so the Home-screen shortcut keeps working. "
+              "The first visit may show ngrok's \"You are about to visit\" page once: tap Visit Site.")
+QUICK_NOTE = "The link changes when the Manager restarts. Scan the new QR here."
+NGROK_HELP = ("Free at dashboard.ngrok.com: sign up, copy Your Authtoken, and under Domains copy your free static domain "
+              "(xyz.ngrok-free.app). The token is kept in Windows Credential Manager.")
+
+
+def state_text(ph):
+    """(text, colour) of the Phone Link state, naming the link type's service."""
+    fixed = getattr(ph, "link", "quick") == ngrok_link.LINK_NGROK
+    if ph.state == "downloading":
+        return (f"Downloading {getattr(ph, 'dl_tool', 'cloudflared')}…", "#B45309")
+    if ph.state == "connecting":
+        return ("Connecting to ngrok…" if fixed else "Connecting to Cloudflare…", "#B45309")
+    if ph.state == "live" and getattr(ph, "warn", ""):
+        return ("● Live (check on phone)", "#B45309")
+    return STATE_TEXT.get(ph.state, (ph.state, "#111418"))
 
 
 def qr_pixmap(text, size=380, quiet=4):
@@ -72,7 +92,7 @@ class QrDialog(QDialog):
             st = label(f"{i}.  {s}", size=22)
             st.setWordWrap(True)
             right.addWidget(st)
-        note = label("The link changes when the Manager restarts. Scan the new QR here.", size=17, color="#5B616B")
+        note = self.note = label(QUICK_NOTE, size=17, color="#5B616B")
         note.setWordWrap(True)
         right.addWidget(note)
         right.addStretch(1)
@@ -114,16 +134,21 @@ class QrDialog(QDialog):
         if total > 0:
             self.bar.setRange(0, 100)
             self.bar.setValue(int(100 * done / total))
-            self.bar.setFormat(f"cloudflared download: {done / 1048576:.1f} / {total / 1048576:.1f} MB  (%p%)")
+            self.bar.setFormat(f"{getattr(self.phone, 'dl_tool', 'cloudflared')} download: {done / 1048576:.1f} / {total / 1048576:.1f} MB  (%p%)")
         else:
             self.bar.setRange(0, 0)
-            self.bar.setFormat(f"cloudflared download: {done / 1048576:.1f} MB")
+            self.bar.setFormat(f"{getattr(self.phone, 'dl_tool', 'cloudflared')} download: {done / 1048576:.1f} MB")
 
     def refresh(self):
         ph = self.phone
-        t, c = STATE_TEXT.get(ph.state, (ph.state, "#111418"))
+        t, c = state_text(ph)
         self.state.setText(t)
         self.state.setStyleSheet(f"font-size:22px;font-weight:700;color:{c};")
+        lt = getattr(ph, "link", "quick")
+        if ph.state == "off" and hasattr(ph, "link_type"):
+            lt = ph.link_type()
+        fixed = lt == ngrok_link.LINK_NGROK
+        self.note.setText(FIXED_NOTE if fixed else QUICK_NOTE)
         self.pin.setText(" ".join(ph.pin[:3]) + "   " + " ".join(ph.pin[3:]))
         if ph.state != "downloading":
             self.bar.hide()
@@ -140,7 +165,7 @@ class QrDialog(QDialog):
         else:
             self.qr.clear()
             self.qr.setText("Can't make the QR: type the link below on your phone" if ph.url else
-                            "Making the link…" if ph.state in ("starting", "connecting", "downloading") else
+                            "Making the link…" if ph.state in ("starting", "connecting", "downloading", "verifying") else
                             (ph.error or "Phone Link is OFF"))
             self.qr.setWordWrap(True)
             self.qr.setStyleSheet("background:#F6F7F8;border:3px dashed #CDD1D6;border-radius:14px;font-size:22px;color:#5B616B;padding:20px;")
@@ -210,24 +235,106 @@ class PhoneLinkSection(QWidget):
         self.msg.setWordWrap(True)
         self.msg.setTextInteractionFlags(Qt.TextSelectableByMouse)
         v.addWidget(self.msg)
+        # ---- v1.0.29 link type ----
+        r4 = QHBoxLayout()
+        r4.addWidget(label("Link type", size=18))
+        r4.addStretch(1)
+        self.ltype = QComboBox()
+        self.ltype.setAccessibleName("Phone Link type")
+        for k, t in ngrok_link.LINK_TYPES:
+            self.ltype.addItem(t, k)
+        self.ltype.setMinimumHeight(38)
+        self.ltype.setMinimumWidth(300)
+        self.ltype.currentIndexChanged.connect(self._type_shown)
+        r4.addWidget(self.ltype)
+        v.addLayout(r4)
+        self.fixed_box = QWidget()
+        fv = QVBoxLayout(self.fixed_box)
+        fv.setContentsMargins(0, 0, 0, 0)
+        fv.setSpacing(6)
+        r5 = QHBoxLayout()
+        r5.addWidget(label("ngrok authtoken", size=16))
+        self.token = QLineEdit()
+        self.token.setEchoMode(QLineEdit.Password)
+        self.token.setAccessibleName("ngrok authtoken")
+        self.token.setMinimumHeight(38)
+        r5.addWidget(self.token, 1)
+        fv.addLayout(r5)
+        r6 = QHBoxLayout()
+        r6.addWidget(label("Static domain", size=16))
+        self.domain = QLineEdit()
+        self.domain.setAccessibleName("ngrok static domain")
+        self.domain.setPlaceholderText("xyz.ngrok-free.app")
+        self.domain.setMinimumHeight(38)
+        r6.addWidget(self.domain, 1)
+        fv.addLayout(r6)
+        help_ = label(NGROK_HELP, size=13, color="#5B616B")
+        help_.setWordWrap(True)
+        fv.addWidget(help_)
+        v.addWidget(self.fixed_box)
+        r7 = QHBoxLayout()
+        self.b_save = button("Save link settings", "primary")
+        self.b_save.setMinimumHeight(40)
+        self.b_save.setAccessibleName("Save link settings")
+        self.b_save.clicked.connect(self.save_link)
+        r7.addWidget(self.b_save)
+        self.b_quick = button("Use Quick link instead", "outline")
+        self.b_quick.setMinimumHeight(40)
+        self.b_quick.setAccessibleName("Use Quick link instead")
+        self.b_quick.clicked.connect(self.use_quick)
+        r7.addWidget(self.b_quick)
+        r7.addStretch(1)
+        v.addLayout(r7)
         self.phone.changed.connect(self.refresh)
         self.load()
+
+    def _type_shown(self, *_):
+        self.fixed_box.setVisible(self.ltype.currentData() == ngrok_link.LINK_NGROK)
+
+    def _load_link(self):
+        ph = self.phone
+        self.ltype.blockSignals(True)
+        self.ltype.setCurrentIndex(max(0, self.ltype.findData(ph.link_type())))
+        self.ltype.blockSignals(False)
+        self.domain.setText(ph.ngrok_domain())
+        m = ph.token_mask()
+        self.token.clear()
+        self.token.setPlaceholderText(f"Saved: {m} (paste a new one to replace it)" if m else "Paste your ngrok authtoken")
+        self._type_shown()
+
+    def save_link(self):
+        ok, msg = self.phone.apply_link(self.ltype.currentData(), self.domain.text(), self.token.text().strip() or None)
+        self._load_link()
+        if ok and self.ltype.currentData() == ngrok_link.LINK_NGROK:
+            msg = ("Fixed link saved: https://" + self.phone.ngrok_domain() +
+                   ("" if self.phone.enabled() else ". Turn Phone Link ON to start it."))
+        elif ok:
+            msg = "Quick link saved." + ("" if self.phone.enabled() else " Turn Phone Link ON to start it.")
+        self.msg.setText(msg)
+
+    def use_quick(self):
+        ok, msg = self.phone.use_quick()
+        self._load_link()
+        self.msg.setText("Using the Quick link (it changes when the Manager restarts)." if ok else msg)
 
     def load(self):
         self.toggle.blockSignals(True)
         self.toggle.setChecked(self.phone.enabled())
         self.toggle.blockSignals(False)
+        self._load_link()
         self.refresh()
 
     def refresh(self):
         ph = self.phone
-        t, c = STATE_TEXT.get(ph.state, (ph.state, "#111418"))
+        t, c = state_text(ph)
         self.status.setText(t)
         self.status.setStyleSheet(f"font-size:16px;font-weight:700;color:{c};")
         if not self.pin.hasFocus():
             self.pin.setText(ph.pin)
-        self.msg.setText(ph.url if ph.state == "live" else (ph.error if ph.state == "error" else ""))
+        self.msg.setText((ph.url + (("\n" + ph.warn) if ph.warn else "")) if ph.state == "live" else
+                         (ph.error if ph.state == "error" else ""))
         self.b_qr.setEnabled(self.phone.enabled())
+        self.b_quick.setVisible(ph.link_type() == ngrok_link.LINK_NGROK and ph.state == "error")
 
     def on_toggle(self, on):
         self.phone.set_enabled(on)

@@ -64,6 +64,22 @@ button{font:inherit}
 .empty{font-size:22px;color:var(--dim);padding:22px 8px;text-align:center}
 footer{display:flex;justify-content:space-between;align-items:center;margin-top:16px;color:#7d8696;font-size:15px}
 footer button{background:none;border:1px solid var(--line);color:var(--dim);border-radius:12px;padding:8px 14px;font-size:16px}
+.upd{display:flex;align-items:center;gap:10px;justify-content:space-between;background:rgba(155,225,93,.14);border:2px solid var(--lime);
+ border-radius:18px;padding:10px 12px;margin-bottom:12px}
+.upd b{font-size:20px;line-height:1.25}
+.upd .btn{min-height:56px;flex:0 0 auto;padding:6px 14px}
+.updp{border-color:var(--amber)}
+.updp h2{font-size:24px;margin:2px 2px 8px}
+.updp.err{border-color:var(--red)}.updp.ok{border-color:#22c55e}
+.steps{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin:6px 0 10px;padding:0;list-style:none}
+.steps li{border-radius:12px;background:var(--card2);border:2px solid var(--line);text-align:center;padding:8px 2px;font-size:16px;font-weight:800;color:var(--dim)}
+.steps li.done{border-color:#22c55e;color:#bbf7d0}
+.steps li.now{border-color:var(--amber);color:var(--amber);animation:pulse 1.2s ease-in-out infinite}
+.steps li.bad{border-color:var(--red);color:#fecaca}
+@keyframes pulse{50%{opacity:.55}}
+.updp .um{font-size:18px;color:var(--text);min-height:24px}
+.updp pre{white-space:pre-wrap;word-break:break-word;font-size:12px;line-height:1.3;max-height:220px;overflow:auto;background:#0b0e12;
+ border-radius:10px;padding:8px;color:#fecaca;margin:8px 0 0}
 [hidden]{display:none!important}
 </style>
 </head>
@@ -78,6 +94,14 @@ footer button{background:none;border:1px solid var(--line);color:var(--dim);bord
 </section>
 
 <main id="app" hidden>
+  <div id="upd" class="upd" role="status" hidden><b id="updT">New update available</b><button id="updB" class="btn go" type="button">⬆ Update now</button></div>
+  <div id="updP" class="card updp" role="status" aria-live="polite" hidden>
+    <h2 id="updPT">Updating…</h2>
+    <ol id="updSteps" class="steps"><li>Pull</li><li>Install</li><li>Build</li><li>Restart</li></ol>
+    <div id="updMsg" class="um"></div>
+    <pre id="updLog" hidden></pre>
+    <div class="row" id="updCloseRow" hidden><button id="updClose" class="btn" type="button">Close</button><span></span></div>
+  </div>
   <div id="tiles" class="tiles" role="tablist" aria-label="Multi-View tiles"></div>
   <div id="empty" class="empty" hidden>Start a profile (or Live Multi-View) on your PC to see it here.</div>
   <div class="card" id="pv">
@@ -105,9 +129,12 @@ const S = { tiles: [], sel: localStorage.getItem("hbm_sel") || "", draft: null, 
             frameT: 0, frameUrl: "", lastFrame: 0, polls: 0, authed: false, usageWait: null };
 function say(text, kind) { const m = $("#msg"); m.textContent = text || ""; m.className = "msg " + (kind || "info"); }
 function setLive(on, t) { $("#live").classList.toggle("off", !on); $("#liveT").textContent = t || (on ? "Live" : "Offline"); }
+// v1.0.29: every request carries ngrok-skip-browser-warning, so a Fixed link (ngrok free plan) never answers with
+// ngrok's "You are about to visit" page (only a first page load, before the service worker runs, can show it once)
+const HDR = { "X-HBM-Phone": "1", "ngrok-skip-browser-warning": "1" };
 async function api(path, opt) {
   opt = Object.assign({ credentials: "same-origin", cache: "no-store" }, opt || {});
-  opt.headers = Object.assign({ "X-HBM-Phone": "1" }, opt.headers || {});
+  opt.headers = Object.assign({}, HDR, opt.headers || {});
   let r;
   try { r = await fetch(path, opt); } catch (e) { setLive(false); throw e; }
   if (r.status === 401 && path !== "/api/login") { showLogin(); throw new Error("auth"); }
@@ -166,6 +193,7 @@ async function loadTiles() {
     const j = await api("/api/tiles").then(r => r.json());
     S.tiles = j.tiles || []; $("#ver").textContent = j.version ? "v" + j.version : "";
     renderTiles();
+    if (j.update) updRender(j.update);
     if (S.usageWait) {
       const t = tileById(S.usageWait.id);
       if (t && t.checked > S.usageWait.before) { say("Usage updated ✓ " + t.name + ": " + t.usage.text, "ok"); S.usageWait = null; }
@@ -219,7 +247,7 @@ async function liveRun() {
   let any = false;
   try {
     const r = await fetch("/api/stream?tile=" + encodeURIComponent(id) + "&fps=5&t=" + Date.now(),
-                          { credentials: "same-origin", cache: "no-store", headers: { "X-HBM-Phone": "1" }, signal: ac.signal });
+                          { credentials: "same-origin", cache: "no-store", headers: HDR, signal: ac.signal });
     if (r.status === 401) { showLogin(); return; }
     if (!r.ok || !r.body) throw new Error("http " + r.status);
     setLive(true);
@@ -361,6 +389,7 @@ function upload(d) {
     const x = new XMLHttpRequest();
     x.open("POST", "/api/voice/upload?vid=" + encodeURIComponent(d.vid));
     x.setRequestHeader("X-HBM-Phone", "1");
+    x.setRequestHeader("ngrok-skip-browser-warning", "1");
     x.setRequestHeader("Content-Type", d.blob.type || "application/octet-stream");
     x.upload.onprogress = e => { if (e.lengthComputable) say("Uploading… " + Math.round(100 * e.loaded / e.total) + "%", "info"); };
     x.onload = () => { if (x.status === 401) { showLogin(); return rej(new Error("auth")); } try { res(JSON.parse(x.responseText)); } catch (e) { rej(e); } };
@@ -406,6 +435,91 @@ $("#usage").onclick = async () => {
   } catch (e) {}
 };
 $("#logout").onclick = async () => { try { await post("/api/logout", {}); } catch (e) {} showLogin(); };
+
+// ---------- Update from GitHub (v1.0.29) ----------
+const U = { info: null, active: false, from: "", t0: 0, timer: 0 };
+const U_RUN = ["starting", "pulling", "installing", "building", "closing", "restarting"];
+const U_WORD = { starting: "starting", pulling: "pulling", installing: "installing", building: "building", closing: "restarting", restarting: "restarting" };
+function updSteps(step, failed) {
+  document.querySelectorAll("#updSteps li").forEach((li, i) => {
+    li.className = i + 1 < step ? "done" : (i + 1 === step ? (failed ? "bad" : "now") : "");
+  });
+}
+function updShow(u, offline) {
+  const p = $("#updP"); p.hidden = false; $("#upd").hidden = true;
+  const err = !offline && u.state === "error", done = !offline && u.state === "done";
+  p.className = "card updp" + (err ? " err" : done ? " ok" : "");
+  $("#updPT").textContent = offline ? "Updating… restarting" : err ? "Update failed" : done ? (u.msg || "Updated ✓") :
+                            "Updating… " + (U_WORD[u.state] || u.state || "");
+  updSteps(offline ? 4 : done ? 5 : (u.step || (err ? 0 : 1)), err);
+  const em = u.msg || "";
+  $("#updMsg").textContent = offline ? "The Manager is restarting. This page reconnects by itself…" :
+                             err ? em + (/unchanged|started again|back/.test(em) ? "" : " The running version is unchanged.") : (done ? "" : em);
+  const tail = err ? (u.tail || []).slice(-10).join("\n") : "";
+  const pre = $("#updLog"); pre.textContent = tail; pre.hidden = !tail;
+  if (tail) pre.scrollTop = pre.scrollHeight;
+  $("#updCloseRow").hidden = !err;
+}
+function updRender(u) {
+  U.info = Object.assign({}, U.info || {}, u);
+  const running = U_RUN.includes(u.state);
+  if (running && !U.active) { U.active = true; U.from = u.current; U.t0 = Date.now(); updPoll(); }
+  if (U.active) return;
+  $("#upd").hidden = !u.available;
+  if (u.available) $("#updT").textContent = "New update available: v" + u.latest;
+  if (u.state === "error" && u.msg && localStorage.getItem("hbm_upd_err") !== u.msg) updShow(Object.assign({}, U.info, u));
+  else if (u.state === "done" && u.current && localStorage.getItem("hbm_upd_done") !== u.current) {
+    localStorage.setItem("hbm_upd_done", u.current);
+    say("Updated to v" + u.current + " ✓", "ok");
+  }
+}
+async function updPoll() {
+  clearTimeout(U.timer);
+  let u = null;
+  try {
+    const r = await fetch("/api/update?t=" + Date.now(), { credentials: "same-origin", cache: "no-store", headers: HDR });
+    if (r.status === 401) { showLogin(); U.timer = setTimeout(updPoll, 3000); return; }
+    if (r.ok) u = await r.json();
+  } catch (e) {}
+  if (!u) {
+    setLive(false, "Reconnecting…");
+    updShow(U.info || {}, true);
+    if (Date.now() - U.t0 > 20 * 60000)
+      $("#updMsg").textContent = "Can't reach your PC. With the Quick link the link changed: scan the new QR on the PC.";
+    U.timer = setTimeout(updPoll, 2000);
+    return;
+  }
+  setLive(true);
+  if (u.current && U.from && u.current !== U.from) {       // the new version answers: reload into it
+    localStorage.setItem("hbm_upd_done", u.current);
+    updShow({ state: "done", msg: "Updated to v" + u.current + " ✓" });
+    $("#updMsg").textContent = "Reloading…";
+    setTimeout(() => location.reload(), 1500);
+    return;
+  }
+  U.info = u;
+  if (u.state === "error") { U.active = false; updShow(u); return; }
+  if (!U_RUN.includes(u.state)) { U.active = false; $("#updP").hidden = true; updRender(u); return; }
+  updShow(u);
+  U.timer = setTimeout(updPoll, 1500);
+}
+$("#updB").onclick = async () => {
+  const u = U.info; if (!u || !u.available) return;
+  let t = "Update Hark Browser Manager to v" + u.latest + " now?\n\nYour PC pulls the update, builds it and restarts the Manager " +
+          "(about 2-5 min). Profiles and settings are not touched. This page reconnects by itself.";
+  if (u.link_type !== "ngrok") t += "\n\nYou use the Quick link: after the restart the link changes, so scan the new QR on the PC.";
+  if (!confirm(t)) return;
+  $("#updB").disabled = true;
+  try {
+    const j = await post("/api/update/start", { confirm: true, version: u.latest });
+    if (!j.ok) { say(j.err || "The update didn't start", "err"); return; }
+    U.active = true; U.from = u.current; U.t0 = Date.now();
+    updShow({ state: "starting", step: 1, msg: j.msg || "Starting the updater…" });
+    U.timer = setTimeout(updPoll, 800);
+  } catch (e) { say("Can't reach your PC", "err"); }
+  finally { $("#updB").disabled = false; }
+};
+$("#updClose").onclick = () => { if (U.info && U.info.msg) localStorage.setItem("hbm_upd_err", U.info.msg); $("#updP").hidden = true; U.active = false; };
 
 let started = false;
 function start() {
