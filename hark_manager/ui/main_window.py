@@ -104,10 +104,26 @@ class NeedsReplyPanel(QWidget):
 
 
 class MainWindow(QMainWindow):
-    def __init__(self, ctl, start_minimized=False):
+    def __init__(self, ctl, start_minimized=False, staged=False):
+        """staged=True (v1.0.28 startup splash): only the frame is built here; the splash runs build_steps() one per
+        event-loop turn so it never freezes. staged=False builds everything at once (tests, older callers)."""
         super().__init__()
         self.ctl = ctl
         self.quitting = False
+        self._steps = [("Building Profiles…", self._build_shell), ("Building Profiles…", self._build_profiles),
+                       ("Building Alerts…", self._build_alerts), ("Building Settings…", self._build_settings),
+                       ("Building live view…", self._build_view), ("Building side panels…", self._build_side),
+                       ("Connecting the window…", self._build_wiring), ("Starting tray…", self._build_tray)]
+        if not staged:
+            for _label, f in self._steps:
+                f()
+
+    def build_steps(self):
+        """[(status line, step, False)] the startup splash runs in order on the UI thread (staged=True)."""
+        return [(t, f, False) for t, f in self._steps]
+
+    def _build_shell(self):
+        ctl = self.ctl
         self.version = version_text()          # e.g. v1.0.4 (0ce8437): which code is running
         self.setWindowTitle(f"{APP_TITLE}  {self.version}")
         self.setWindowIcon(icons.icon("logo", 32))
@@ -117,7 +133,7 @@ class MainWindow(QMainWindow):
         root = QWidget()
         root.setObjectName("root")
         self.setCentralWidget(root)
-        h = QHBoxLayout(root)
+        h = self._root_h = QHBoxLayout(root)
         h.setContentsMargins(0, 0, 0, 0)
         h.setSpacing(0)
 
@@ -144,17 +160,31 @@ class MainWindow(QMainWindow):
 
         self.stack = QStackedWidget()
         self.stack.setObjectName("content")
-        self.profiles = ProfilesPage(ctl)
-        self.alerts = AlertsPage(ctl)
-        self.settings = SettingsPage(ctl)
-        from .browser_view import BrowserView
-        self.view = BrowserView(ctl)
-        for p in (self.profiles, self.alerts, self.settings, self.view):
-            self.stack.addWidget(p)
         h.addWidget(self.stack, 1)
-        self.right = self._build_right(ctl)
-        h.addWidget(self.right)
 
+    def _build_profiles(self):
+        self.profiles = ProfilesPage(self.ctl)
+        self.stack.addWidget(self.profiles)          # index 0
+
+    def _build_alerts(self):
+        self.alerts = AlertsPage(self.ctl)
+        self.stack.addWidget(self.alerts)            # index 1
+
+    def _build_settings(self):
+        self.settings = SettingsPage(self.ctl)
+        self.stack.addWidget(self.settings)          # index 2
+
+    def _build_view(self):
+        from .browser_view import BrowserView
+        self.view = BrowserView(self.ctl)
+        self.stack.addWidget(self.view)              # index 3
+
+    def _build_side(self):
+        self.right = self._build_right(self.ctl)
+        self._root_h.addWidget(self.right)
+
+    def _build_wiring(self):
+        ctl = self.ctl
         self.mv = None
         if getattr(ctl, "phone", None) is not None:
             ctl.phone.mv_getter = lambda: self.mv          # Phone Link reads / focuses the Live Multi-View's tiles
@@ -179,6 +209,8 @@ class MainWindow(QMainWindow):
         ctl.low_usage_alert.connect(self.on_low_usage)
         self.update_badge()
 
+    def _build_tray(self):
+        ctl = self.ctl
         # tray
         self.tray = QSystemTrayIcon(icons.icon("logo", 32), self)
         self.tray.setToolTip(APP_TITLE)

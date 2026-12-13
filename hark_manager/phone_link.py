@@ -170,14 +170,45 @@ def usage_pill(d, m):
     return {"text": f"D {d}% \u00b7 M {m}%", "bg": bg, "fg": fg, "level": "low" if min(d, m) <= LOW_LEFT else "ok"}
 
 
-def qr_matrix(text):
-    """The QR code's modules (rows of bools) for text, with the qrcode library (error correction M, border 0)."""
+def _qr_vendored(text):
+    """Project Nayuki's qrcodegen, vendored in hark_manager/vendor (MIT): pure Python, always present, also in the EXE."""
+    from .vendor import qrcodegen
+    q = qrcodegen.QrCode.encode_text(text, qrcodegen.QrCode.Ecc.MEDIUM)
+    n = q.get_size()
+    return [[q.get_module(x, y) for x in range(n)] for y in range(n)]
+
+
+def _qr_lib(text):
+    """The optional `qrcode` package (requirements.txt): used only when the vendored encoder fails."""
     import qrcode
     import qrcode.constants
     qr = qrcode.QRCode(error_correction=qrcode.constants.ERROR_CORRECT_M, border=0)
     qr.add_data(text)
     qr.make(fit=True)
     return qr.get_matrix()
+
+
+QR_RENDERERS = [("vendored qrcodegen", _qr_vendored), ("qrcode package", _qr_lib)]
+
+
+def qr_matrix(text, log=None):
+    """The QR code's modules (rows of bools, error correction M, border 0) for text. v1.0.28: the vendored pure-Python
+    encoder first (needs no install: before this the QR needed the `qrcode` package, and a PC / EXE without it showed
+    "Can't make the QR"), then the qrcode package. Each failure is logged with its exact exception; raises only when
+    every renderer failed."""
+    if log is None:
+        from .config import log
+    errs = []
+    for name, fn in QR_RENDERERS:
+        try:
+            m = fn(text)
+            if not m or len(m) != len(m[0]):
+                raise ValueError(f"bad matrix {len(m) if m else 0}x{len(m[0]) if m else 0}")
+            return [[bool(v) for v in row] for row in m]
+        except Exception as e:
+            errs.append(f"{name}: {e!r}")
+            log(f"phone link: QR renderer '{name}' failed: {e!r}")
+    raise RuntimeError("no QR renderer worked: " + "; ".join(errs))
 
 
 def audio_kind(data, mime=""):
@@ -270,6 +301,8 @@ class PhoneStore:
 
 
 # ---------------- HTTP server ----------------
+STREAM_LEVELS = 5          # picture size / quality steps (phone_backend.LEVELS): 0 = best
+STREAM_MAX_S = 600         # a stream ends after 10 min; the page opens the next one at once
 STATIC = {
     "/": ("index.html", "text/html; charset=utf-8"),
     "/index.html": ("index.html", "text/html; charset=utf-8"),
@@ -360,6 +393,66 @@ class PhoneServer:
                 self._body_read = True
                 return (self.rfile.read(n) if n else b""), 0
 
+            def _stream(self, tile, q):
+                """v1.0.28 live view: one long chunked response of records [type 1 B][length 4 B BE][payload]:
+                type 1 = a JPEG picture, type 2 = JSON state {why, src, n, lvl, fps} (also every ~2.5 s as a
+                keep-alive). The picture size / quality adapts to how fast this phone takes them (mobile data)."""
+                try:
+                    fps = max(0.5, min(8.0, float(q.get("fps") or 5)))
+                except ValueError:
+                    fps = 5.0
+                lvl = max(0, min(STREAM_LEVELS - 1, int(q.get("lvl") or 1) if str(q.get("lvl") or "1").isdigit() else 1))
+                self.close_connection = True
+                self.send_response(200)
+                self.send_header("Content-Type", "application/octet-stream")
+                self.send_header("Transfer-Encoding", "chunked")
+                self.send_header("Cache-Control", "no-store, no-transform")
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.send_header("X-Accel-Buffering", "no")
+                self.send_header("Connection", "close")
+                self.end_headers()
+
+                def put(kind, payload):
+                    rec = bytes([kind]) + len(payload).to_bytes(4, "big") + payload
+                    self.wfile.write(b"%x\r\n" % len(rec) + rec + b"\r\n")
+                    self.wfile.flush()
+                n, slow, fast, t_auth, t_end = 0, 0, 0, time.time(), time.time() + STREAM_MAX_S
+                last_state = None
+                try:
+                    while srv.httpd is not None and time.time() < t_end:
+                        if time.time() - t_auth > 10:
+                            if not srv.authed(self.headers):
+                                break                  # logged out / PIN changed: the stream ends
+                            t_auth = time.time()
+                        f = srv.backend.stream_next(tile, n, fps, lvl, 2.5)
+                        if f is None:
+                            put(2, json.dumps({"why": "This profile is no longer running", "gone": True}).encode())
+                            break
+                        if f.get("jpeg") and f["n"] != n:
+                            t0 = time.time()
+                            put(1, f["jpeg"])
+                            dt = time.time() - t0
+                            n = f["n"]
+                            # adaptive: a phone that takes a picture slower than half the frame time gets smaller ones
+                            if dt > 0.5 / fps:
+                                slow, fast = slow + 1, 0
+                                if slow >= 2 and lvl < STREAM_LEVELS - 1:
+                                    lvl, slow = lvl + 1, 0
+                            elif dt < 0.08 / fps:
+                                fast, slow = fast + 1, 0
+                                if fast >= 15 and lvl > 0:
+                                    lvl, fast = lvl - 1, 0
+                        st = {"why": f.get("why", ""), "src": f.get("src", ""), "n": n, "lvl": lvl, "fps": fps}
+                        if st != last_state or not f.get("jpeg"):
+                            put(2, json.dumps(st).encode())
+                            last_state = st
+                    self.wfile.write(b"0\r\n\r\n")
+                    self.wfile.flush()
+                except (BrokenPipeError, ConnectionError, OSError):
+                    pass
+                except Exception as e:
+                    srv.log(f"phone link: stream {tile} failed: {e!r}")
+
             def _deny(self):
                 srv.hits["auth_fail"] += 1
                 self._json({"error": "auth", "msg": "Enter the PIN"}, 401)
@@ -394,6 +487,11 @@ class PhoneServer:
                         if r.get("jpeg"):
                             return self._send(200, r["jpeg"], "image/jpeg", {"X-HBM-Frame-At": str(r.get("at", 0))})
                         return self._json({"hidden": True, "why": r.get("why") or "Tile hidden"})
+                    if path == "/api/stream":
+                        t = q.get("tile", "")
+                        if not TILE_RE.match(t):
+                            return self._json({"error": "bad tile"}, 400)
+                        return self._stream(t, q)
                     if path == "/api/voice/status":
                         v = q.get("vid", "")
                         if not VID_RE.match(v):

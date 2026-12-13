@@ -245,7 +245,10 @@ def launch_managed(p, exe, url=None, new_window=False, ext_dir=None, extra=None,
     args = [exe, f"--user-data-dir={p.data_dir}", "--no-first-run", "--no-default-browser-check"] + list(extra or [])
     # docked windows sit inside the Manager, often out of sight: keep them rendering and their chats live
     for f in ("--disable-backgrounding-occluded-windows", "--disable-renderer-backgrounding",
-              "--disable-features=CalculateNativeWinOcclusion"):
+              "--disable-features=CalculateNativeWinOcclusion",
+              # v1.0.28: the bridge's Phone Link live view of a minimized window (chrome.debugger screencast) shows
+              # no "started debugging this browser" bar
+              "--silent-debugger-extension-api"):
         if f not in args:
             args.insert(1, f)
     if ext_dir and os.path.isdir(ext_dir):

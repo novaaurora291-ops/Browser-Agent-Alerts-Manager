@@ -9,7 +9,7 @@ APP_TITLE = "Hark Browser Manager"
 BRIDGE_PORT = int(os.environ.get("HBM_BRIDGE_PORT") or 47823)   # env override: isolated test runs only
 DEFAULT_CHAT_ID = "6938600681"
 BOT_USERNAME = "@HarkAgentAlertsPKBot"
-KEYRING_SERVICE = "HarkBrowserManager"
+KEYRING_SERVICE = os.environ.get("HBM_KEYRING_SERVICE") or "HarkBrowserManager"   # env override: isolated test runs only
 
 APPDATA = os.path.join(os.environ.get("APPDATA", os.path.expanduser("~")), APP_NAME)
 LOCALDATA = os.path.join(os.environ.get("LOCALAPPDATA", os.path.expanduser("~")), APP_NAME)

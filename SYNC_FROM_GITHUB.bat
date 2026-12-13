@@ -8,7 +8,8 @@ REM   - chalta Manager pehle saaf band hota hai (run.py --quit: docked Cent wind
 REM   - profiles (BrowserProfiles\, git ignore) aur settings (%APPDATA%\HarkBrowserManager) ko git chhoota bhi nahi
 REM   - "SYNC SUCCESSFUL" sirf tab jab local HEAD = GitHub branch ka SHA (git ls-remote) aur working tree clean
 REM Self-update: git yeh file sync ke dauran badal sakta hai, is liye %TEMP% copy se chalti hai.
-REM HBM_NOPAUSE=1: pause nahi.  HBM_NOLAUNCH=1: launch nahi (tests).
+REM v1.0.28: har sync ke baad requirements.txt ke missing packages khud install (wahi Python jo Manager chalata hai).
+REM HBM_NOPAUSE=1: pause nahi.  HBM_NOLAUNCH=1: launch nahi (tests).  HBM_INSTANCE=<name>: isolated test Manager ki pipe.
 
 if /i "%~1"=="--run" goto :stage2
 set "HBM_SYNC_TMP=%TEMP%\hbm_sync_run.bat"
@@ -65,9 +66,6 @@ echo Badalne wali files:
 git diff --stat HEAD "refs/remotes/origin/%BRANCH%"
 git merge --ff-only --quiet "refs/remotes/origin/%BRANCH%"
 if errorlevel 1 ( set "WHY=Fast-forward update fail - shayad koi untracked file raaste mein hai. Kuch overwrite nahi hua. Restore point: backup/before-sync-%TS%" & goto :fail )
-git diff --quiet "%OLDHEAD%" HEAD -- requirements.txt
-if errorlevel 1 call :pipinstall
-if defined WHY goto :fail
 
 :verify
 set "LOCAL="
@@ -78,6 +76,8 @@ if not defined GH ( set "WHY=GitHub se %BRANCH% ka SHA nahi mila - ls-remote fai
 if /i not "%LOCAL%"=="%GH%" ( set "WHY=Local %LOCAL:~0,7% GitHub %GH:~0,7% se match nahi karta - shayad abhi GitHub par naya commit aaya. BAT dobara chalayen." & goto :fail )
 git diff --quiet HEAD
 if errorlevel 1 ( set "WHY=Working tree mein local edits hain - code exactly %LOCAL:~0,7% nahi." & goto :fail )
+call :pipinstall
+if defined WHY goto :fail
 call :ver
 echo.
 echo ============================================================
@@ -128,7 +128,9 @@ exit /b 0
 
 :running
 set "RUNNING="
-for /f %%r in ('powershell -NoProfile -Command "if([IO.Directory]::GetFiles('\\.\pipe\') -contains '\\.\pipe\HarkBrowserManager'){'yes'}"') do set "RUNNING=%%r"
+set "PIPE=HarkBrowserManager"
+if defined HBM_INSTANCE set "PIPE=HarkBrowserManager-%HBM_INSTANCE%"
+for /f %%r in ('powershell -NoProfile -Command "if([IO.Directory]::GetFiles('\\.\pipe\') -contains '\\.\pipe\%PIPE%'){'yes'}"') do set "RUNNING=%%r"
 exit /b 0
 
 :stopmgr
@@ -168,9 +170,13 @@ for /f "delims=" %%p in ('where python 2^>nul') do if not defined PY set "PY=%%p
 exit /b 0
 
 :pipinstall
+REM every sync: whatever requirements.txt lists and this Python lacks is installed (nothing to do when all are there)
 call :pyexe
-if not defined PY ( set "WHY=requirements.txt badli, lekin Python nahi mila." & exit /b 1 )
-echo requirements.txt badli: packages install ho rahe hain...
-"%PY%" -m pip install -q -r requirements.txt
-if errorlevel 1 ( set "WHY=Code sync ho gaya, lekin pip install fail - internet check karke BAT dobara chalayen." & exit /b 1 )
+if not defined PY ( set "WHY=Python not found, so the Python packages could not be checked. Install Python 3.12 from python.org (tick Add to PATH)." & exit /b 1 )
+echo Checking Python packages from requirements.txt with %PY% ...
+"%PY%" -m pip install -q --disable-pip-version-check -r requirements.txt
+if errorlevel 1 ( set "WHY=The code is synced, but pip could not install the missing Python packages - probably no internet. Check the internet, then run SYNC_FROM_GITHUB.bat again." & exit /b 1 )
+"%PY%" -m hark_manager.req_check requirements.txt >nul 2>&1
+if errorlevel 1 ( set "WHY=pip ran, but some packages are still missing. Run: %PY% -m hark_manager.req_check" & exit /b 1 )
+echo Packages OK.
 exit /b 0

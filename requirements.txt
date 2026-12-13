@@ -1,3 +1,6 @@
+# Hark Browser Manager - Python packages (pip install -r requirements.txt).
+# SYNC_FROM_GITHUB.bat, build.bat and RUN_HARK_MANAGER.bat install anything missing here automatically,
+# with the same Python that runs the Manager (v1.0.28).
 PySide6>=6.7
 pywin32
 psutil
@@ -7,4 +10,5 @@ pillow
 requests
 pyperclip
 websocket-client
+# optional since v1.0.28: the Phone Link QR is drawn by the vendored qrcodegen (hark_manager/vendor) without it
 qrcode

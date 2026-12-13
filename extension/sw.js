@@ -239,6 +239,93 @@ async function phoneVoice(c) {
   }
   if (!r || r.err || !r.accepted) return fail("The Hark tab did not take the note: " + ((r && r.err) || "no answer") + ". Nothing sent");
 }
+// v1.0.30 Phone Link live view of THIS profile when its window gives the Manager no picture (minimized, hidden):
+// DevTools screenshots (chrome.debugger, Page.captureScreenshot) of the active tab at the rate the Manager asks for,
+// posted to it (/frame). Only started by the Manager, and only when this browser runs with
+// --silent-debugger-extension-api (no "started debugging" bar); stops as soon as the Manager stops asking (want
+// false) or stops answering. Nothing on the page is clicked, typed or changed. /castwait is a long poll, so a
+// request from the phone starts the live view at once (the Manager answers it the moment a phone asks).
+let cast = null;      // { target, cfg: {fps, q, w}, tabUrl }
+async function castTab() {
+  const w = await chrome.windows.getLastFocused({ windowTypes: ["normal"] }).catch(() => null);
+  let [t] = w ? await chrome.tabs.query({ active: true, windowId: w.id }) : [];
+  if (!t || !/^https?:/.test(t.url || "")) [t] = (await chrome.tabs.query({ active: true })).filter(x => /^https?:/.test(x.url || ""));
+  if (!t) [t] = await chrome.tabs.query({ url: "https://hark.com/*" });
+  return t || null;
+}
+async function castStop() {
+  const c = cast; cast = null;
+  if (c) { try { await chrome.debugger.detach(c.target); } catch (e) {} }
+}
+function castCfg(cfg) {
+  return { fps: Math.max(0.5, Math.min(8, +cfg.fps || 2)), q: Math.max(25, Math.min(85, Math.round(+cfg.q || 60))), w: Math.max(320, Math.min(1400, Math.round(+cfg.w || 900))) };
+}
+async function castStart(cfg) {
+  cfg = castCfg(cfg);
+  if (cast) { cast.cfg = cfg; return; }
+  const t = await castTab();
+  if (!t) return;
+  const target = { tabId: t.id };
+  await chrome.debugger.attach(target, "1.3");
+  const c = cast = { target, cfg, tabUrl: t.url || "" };
+  let lastOk = Date.now(), n = 0, vpAt = 0, w = 0, h = 0, tabAt = Date.now();
+  while (cast === c) {
+    const t0 = Date.now();
+    let data = "";
+    try {
+      if (t0 - vpAt > 2000) {                    // the page size, every 2 s
+        const m = await chrome.debugger.sendCommand(c.target, "Page.getLayoutMetrics");
+        const vp = m.cssVisualViewport || m.visualViewport || { clientWidth: 1000, clientHeight: 700 };
+        w = Math.round(vp.clientWidth); h = Math.round(vp.clientHeight); vpAt = t0;
+      }
+      const scale = Math.min(1, c.cfg.w / Math.max(1, w));
+      const r = await chrome.debugger.sendCommand(c.target, "Page.captureScreenshot",
+        { format: "jpeg", quality: c.cfg.q, optimizeForSpeed: true, clip: { x: 0, y: 0, width: w, height: h, scale } });
+      data = r.data || "";
+    } catch (e) {
+      if (!cast || cast !== c) break;
+      if (/detached|No tab|Cannot access/i.test(String(e && e.message))) { cast = null; break; }
+    }
+    try {
+      const r = await post("/frame", { jpeg: data, w, h, n: ++n, url: c.tabUrl });
+      if (!r || r.error || !r.want) break;
+      lastOk = Date.now();
+      if (r.cfg) c.cfg = castCfg(r.cfg);
+      if (r.commands && r.commands.length) runCommands(r.commands).catch(() => {});
+    } catch (e) { if (Date.now() - lastOk > 6000) break; }
+    // the tab in front changed: follow it (checked every 2 s)
+    if (Date.now() - tabAt > 2000) {
+      tabAt = Date.now();
+      const nt = await castTab();
+      if (cast === c && nt && nt.id !== c.target.tabId) { await castStop(); return castStart(c.cfg); }
+    }
+    await sleep(Math.max(15, 1000 / c.cfg.fps - (Date.now() - t0)));
+  }
+  if (cast === c) await castStop();
+}
+chrome.debugger.onDetach.addListener(src => { if (cast && src.tabId === cast.target.tabId) cast = null; });
+chrome.tabs.onUpdated.addListener((id, ch) => { if (cast && id === cast.target.tabId && ch.url) cast.tabUrl = ch.url; });
+async function castCmd(c) {
+  if (c.on) castStart(c).catch(() => {});
+  else await castStop();
+}
+// long poll: the Manager answers the moment a phone wants this profile's live view (or after ~20 s with nothing)
+let castWaiting = false;
+async function castWait() {
+  if (castWaiting) return;
+  castWaiting = true;
+  try {
+    for (let i = 0; i < 100000; i++) {
+      await chrome.storage.local.get("hbm_tag").catch(() => null);      // an extension call keeps this worker alive
+      let r = null;
+      try { r = await post("/castwait", { busy: !!cast }); } catch (e) { r = null; }
+      if (r && r.cast && !cast) castStart(r.cast).catch(() => {});
+      if (!r || r.error) await sleep(5000);
+    }
+  } finally { castWaiting = false; }
+}
+castWait();
+chrome.alarms.onAlarm.addListener(() => castWait());
 async function runCommands(cmds) {
   // a reload always runs last so it never cuts another command short
   cmds = (cmds || []).filter(c => c.type !== "reload_ext").concat((cmds || []).filter(c => c.type === "reload_ext"));
@@ -295,6 +382,8 @@ async function runCommands(cmds) {
         await verifyTab(c);
       } else if (c.type === "send_text") {
         await sendText(c);
+      } else if (c.type === "screencast") {
+        await castCmd(c);
       } else if (c.type === "phone_voice") {
         await phoneVoice(c);
       } else if (c.type === "bot") {

@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Hark Browser Manager Bridge",
-  "version": "1.0.29",
+  "version": "1.0.30",
   "description": "Tells Hark Browser Manager (on this PC) when a Hark agent is waiting for your reply, and lets it open the right Hark tab.",
   "permissions": [
     "tabs",
@@ -11,7 +11,8 @@
     "scripting",
     "alarms",
     "proxy",
-    "unlimitedStorage"
+    "unlimitedStorage",
+    "debugger"
   ],
   "host_permissions": [
     "https://hark.com/*",

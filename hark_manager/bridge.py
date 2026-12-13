@@ -27,11 +27,69 @@ class Bridge:
         self.tokens = {}                    # profile tag -> secret token (set by the controller)
         self.picked = {}                    # dispatch id -> time its command was handed to the bridge
         self.lock = threading.Lock()
+        self.wake = threading.Condition(self.lock)   # /castwait long polls wait on it (cast wanted / command queued)
         self.server = None
         self.error = None
         self.ext_version = ""
         self._rej_logged = {}
         self._reload_sent = {}              # profile tag -> time a reload_ext went to its unauthenticated old bridge
+        # v1.0.28 Phone Link live view through the bridge (screencast of a minimized / hidden window, see sw.js)
+        self.cast_want = {}                 # profile tag -> {"until": t, "fps", "q", "w"} set by phone_backend
+        self.cast_frames = {}               # profile tag -> {"t", "jpeg" (bytes), "w", "h", "n"}
+        self.cast_seen = {}                 # profile tag -> last /frame post (frame or keep-alive) from its bridge
+
+    def cast_request(self, tag, fps, q, w, hold=4.0):
+        """Phone Link wants this profile's screencast for the next `hold` s (renewed while a phone watches)."""
+        with self.lock:
+            new = not (self.cast_want.get(tag) or {}).get("until", 0) > time.time()
+            self.cast_want[tag] = {"until": time.time() + hold, "fps": fps, "q": q, "w": w}
+            if new:
+                self.wake.notify_all()
+
+    def cast_frame(self, tag):
+        with self.lock:
+            f = self.cast_frames.get(tag)
+            return dict(f) if f else None
+
+    def _cast_wait(self, tag, busy, timeout=20.0):
+        """/castwait (a bridge's long poll): returns as soon as a phone wants this profile's live view (and the
+        bridge is not already sending it) or a command is queued for it, else after timeout."""
+        end = time.time() + timeout
+        with self.lock:
+            while True:
+                w = self.cast_want.get(tag)
+                if w and w["until"] > time.time() and not busy:
+                    return {"cast": {"fps": w["fps"], "q": w["q"], "w": w["w"]}}
+                if self.commands.get(tag):
+                    return {"cast": None}
+                left = end - time.time()
+                if left <= 0 or self.server is None:
+                    return {"cast": None}
+                self.wake.wait(min(left, 1.0))
+
+    def cast_alive(self, tag):
+        with self.lock:
+            return self.cast_seen.get(tag, 0)
+
+    def _on_frame(self, tag, body):
+        import base64
+        data = body.get("jpeg") or ""
+        with self.lock:
+            want = self.cast_want.get(tag)
+            self.cast_seen[tag] = time.time()
+            if data:
+                try:
+                    jpg = base64.b64decode(data)
+                    old = self.cast_frames.get(tag) or {}
+                    self.cast_frames[tag] = {"t": time.time(), "jpeg": jpg, "w": int(body.get("w") or 0),
+                                             "h": int(body.get("h") or 0), "n": old.get("n", 0) + 1}
+                except Exception:
+                    pass
+            on = bool(want and want["until"] > time.time())
+        r = {"want": on}
+        if on:
+            r["cfg"] = {"fps": want["fps"], "q": want["q"], "w": want["w"]}
+        return r
 
     def set_tokens(self, tokens):
         with self.lock:
@@ -40,6 +98,7 @@ class Bridge:
     def queue_command(self, tag, cmd):
         with self.lock:
             self.commands.setdefault(tag or "", []).append(cmd)
+            self.wake.notify_all()
 
     def drop_command(self, tag, pred):
         """Remove queued (not yet delivered) commands of a profile matching pred. Returns how many."""
@@ -135,12 +194,12 @@ class Bridge:
                     return self._reply({"error": "forbidden"}, 403)
                 try:
                     n = int(self.headers.get("Content-Length", 0))
-                    if n > 2_000_000:
+                    if n > 6_000_000:
                         return self._reply({"error": "too large"}, 413)
                     body = json.loads(self.rfile.read(n) or b"{}")
                 except Exception:
                     return self._reply({"error": "bad json"}, 400)
-                if self.path != "/report":
+                if self.path not in ("/report", "/frame", "/castwait"):
                     return self._reply({"error": "not found"}, 404)
                 tag = self.headers.get("X-HBM-Tag", "") or ""
                 token = self.headers.get("X-HBM-Auth", "") or ""
@@ -163,6 +222,14 @@ class Bridge:
                 if body.get("tag") and body.get("tag") != tag:
                     bridge._reject_log("tag mismatch", tag)
                     return self._reply({"error": "unauthorized"}, 401)
+                if self.path == "/castwait":  # the bridge's long poll (Phone Link live view starts at once)
+                    r = bridge._cast_wait(tag, bool(body.get("busy")))
+                    r["commands"] = bridge._take(tag)
+                    return self._reply(r)
+                if self.path == "/frame":     # screencast frame / keep-alive (Phone Link live view)
+                    r = bridge._on_frame(tag, body)
+                    r["commands"] = bridge._take(tag)
+                    return self._reply(r)
                 body["tag"] = tag            # the authenticated profile ID, never what the body claims
                 body["_auth"] = True
                 body["_t"] = time.time()
@@ -182,3 +249,6 @@ class Bridge:
     def stop(self):
         if self.server:
             self.server.shutdown()
+            self.server = None
+            with self.lock:
+                self.wake.notify_all()

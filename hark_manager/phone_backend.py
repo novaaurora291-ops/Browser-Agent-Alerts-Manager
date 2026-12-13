@@ -3,9 +3,11 @@ answers the phone from the Manager's own Live Multi-View.
 
   tiles      the open Multi-View tiles (profile name + usage-left pill, Closed tab colour rule), read on the UI thread
              every 0.7 s into a snapshot the HTTP threads read
-  frame      a JPEG of the tile's docked Cent window (PrintWindow, ~900 px wide, q 70), only for tiles a phone asked for
-             in the last few seconds, at most one per second per tile, on its own thread; a minimized / hidden tile
-             answers "Tile hidden" instead
+  frame      v1.0.28: every running profile (Multi-View tiles first), live: its window by PrintWindow
+             (PW_RENDERFULLCONTENT, works when covered / behind other windows), or when the window gives no picture
+             (minimized, hidden, behind an expanded tile) its bridge's DevTools screencast of the active tab; streamed to
+             the phone (/api/stream, ~5 fps for the profile being watched, size / quality adapted to the phone's
+             connection), one picture per request as the fallback. "Tile hidden" only when neither can work, with why
   focus      the Multi-View's existing Focus (MultiView.focus_tile) for that tile
   usage      the existing usage check (Controller.usage_check) for that tile's profile
   voice      begin (the tile's profile + its active Hark chat are fixed when recording starts) -> upload -> handed to
@@ -26,7 +28,9 @@ from PySide6.QtWidgets import QApplication
 from . import config, phone_link
 from .config import log
 
-FRAME_EVERY = 1.0       # s between two captures of one tile
+FRAME_EVERY = 1.0       # s between two captures of one tile (polling fallback)
+FPS_POLL = 1.0          # pictures / s for the polling fallback
+LEVELS = [(72, 960), (62, 820), (52, 700), (42, 560), (34, 440)]   # (JPEG quality, max width): the stream adapts per phone
 WANT_FOR = 5.0          # s a frame request keeps a tile's capture running
 PICK_WAIT = 60.0        # s for the profile's bridge to take the voice note
 DELIVER_WAIT = 420.0    # s for the bridge's page to confirm the send (long upload + Hark's 90 s confirm)
@@ -107,6 +111,8 @@ class PhoneLink(QObject):
         self.wanted = {}               # tile -> last time a phone asked for its frame
         self.frames = {}               # tile -> {"t", "jpeg", "why"}
         self.frame_ev = threading.Event()
+        self._silent = {}              # data dir -> (checked at, browser has --silent-debugger-extension-api)
+        self._cast_cmd = {}            # tag -> time a screencast command was queued for its bridge
         self.cap_run = False
         self.jobs = {}                 # vid -> voice note job
         self._ui.connect(self._on_ui, Qt.QueuedConnection)
@@ -297,6 +303,10 @@ class PhoneLink(QObject):
         with self.lock:
             self.frames.clear()
             self.wanted.clear()
+        br = getattr(self.ctl, "bridge", None)
+        if br is not None and hasattr(br, "cast_want"):
+            with br.lock:
+                br.cast_want.clear()           # every bridge screencast stops at its next frame / keep-alive
         for j in self.jobs.values():
             if j["state"] in ("recording", "queued", "delivering"):
                 j.update(state="error", msg="Phone Link turned off")
@@ -331,103 +341,215 @@ class PhoneLink(QObject):
             return None
 
     def _snapshot(self):
+        """Every open Multi-View tile, then (v1.0.28) every other running profile of this Manager: each one gets a
+        live picture on the phone, from its window (PrintWindow) or, when the window gives none (minimized, hidden),
+        from its bridge's screencast."""
         mv = self._mv()
         tiles = []
         mv_open = bool(mv is not None and mv.isVisible())
-        mv_min = bool(mv_open and mv.isMinimized())
+        seen = set()
         if mv_open:
             for pane in list(mv.panes):
                 p = self.ctl.profile(pane.dir)
-                if p is None:
+                if p is None or p.directory in seen:
                     continue
-                d, m = self.ctl.usage.left(p.tag)
-                hw = int(pane.hwnd or 0)
-                why = ""
-                if not hw:
-                    why = "Tile not docked yet"
-                elif mv_min:
-                    why = "Multi-View is minimized on the PC"
-                elif not pane.isVisible() or not pane.host.isVisible():
-                    why = "Behind an expanded tile"
-                else:
-                    try:
-                        import win32gui
-                        if not win32gui.IsWindow(hw):
-                            why = "Window closed"
-                        elif not win32gui.IsWindowVisible(hw) or win32gui.IsIconic(hw):
-                            why = "Window minimized"
-                    except Exception:
-                        pass
-                rec = self.ctl.usage.get(p.tag)
-                tiles.append({"id": p.tag, "dir": p.directory, "name": p.name, "hwnd": hw, "hidden": why,
-                              "usage": phone_link.usage_pill(d, m), "checked": rec.get("checked") or 0,
-                              "bridge": bool(self.ctl.bridge_seen(p, 75))})
+                seen.add(p.directory)
+                tiles.append(self._tile_rec(p, int(pane.hwnd or 0), True))
+        for p in list(self.ctl.profiles):
+            if p.directory in seen:
+                continue
+            hw = int(self.ctl.embedded.get(p.directory) or 0)
+            wins = self.ctl.windows.get(p.directory) or []
+            if not hw and wins:
+                vis = [w for w in wins if not w[3]]
+                hw = int((vis or wins)[0][0])
+            if hw or self.ctl.bridge_seen(p, 75):
+                tiles.append(self._tile_rec(p, hw, False))
         with self.lock:
             self.snap = {"tiles": tiles, "mv_open": mv_open, "t": time.time()}
+
+    def _tile_rec(self, p, hw, in_mv):
+        d, m = self.ctl.usage.left(p.tag)
+        rec = self.ctl.usage.get(p.tag)
+        return {"id": p.tag, "dir": p.directory, "data_dir": p.data_dir, "name": p.name, "hwnd": hw, "mv": in_mv,
+                "usage": phone_link.usage_pill(d, m), "checked": rec.get("checked") or 0,
+                "bridge": bool(self.ctl.bridge_seen(p, 75))}
 
     def _tile(self, tile):
         with self.lock:
             return next((dict(t) for t in self.snap["tiles"] if t["id"] == tile), None)
 
     # ---------- capture thread ----------
+    def _silent_debugger(self, data_dir):
+        """The profile's browser runs with --silent-debugger-extension-api (Manager launches since v1.0.28): its
+        bridge may screencast without Chrome's 'started debugging this browser' bar. Cached 15 s."""
+        now = time.time()
+        c = self._silent.get(data_dir)
+        if c and now - c[0] < 15:
+            return c[1]
+        ok = False
+        try:
+            import psutil
+            want = os.path.normcase(os.path.abspath(data_dir)).rstrip("\\/")
+            for x in psutil.process_iter(["name", "cmdline"]):
+                if (x.info["name"] or "").lower() != "chrome.exe":
+                    continue
+                cl = x.info["cmdline"] or []
+                udd = next((a.split("=", 1)[1].strip('"') for a in cl if a.startswith("--user-data-dir=")), "")
+                if udd and os.path.normcase(os.path.abspath(udd)).rstrip("\\/") == want and not any(a.startswith("--type=") for a in cl):
+                    ok = "--silent-debugger-extension-api" in cl
+                    break
+        except Exception as e:
+            log(f"phone link: browser flags check failed: {e!r}")
+        self._silent[data_dir] = (now, ok)
+        return ok
+
+    def _capture(self, info, fps, lvl):
+        """(jpeg or None, source, reason[, screencast frame no]). Window picture first (PrintWindow, works covered /
+        behind other windows); else the bridge's screencast (minimized / hidden window); else why not."""
+        q, w = LEVELS[lvl]
+        hw = info["hwnd"]
+        if hw:
+            try:
+                import win32gui
+                if not win32gui.IsWindow(hw):
+                    win_why = "Window closed"
+                elif win32gui.IsIconic(hw):
+                    win_why = "Window minimized"
+                else:
+                    jpg = grab_hwnd(hw, w, q)
+                    if jpg is not None:
+                        return jpg, "window", ""
+                    win_why = "Window hidden"
+            except Exception as e:
+                win_why = f"Window capture failed: {e!r}"[:120]
+        else:
+            win_why = "No window"
+        tag = info["id"]
+        br = getattr(self.ctl, "bridge", None)
+        if br is None or not hasattr(br, "cast_request"):
+            return None, "", win_why
+        if not info["bridge"]:
+            return None, "", f"{win_why}, and this profile's bridge isn't connected"
+        if not self._silent_debugger(info["data_dir"]):
+            return None, "", (f"{win_why}. To see it live while hidden, Stop and Play this profile once "
+                              "from the Manager (v1.0.28+ starts it ready for live view)")
+        now = time.time()
+        br.cast_request(tag, fps, q, w)
+        f = br.cast_frame(tag)
+        if not f or now - br.cast_alive(tag) > 3.0:
+            if now - self._cast_cmd.get(tag, 0) > 5.0:
+                self._cast_cmd[tag] = now
+                br.queue_command(tag, {"type": "screencast", "on": True, "fps": fps, "q": q, "w": w})
+        if f and now - max(f["t"], br.cast_alive(tag)) < 4.0:
+            return f["jpeg"], "bridge", "", f["n"]
+        return None, "starting", "Starting live view…"
+
     def _cap_loop(self):
         while self.cap_run:
             now = time.time()
             with self.lock:
-                want = [t for t, ts in self.wanted.items() if now - ts < WANT_FOR]
+                want = {t: dict(v) for t, v in self.wanted.items() if now - v["t"] < WANT_FOR}
                 tiles = {t["id"]: t for t in self.snap["tiles"]}
-            for tid in want:
+            nxt = 0.15
+            for tid, wv in want.items():
                 info = tiles.get(tid)
                 if not info:
                     continue
-                last = self.frames.get(tid)
-                if last and now - last["t"] < FRAME_EVERY:
+                last = self.frames.get(tid) or {}
+                # the bridge sends its own pictures at the asked rate: look for a new one often (cheap), so none waits
+                every = 0.05 if last.get("src") in ("bridge", "starting") else 1.0 / max(0.5, wv["fps"])
+                due = last.get("tc", 0) + every
+                if now < due:
+                    nxt = min(nxt, due - now)
                     continue
-                jpg, why = None, info["hidden"]
-                if not why:
-                    try:
-                        jpg = grab_hwnd(info["hwnd"])
-                    except Exception as e:
-                        log(f"phone link: capture {tid} failed: {e!r}")
-                    if jpg is None:
-                        why = "Window not visible on the PC"
+                try:
+                    r = self._capture(info, wv["fps"], wv["lvl"])
+                except Exception as e:
+                    log(f"phone link: capture {tid} failed: {e!r}")
+                    r = (None, "", f"Capture failed: {e!r}"[:120])
+                jpg, src, why = r[0], r[1], r[2]
+                cn = r[3] if len(r) > 3 else None
                 with self.lock:
-                    self.frames[tid] = {"t": time.time(), "jpeg": jpg, "why": why}
+                    f = dict(self.frames.get(tid) or {"n": 0, "jpeg": None, "t": 0})
+                    f["tc"] = time.time()
+                    if jpg is not None and (cn is None or cn != f.get("cn")):
+                        f.update(jpeg=jpg, t=time.time(), n=f["n"] + 1, src=src, why="", cn=cn, lvl=wv["lvl"])
+                    elif jpg is not None:
+                        f.update(why="", src=src)           # same screencast frame (still page): kept, not resent
+                    else:
+                        f.update(why=why, src=src)          # the last picture is kept; the reason is added
+                    self.frames[tid] = f
                 self.frame_ev.set()
+                nxt = min(nxt, every)
             self.frame_ev.clear()
-            self.frame_ev.wait(0.15)
+            self.frame_ev.wait(max(0.02, nxt))
+
+    def _want(self, tile, fps, lvl):
+        with self.lock:
+            self.wanted[tile] = {"t": time.time(), "fps": float(fps), "lvl": int(lvl)}
+        self.frame_ev.set()
 
     # ---------- backend for PhoneServer (HTTP threads) ----------
     def tiles(self):
         with self.lock:
             s = self.snap
-            return {"ok": True, "mv_open": s["mv_open"], "version": _version(),
-                    "tiles": [{k: t[k] for k in ("id", "name", "usage", "hidden", "checked", "bridge")} for t in s["tiles"]]}
+            out = []
+            now = time.time()
+            for t in s["tiles"]:
+                f = self.frames.get(t["id"]) or {}
+                # 'hidden' only when no picture can be made (not while a live view is starting)
+                hidden = f.get("why", "") if (f.get("why") and f.get("src") != "starting"
+                                              and (not f.get("jpeg") or now - f.get("t", 0) > 8)) else ""
+                out.append({"id": t["id"], "name": t["name"], "usage": t["usage"], "hidden": hidden,
+                            "checked": t["checked"], "bridge": t["bridge"], "mv": t["mv"]})
+            return {"ok": True, "mv_open": s["mv_open"], "version": _version(), "tiles": out}
 
     def frame(self, tile):
-        info = self._tile(tile)
-        if info is None:
-            return {"why": "This tile is no longer in Multi-View"}
-        with self.lock:
-            self.wanted[tile] = time.time()
-        self.frame_ev.set()
+        """One picture (the phone page's polling fallback)."""
+        if self._tile(tile) is None:
+            return {"why": "This profile is no longer running"}
+        self._want(tile, FPS_POLL, 1)
         t_end = time.time() + 3.0
         while time.time() < t_end:
             with self.lock:
-                f = self.frames.get(tile)
-            if f and time.time() - f["t"] < 4.0:
-                return {"jpeg": f["jpeg"], "at": f["t"], "why": f["why"]} if f["jpeg"] else {"why": f["why"]}
+                f = dict(self.frames.get(tile) or {})
+            if f.get("jpeg") and time.time() - f["t"] < 6.0:
+                return {"jpeg": f["jpeg"], "at": f["t"], "why": ""}
+            if f.get("why") and f.get("src") != "starting" and time.time() - f.get("tc", 0) < 2.0:
+                return {"why": f["why"]}
             time.sleep(0.05)
-        return {"why": info["hidden"] or "No picture of the tile yet"}
+        return {"why": "No picture of this profile yet"}
+
+    def stream_next(self, tile, after_n, fps, lvl, timeout=2.5):
+        """Live stream (phone_link /api/stream): the next new picture after frame number after_n, or the current
+        state when none came within timeout: {"jpeg"?, "n", "why", "src", "at"}; None when the tile is gone."""
+        if self._tile(tile) is None:
+            return None
+        self._want(tile, fps, lvl)
+        t_end = time.time() + timeout
+        while True:
+            with self.lock:
+                f = dict(self.frames.get(tile) or {"n": 0})
+            if f.get("jpeg") and f["n"] != after_n:
+                return {"jpeg": f["jpeg"], "n": f["n"], "why": "", "src": f.get("src", ""), "at": f["t"]}
+            if time.time() >= t_end:
+                return {"n": f.get("n", 0), "why": f.get("why", ""), "src": f.get("src", ""), "at": f.get("t", 0)}
+            self._want(tile, fps, lvl)
+            time.sleep(0.03)
 
     def focus(self, tile):
         def run():
             mv, info = self._mv(), self._tile(tile)
-            if mv is None or info is None:
-                return {"ok": False, "err": "This tile is not in Multi-View"}
-            ok = mv.focus_tile(info["dir"])
+            if info is None:
+                return {"ok": False, "err": "This profile is no longer running"}
+            if info.get("mv") and mv is not None:
+                ok = mv.focus_tile(info["dir"])
+            else:
+                p = self.ctl.profile(info["dir"])
+                ok = bool(p and self.ctl.focus_profile(p))
             log(f"phone link: Focus {tile} -> {ok}")
-            return {"ok": bool(ok), "msg": "Tile focused on PC" if ok else "", "err": "" if ok else "Tile not found"}
+            return {"ok": bool(ok), "msg": "Tile focused on PC" if ok else "", "err": "" if ok else "Not found on the PC"}
         return self.ui(run)
 
     def usage(self, tile):

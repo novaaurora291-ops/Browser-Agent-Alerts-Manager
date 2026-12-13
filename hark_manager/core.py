@@ -2,7 +2,7 @@
 import threading
 import os
 import time
-EXT_VERSION = "1.0.29"   # must equal extension/manifest.json "version"
+EXT_VERSION = "1.0.30"   # must equal extension/manifest.json "version"
 ALERT_GRACE = 15  # an alert Hark no longer shows as waiting (live DOM) is cleared after this many seconds
 
 from PySide6.QtCore import QObject, QTimer, Signal
@@ -81,14 +81,38 @@ class Controller(QObject):
     low_usage_alert = Signal(str, dict)  # profile_dir, {tag, name, left, text}: Low Usage Alert popup (voice already played)
     _del_finish = Signal(list, list)     # worker thread -> UI thread: folders removed / refused
 
-    def __init__(self):
+    def __init__(self, staged=False):
+        """staged=True (v1.0.28 startup splash): nothing is loaded here; the splash runs startup_steps() one per
+        event-loop turn (the slow keyring / file part of loading profiles on a worker thread) so it never freezes.
+        staged=False loads everything at once, in the same order (tests, older callers)."""
         super().__init__()
+        self._staged = staged
+        self._steps = [("Loading settings…", self._init_settings, False),
+                       ("Starting bridge…", self._init_bridge, False),
+                       ("Loading data…", self._init_stores, False),
+                       ("Loading profiles…", self._prefetch_profiles, True),
+                       ("Loading profiles…", self.reload_profiles, False),
+                       ("Checking usage…", self._init_timers, False),
+                       ("Starting Phone Link…", self._init_phone, False)]
+        if not staged:
+            for _label, f, _thread in self._steps:
+                f()
+
+    def startup_steps(self):
+        """[(status line, step, run_on_worker_thread)] in order; a worker step touches no Qt object."""
+        return list(self._steps)
+
+    def _init_settings(self):
         self.settings = Settings()
         self._del_finish.connect(self._finish_delete)
         self.alerts = AlertStore()
+
+    def _init_bridge(self):
         self.bridge = Bridge()
         self.bridge.ext_version = EXT_VERSION
         self.bridge_ok = self.bridge.start()
+
+    def _init_stores(self):
         self.verifies = {}    # verify id -> {tag, url, t}
         self.dispatches = {}  # dispatch id -> record (Safe Dispatch)
         self.sent_keys = {}   # (tag, url, sha256(prompt)) -> dispatch id: the same prompt is never sent twice
@@ -131,11 +155,31 @@ class Controller(QObject):
         for a in self.alerts.open_alerts():
             if a.get("v") != 2:
                 self.alerts.resolve(a, "made by older detector, re-checked live")
-        self.reload_profiles()
 
+    def _prefetch_profiles(self):
+        """Worker thread, before reload_profiles: each managed profile's bridge token (Windows Credential Manager,
+        slow on first use) and its bridge copy on disk, so reload_profiles on the UI thread only hits warm caches."""
+        cent = self.cent_exe()
+        cdir = os.path.dirname(chrome.norm_path(cent)) if cent else ""
+        done = set()
+        for m in self.settings["managed_profiles"] or []:
+            try:
+                rexe = chrome.norm_path((m.get("exe") or "").strip('"'))
+                if m.get("legacy") or not cent or (rexe and os.path.dirname(rexe) != cdir):
+                    continue
+                config.bridge_token(m["id"])
+                if os.path.isdir(m["data_dir"]):
+                    config.ensure_profile_extension(m["data_dir"], m["id"])
+                    done.add(m["data_dir"])
+            except Exception as e:
+                log(f"startup prefetch {m.get('id')}: {e}")
+        self._prefetched = done           # the next reload_profiles (right after, UI thread) skips these copies
+
+    def _init_timers(self):
         self.t_bridge = QTimer(self, timeout=self.drain_bridge, interval=400)
         self.t_bridge.start()
-        QTimer.singleShot(1500, self.recover_hosted)
+        if not self._staged:
+            QTimer.singleShot(1500, self.recover_hosted)   # staged: the splash's last step, once the window exists
         self.t_hosted = QTimer(self, interval=10000, timeout=lambda: self.embedded and self.embedded._save())
         self.t_hosted.start()
         self.t_windows = QTimer(self, timeout=self.refresh_windows, interval=1500)
@@ -153,11 +197,16 @@ class Controller(QObject):
         if self.settings["usage_monitor"]:
             self.t_usage.start()
             QTimer.singleShot(3000, lambda: self.usage_check_all("monitor start"))
+
+    def _init_phone(self):
         # v1.0.26 Phone Link (Settings, default OFF): the user's own phone controls this Manager; ON survives a restart
         from .phone_backend import PhoneLink
         self.phone = PhoneLink(self)
         if self.settings["phone_link"]:
-            QTimer.singleShot(2500, self.phone.start)
+            if self._staged:
+                self.phone.start()       # splash step: server up + tunnel starting (its own threads) before the window
+            else:
+                QTimer.singleShot(2500, self.phone.start)
 
     # ---------- profiles ----------
     def reload_profiles(self):
@@ -190,11 +239,12 @@ class Controller(QObject):
                 toks[p.tag] = config.bridge_token(p.tag)
                 # current bridge files + this profile's token in its own copy: a running older bridge is told to
                 # reload (bridge.py) and comes back as the new version, authenticated
-                if os.path.isdir(p.data_dir):
+                if os.path.isdir(p.data_dir) and p.data_dir not in getattr(self, "_prefetched", ()):
                     config.ensure_profile_extension(p.data_dir, p.tag)
             except Exception as e:
                 log(f"bridge token {p.tag}: {e}")
         self.bridge.set_tokens(toks)
+        self._prefetched = set()          # later reloads check the bridge copies again
         self.changed.emit()
 
     def bridge_key(self, p):

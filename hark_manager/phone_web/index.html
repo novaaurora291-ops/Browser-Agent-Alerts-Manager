@@ -79,7 +79,7 @@ footer button{background:none;border:1px solid var(--line);color:var(--dim);bord
 
 <main id="app" hidden>
   <div id="tiles" class="tiles" role="tablist" aria-label="Multi-View tiles"></div>
-  <div id="empty" class="empty" hidden>Open Live Multi-View on your PC to see its tiles here.</div>
+  <div id="empty" class="empty" hidden>Start a profile (or Live Multi-View) on your PC to see it here.</div>
   <div class="card" id="pv">
     <div class="ptitle"><b id="pvName">—</b><span id="pvChat"></span></div>
     <div class="view"><img id="frame" alt="Live picture of the tile"><div id="ph" class="ph"><span id="phT">Pick a tile</span><small id="phS"></small></div><span id="age" class="age" hidden></span></div>
@@ -152,14 +152,14 @@ function renderTiles() {
     const pl = document.createElement("span"); pl.className = "pill"; pl.textContent = t.usage.text;
     pl.style.background = t.usage.bg; pl.style.color = t.usage.fg; pl.dataset.level = t.usage.level;
     b.append(nm, pl);
-    b.onclick = () => { S.sel = t.id; localStorage.setItem("hbm_sel", t.id); S.lastFrame = 0; renderTiles(); frameNow(); };
+    b.onclick = () => { S.sel = t.id; localStorage.setItem("hbm_sel", t.id); renderTiles(); liveRun(); };
     box.append(b);
   }
   const cur = tileById(S.sel);
   $("#pvName").textContent = cur ? cur.name : "—";
   $("#pvChat").textContent = cur && cur.usage ? cur.usage.text : "";
   ["#focus", "#usage", "#mic"].forEach(s => $(s).disabled = !cur);
-  if (!cur) placeholder(S.tiles.length ? "Pick a tile" : "No tiles open", S.tiles.length ? "" : "Open Live Multi-View on your PC");
+  if (!cur) placeholder(S.tiles.length ? "Pick a tile" : "No profiles running", S.tiles.length ? "" : "Start a profile on your PC");
 }
 async function loadTiles() {
   try {
@@ -175,7 +175,77 @@ async function loadTiles() {
 }
 
 // ---------- live preview (only while this page is visible) ----------
+// v1.0.28: one live stream of the selected profile (fetch + ReadableStream, records [type][len][payload]):
+// pictures replace each other only once decoded (no flicker, the last one stays while the next loads); the PC
+// side picks the source (window / bridge screencast) and adapts size + quality to this phone's connection.
+// Old browsers / a failing stream fall back to one picture per ~1.2 s.
 function placeholder(t, s) { $("#ph").hidden = false; $("#phT").textContent = t; $("#phS").textContent = s || ""; }
+const LV = { ac: null, id: "", got: [], decoding: false, next: null, fails: 0, poll: false, retryT: 0, state: null };
+function badge(t) { const a = $("#age"); a.textContent = t; a.hidden = !t; }
+function showPic(bytes) {
+  if (LV.decoding) { LV.next = bytes; return; }       // only the newest waits: the phone never falls behind
+  LV.decoding = true;
+  const u = URL.createObjectURL(new Blob([bytes], { type: "image/jpeg" }));
+  const im = new Image();
+  const done = ok => {
+    if (ok) {
+      const f = $("#frame"); const old = S.frameUrl; f.src = u; S.frameUrl = u;
+      if (old) setTimeout(() => URL.revokeObjectURL(old), 1000);
+      $("#ph").hidden = true; S.lastFrame = Date.now();
+    } else URL.revokeObjectURL(u);
+    LV.decoding = false;
+    if (LV.next) { const n = LV.next; LV.next = null; showPic(n); }
+  };
+  im.onload = () => done(true); im.onerror = () => done(false); im.src = u;
+}
+function liveState(st) {
+  LV.state = st;
+  const now = Date.now();
+  LV.got = LV.got.filter(t => now - t < 3000);
+  const fps = LV.got.length / 3;
+  if (st && st.why && (!S.lastFrame || now - S.lastFrame > 8000) && st.src !== "starting") placeholder("Tile hidden", st.why);
+  else if (st && st.why && !S.lastFrame) placeholder(st.src === "starting" ? "Connecting live view…" : "Tile hidden", st.why);
+  badge(S.lastFrame && now - S.lastFrame > 4000 ? Math.round((now - S.lastFrame) / 1000) + " s ago" : (fps >= 0.4 ? fps.toFixed(1) + " fps" : ""));
+}
+function liveStop() { clearTimeout(LV.retryT); clearTimeout(S.frameT); if (LV.ac) { LV.ac.abort(); LV.ac = null; } }
+async function liveRun() {
+  liveStop();
+  if (document.hidden || !S.authed) return;
+  const id = S.sel;
+  if (!id || !tileById(id)) return;
+  if (LV.poll || !window.ReadableStream) return frameNow();
+  if (LV.id !== id) { LV.id = id; S.lastFrame = 0; LV.got = []; placeholder("Connecting live view…", ""); }
+  const ac = new AbortController(); LV.ac = ac;
+  let any = false;
+  try {
+    const r = await fetch("/api/stream?tile=" + encodeURIComponent(id) + "&fps=5&t=" + Date.now(),
+                          { credentials: "same-origin", cache: "no-store", headers: { "X-HBM-Phone": "1" }, signal: ac.signal });
+    if (r.status === 401) { showLogin(); return; }
+    if (!r.ok || !r.body) throw new Error("http " + r.status);
+    setLive(true);
+    const rd = r.body.getReader();
+    let buf = new Uint8Array(0);
+    for (;;) {
+      const { value, done } = await rd.read();
+      if (done) break;
+      const nb = new Uint8Array(buf.length + value.length); nb.set(buf); nb.set(value, buf.length); buf = nb;
+      while (buf.length >= 5) {
+        const len = ((buf[1] << 24) | (buf[2] << 16) | (buf[3] << 8) | buf[4]) >>> 0;
+        if (buf.length < 5 + len) break;
+        const kind = buf[0], pl = buf.subarray(5, 5 + len);
+        buf = buf.slice(5 + len);
+        if (id !== S.sel) { ac.abort(); LV.ac = null; setTimeout(liveRun, 0); return; }
+        if (kind === 1) { any = true; LV.fails = 0; LV.got.push(Date.now()); showPic(pl.slice()); liveState(LV.state && Object.assign({}, LV.state, { why: "" })); }
+        else if (kind === 2) { try { liveState(JSON.parse(new TextDecoder().decode(pl))); } catch (e) {} }
+      }
+    }
+  } catch (e) {
+    if (ac.signal.aborted) return;
+  }
+  if (LV.ac !== ac) return;
+  if (!any && ++LV.fails >= 3) { LV.poll = true; return frameNow(); }   // the stream does not get through: pictures one by one
+  LV.retryT = setTimeout(liveRun, any ? 200 : 1500);
+}
 async function frameNow() {
   clearTimeout(S.frameT);
   if (document.hidden || !S.authed) return;
@@ -185,23 +255,20 @@ async function frameNow() {
       const r = await api("/api/frame?tile=" + encodeURIComponent(id) + "&t=" + Date.now());
       if (id === S.sel) {
         if ((r.headers.get("Content-Type") || "").startsWith("image/jpeg")) {
-          const b = await r.blob(); const u = URL.createObjectURL(b);
-          const img = $("#frame");
-          img.onload = () => { if (S.frameUrl) URL.revokeObjectURL(S.frameUrl); S.frameUrl = u; };
-          img.src = u; $("#ph").hidden = true; S.lastFrame = Date.now();
-          $("#age").hidden = true;
+          showPic(new Uint8Array(await r.arrayBuffer())); badge("");
         } else {
           const j = await r.json().catch(() => ({}));
-          placeholder("Tile hidden", j.why || "");
+          if (!S.lastFrame || Date.now() - S.lastFrame > 8000) placeholder("Tile hidden", j.why || "");
         }
       }
     } catch (e) {}
   }
   S.frameT = setTimeout(frameNow, 1200);
 }
+setInterval(() => { if (LV.ac && !document.hidden) liveState(LV.state); }, 1000);
 document.addEventListener("visibilitychange", () => {
-  if (document.hidden) { clearTimeout(S.frameT); releaseMic(); }
-  else if (S.authed) { loadTiles(); frameNow(); }
+  if (document.hidden) { liveStop(); releaseMic(); }
+  else if (S.authed) { loadTiles(); liveRun(); }
 });
 
 // ---------- voice: hold to record ----------
@@ -343,7 +410,7 @@ $("#logout").onclick = async () => { try { await post("/api/logout", {}); } catc
 let started = false;
 function start() {
   S.authed = true; $("#login").hidden = true; $("#app").hidden = false;
-  loadTiles().then(frameNow);
+  loadTiles().then(liveRun);
   if (!started) { started = true; setInterval(() => { if (!document.hidden && S.authed) loadTiles(); }, 3000); }
 }
 api("/api/tiles").then(r => { if (r.ok) start(); }).catch(() => {});
