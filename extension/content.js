@@ -136,6 +136,52 @@
     if (pid && runningProjects().includes(pid)) reasons.push("badge");
     return Array.from(new Set(reasons));
   }
+  // ---- v1.0.32 Get Cover: Hark's reply to the latest Get Cover prompt in this chat (text + its file attachments) ----
+  const COVER_START = "isi chat ke current project ka short title do";
+  const idOf = e => e.getAttribute("data-message-id") || e.getAttribute("data-entry-id") || "";
+  function isCoverPrompt(t) { return (t || "").replace(/\s+/g, " ").trim().toLowerCase().startsWith(COVER_START); }
+  function coverText(e) {
+    // every message text block of a Hark entry (not the quoted user message), line breaks kept
+    const ms = Array.from(e.querySelectorAll("[data-testid=message-text]")).filter(m => !m.closest("[data-reply-parent]"));
+    return ms.map(txt).filter(Boolean).join("\n");
+  }
+  function coverImages(e) {
+    // Hark file attachments only (hark.com/api/files/...): avatars, icons and the quoted message are never taken
+    const out = [], seen = {};
+    e.querySelectorAll("img").forEach(i => {
+      if (i.closest("[data-reply-parent]")) return;
+      const src = (i.currentSrc || i.src || "").split("#")[0];
+      if (!/^https:\/\/hark\.com\/api\/files\//.test(src) || seen[src]) return;
+      seen[src] = 1;
+      const host = i.closest("[data-attachment-thumb], [data-attachment-file], [aria-label]");
+      const name = (i.getAttribute("alt") || (host ? (host.getAttribute("aria-label") || "").replace(/^open preview for\s*/i, "") : "") || "").trim();
+      out.push({ name: name.slice(0, 120), src, w: i.naturalWidth || 0, h: i.naturalHeight || 0 });
+    });
+    e.querySelectorAll("[data-attachment-file]").forEach(b => {     // a file chip without a picture: name only
+      if (b.closest("[data-reply-parent]") || b.querySelector("img")) return;
+      const name = (b.getAttribute("aria-label") || "").replace(/^open preview for\s*/i, "").trim();
+      if (name) out.push({ name: name.slice(0, 120), src: "", w: 0, h: 0 });
+    });
+    return out;
+  }
+  window.__hbmCoverReply = function (entries) {
+    let ui = -1, quoted = false;
+    for (let i = entries.length - 1; i >= 0; i--) {
+      const e = entries[i];
+      if (isUser(e)) { if (isCoverPrompt(txt(e))) { ui = i; break; } continue; }
+      if (isCoverPrompt(quotedText(e))) { ui = i; quoted = true; break; }
+    }
+    if (ui < 0) return null;
+    const reps = quoted ? [entries[ui]] : [];
+    for (let i = ui + 1; i < entries.length; i++) {
+      if (isUser(entries[i])) break;
+      if (!isBrief(entries[i])) reps.push(entries[i]);
+    }
+    const ids = reps.map(idOf);
+    return { afterUser: quoted ? "" : idOf(entries[ui]), quoted, ids, lastId: ids.length ? ids[ids.length - 1] : "",
+             text: reps.map(coverText).filter(Boolean).join("\n\n").slice(0, 3000),
+             images: [].concat(...reps.map(coverImages)).slice(0, 8) };
+  };
   window.__harkDetect = function () {
     const list = document.querySelector("[data-testid=message-list]");
     const base = { pending: false, working: false, convTitle: convTitle(), convKey: convKey(), hasList: !!list, running: runningProjects(), projects: projectList() };
@@ -149,6 +195,7 @@
     // Hark's answers that quote the message they answer (queued while busy): [{id, quote, text}]
     base.quoted = entries.filter(x => !isUser(x) && quotedText(x)).slice(-10).map(x => ({
       id: x.getAttribute("data-message-id") || "", quote: quotedText(x).slice(0, 400), text: replyText(x).slice(0, 400) }));
+    try { const cv = window.__hbmCoverReply(entries); if (cv) base.cover = cv; } catch (e) {}
     if (!entries.length) return Object.assign(base, { working: why.length > 0 });
     // assistant messages the user has already replied after (used to mark alerts Resolved)
     const answered = [];

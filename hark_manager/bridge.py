@@ -196,7 +196,7 @@ class Bridge:
                     return self._reply({"error": "forbidden"}, 403)
                 try:
                     n = int(self.headers.get("Content-Length", 0))
-                    if n > 6_000_000:
+                    if n > 24_000_000:      # v1.0.32: a Get Cover image (base64) rides one /report
                         return self._reply({"error": "too large"}, 413)
                     body = json.loads(self.rfile.read(n) or b"{}")
                 except Exception:

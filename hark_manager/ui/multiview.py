@@ -501,6 +501,12 @@ class Pane(QFrame):
         self.b_exp.clicked.connect(lambda: self.mv.toggle_expand(self))
         h.addWidget(self.b_exp)
         v.addWidget(self.head)
+        # v1.0.32 Project Cover: 6:1 strip (cover of the chat this profile is on) + Get Cover / Full View
+        from .cover_ui import CoverStrip
+        self.cover = CoverStrip()
+        self.cover.get_cover.connect(self.get_cover)
+        self.cover.full_view.connect(self.full_view)
+        v.addWidget(self.cover)
         self.msg = QLabel("")
         self.msg.setAlignment(Qt.AlignCenter)
         self.msg.setStyleSheet("color:#C9CED6;font-size:15px;background:#1E2430;")
@@ -552,6 +558,58 @@ class Pane(QFrame):
         if self.head.toolTip() != tip:
             self.head.setToolTip(tip)
         self.set_expanded(self.mv.expanded is self)
+        self.refresh_cover(p)
+
+    # ---------- v1.0.32 Project Cover ----------
+    def cover_chat(self, p=None):
+        """The chat whose cover this tile shows: the profile's active Hark chat (saved, so it is known after a restart
+        before its bridge reports)."""
+        p = p or self.mv.ctl.profile(self.dir)
+        return ((self.mv.ctl.notes.rec(p.tag).get("current") or {}).get("url") or "") if p else ""
+
+    def refresh_cover(self, p):
+        cv = getattr(self.mv.ctl, "cover", None)
+        if cv is None:
+            self.cover.hide()
+            return
+        url = self.cover_chat(p)
+        rec = cv.cover_for(p.tag, url) if url else {}
+        path = cv.store.file(p.tag, rec.get("cover")) if rec.get("cover") else ""
+        title = rec.get("title") or rec.get("chat_title") or ""
+        busy = cv.active_for(p.tag)
+        fail = cv.failed_for(p.tag)
+        if busy:
+            txt = cv.status_text(p.tag) or "Generating cover\u2026"
+            if busy.get("url") and url and busy["url"] != url and busy.get("url_final") != url:
+                txt = "Generating cover\u2026 (pichli chat ke liye, wahin save hoga)"
+            self.cover.set_cover(path, title, "busy", busy_text=txt)
+        elif fail and (not fail.get("url") or fail["url"] == url or fail.get("url_final") == url):
+            self.cover.set_cover(path, title, "failed", fail_text=f"Cover fail: {fail['reason']}")
+        else:
+            self.cover.set_cover(path, title, "cover" if path else "empty")
+        self.cover.setAccessibleName(f"Cover {p.name}: {title or 'none'}")
+
+    def get_cover(self):
+        p = self.mv.ctl.profile(self.dir)
+        if p:
+            self.mv.ctl.cover.request(p)
+            self.refresh()
+
+    def full_view(self):
+        p = self.mv.ctl.profile(self.dir)
+        if not p:
+            return None
+        cv = self.mv.ctl.cover
+        url = self.cover_chat(p)
+        rec = cv.cover_for(p.tag, url) if url else {}
+        if not rec.get("cover"):
+            return None
+        from .cover_ui import CoverFullView
+        dlg = CoverFullView(self.mv, p.name, rec, cv.store.file(p.tag, rec.get("cover")), cv.store.file(p.tag, rec.get("ui")))
+        self.mv.cover_dialog = dlg
+        dlg.setAttribute(Qt.WA_DeleteOnClose, True)
+        dlg.open()
+        return dlg
 
     def get_note(self):
         p = self.mv.ctl.profile(self.dir)
@@ -1074,6 +1132,9 @@ class MultiView(QWidget):
         self.t_status = QTimer(self, interval=3000, timeout=self.refresh_status)
         ctl.changed.connect(self.refresh_status)
         ctl.getnote.changed.connect(lambda _tag: self.refresh_status())
+        if getattr(ctl, "cover", None) is not None:
+            ctl.cover.changed.connect(lambda _tag: self.refresh_status())
+        self.cover_dialog = None
         self._save_t = QTimer(self, singleShot=True, interval=400, timeout=self.save_splits)
         self._clip_t = QTimer(self, singleShot=True, interval=150, timeout=self.clip_popups)
         # keyboard focus: a click in a pane's browser gives that browser the keys (EmbedFocus); the pane that had

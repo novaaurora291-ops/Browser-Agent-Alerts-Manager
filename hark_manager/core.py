@@ -2,7 +2,7 @@
 import threading
 import os
 import time
-EXT_VERSION = "1.0.31"   # must equal extension/manifest.json "version"
+EXT_VERSION = "1.0.32"   # must equal extension/manifest.json "version"
 ALERT_GRACE = 15  # an alert Hark no longer shows as waiting (live DOM) is cleared after this many seconds
 
 from PySide6.QtCore import QObject, QTimer, Signal
@@ -124,6 +124,9 @@ class Controller(QObject):
         QTimer.singleShot(6000, self._seed_closed_from_snapshot)
         self.getnote = NoteRequests(self)
         self.getnote.changed.connect(lambda _tag: self.changed.emit())
+        from .cover import CoverRequests
+        self.cover = CoverRequests(self)     # v1.0.32 Project Cover: Get Cover per profile + chat (Live Multi-View)
+        self.cover.changed.connect(lambda _tag: self.changed.emit())
         from .setup_state import SetupState
         self.setup_state = SetupState()      # per-profile setup progress: Retry / restart resume the same step
         from .hello import HelloSender
@@ -555,6 +558,9 @@ class Controller(QObject):
         if rep.get("voice_result") is not None:
             self._on_voice(p, rep["voice_result"])
             return False
+        if rep.get("file_result") is not None:       # v1.0.32 Get Cover: an image the bridge downloaded from hark.com
+            self.cover.on_file(p, rep["file_result"])
+            return False
         if True:
             m = self._managed_rec(p.tag)
             if m and not m.get("tagged"):
@@ -630,6 +636,7 @@ class Controller(QObject):
                     f"pending={h.get('pending')} optional={h.get('optional')} q={(h.get('question') or '')[:60]!r}")
             self.process_hark_state(p, h)
             self.getnote.on_hark_state(p, h)
+            self.cover.on_hark_state(p, h)
         # Get Note: the chat this profile's ACTIVE Hark tab is on (a background tab never changes it)
         act = [t for t in st["tabs"] if t.get("active") and chat_url(t.get("url"))]
         if act:

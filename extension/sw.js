@@ -390,6 +390,8 @@ async function runCommands(cmds) {
         await castCmd(c);
       } else if (c.type === "phone_voice") {
         await phoneVoice(c);
+      } else if (c.type === "fetch_file") {
+        await fetchFile(c);
       } else if (c.type === "bot") {
         // v1.0.18 running bot: ON only while the Manager shows this profile in its Live Multi-View
         await chrome.storage.local.set({ hbm_bot: !!c.on });
@@ -397,6 +399,44 @@ async function runCommands(cmds) {
       }
     } catch (e) { console.warn("cmd failed", c, e); }
   }
+}
+// ---- v1.0.32 Get Cover: download one Hark file attachment (the Cover / Current UI image of Hark's reply) ----
+// READ-ONLY, hark.com/api/files/ only: the service worker asks with this profile's cookies (host permission); if that
+// is refused it asks from inside an open Hark tab (same origin). No tab is opened, focused or changed.
+const FILE_MAX = 15 * 1024 * 1024;
+function hbmFileFetch(url, max) {
+  // runs in the service worker AND (fallback) inside an open Hark tab
+  const ac = new AbortController();
+  const tm = setTimeout(() => ac.abort(), 60000);
+  return fetch(url, { credentials: "include", cache: "no-store", signal: ac.signal })
+    .then(async r => {
+      if (!r.ok) return { ok: false, status: r.status, err: "HTTP " + r.status };
+      const buf = new Uint8Array(await r.arrayBuffer());
+      if (buf.length > max) return { ok: false, status: r.status, err: "file too large (" + buf.length + " bytes)" };
+      let bin = "";
+      for (let i = 0; i < buf.length; i += 0x8000) bin += String.fromCharCode.apply(null, buf.subarray(i, i + 0x8000));
+      return { ok: true, status: r.status, mime: r.headers.get("content-type") || "", bytes: buf.length, b64: btoa(bin) };
+    })
+    .catch(e => ({ ok: false, status: 0, err: String(e && e.message || e) }))
+    .finally(() => clearTimeout(tm));
+}
+async function fetchFile(c) {
+  let res = { ok: false, status: 0, err: "url not allowed" };
+  const url = String(c.url || "");
+  if (/^https:\/\/hark\.com\/api\/files\/[A-Za-z0-9_.\/-]+$/.test(url)) {
+    res = await hbmFileFetch(url, FILE_MAX);
+    res.via = "sw";
+    if (!res.ok && (res.status === 0 || res.status === 401 || res.status === 403)) {
+      const tabs = (await chrome.tabs.query({ url: "https://hark.com/*" })).filter(t => !/sign-in|login/.test(t.url || ""));
+      for (const t of tabs.slice(0, 2)) {
+        try {
+          const [r] = await chrome.scripting.executeScript({ target: { tabId: t.id }, func: hbmFileFetch, args: [url, FILE_MAX] });
+          if (r && r.result) { res = Object.assign(r.result, { via: "tab" }); if (res.ok) break; }
+        } catch (e) { res.err = (res.err || "") + "; tab: " + String(e && e.message || e); }
+      }
+    }
+  }
+  await postReport(Object.assign(await baseBody(), { file_result: Object.assign(res, { id: c.id || "", url, at: Date.now() }) }));
 }
 // VPN status of THIS profile, read-only: who controls the proxy (Browsec sets it through chrome.proxy) and,
 // when a VPN extension holds it, the country of the public IP this profile's traffic actually leaves from.
