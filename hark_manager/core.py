@@ -2,7 +2,7 @@
 import threading
 import os
 import time
-EXT_VERSION = "1.0.28"   # must equal extension/manifest.json "version"
+EXT_VERSION = "1.0.29"   # must equal extension/manifest.json "version"
 ALERT_GRACE = 15  # an alert Hark no longer shows as waiting (live DOM) is cleared after this many seconds
 
 from PySide6.QtCore import QObject, QTimer, Signal
@@ -153,6 +153,11 @@ class Controller(QObject):
         if self.settings["usage_monitor"]:
             self.t_usage.start()
             QTimer.singleShot(3000, lambda: self.usage_check_all("monitor start"))
+        # v1.0.26 Phone Link (Settings, default OFF): the user's own phone controls this Manager; ON survives a restart
+        from .phone_backend import PhoneLink
+        self.phone = PhoneLink(self)
+        if self.settings["phone_link"]:
+            QTimer.singleShot(2500, self.phone.start)
 
     # ---------- profiles ----------
     def reload_profiles(self):
@@ -1016,6 +1021,8 @@ class Controller(QObject):
         page; no audio reaches the Manager). Logged and kept per profile for the tile / tests."""
         r = dict(r or {})
         r["t"] = time.time()
+        if r.get("phone_vid") and getattr(self, "phone", None) is not None:
+            self.phone.on_voice_result(p.tag, r)        # v1.0.26 Phone Link: a note recorded on the user's phone
         if not hasattr(self, "voice_log"):
             self.voice_log = []
         self.voice_log.append((p.tag, r))

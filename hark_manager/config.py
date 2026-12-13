@@ -6,7 +6,7 @@ import shutil
 
 APP_NAME = "HarkBrowserManager"
 APP_TITLE = "Hark Browser Manager"
-BRIDGE_PORT = 47823
+BRIDGE_PORT = int(os.environ.get("HBM_BRIDGE_PORT") or 47823)   # env override: isolated test runs only
 DEFAULT_CHAT_ID = "6938600681"
 BOT_USERNAME = "@HarkAgentAlertsPKBot"
 KEYRING_SERVICE = "HarkBrowserManager"
@@ -66,6 +66,7 @@ DEFAULTS = {
     "parallel_setup": False,      # Add Profile > Multiple profiles: OFF = one at a time, ON = parallel_count at once
     "parallel_count": 2,          # 2 (default) or 3 profiles set up at the same time when Parallel Setup is ON
     "theme": "light",             # "light" / "dark": the whole Manager UI (Settings > Theme)
+    "phone_link": False,          # v1.0.26 Phone Link (Settings): phone page + Cloudflare quick tunnel while ON
 }
 
 
@@ -297,9 +298,12 @@ _STAMP = b'const CODE_BUILD = "";'
 
 
 def stamped(fn, data):
-    """sw.js carries its own build (CODE_BUILD) so a running script reports what it really is, not what is on disk."""
+    """sw.js carries its own build (CODE_BUILD) so a running script reports what it really is, not what is on disk.
+    An isolated test run on another bridge port (HBM_BRIDGE_PORT) gets that port in sw.js + manifest.json."""
     if fn == "sw.js" and _STAMP in data:
-        return data.replace(_STAMP, b'const CODE_BUILD = "' + extension_build().encode() + b'";', 1)
+        data = data.replace(_STAMP, b'const CODE_BUILD = "' + extension_build().encode() + b'";', 1)
+    if BRIDGE_PORT != 47823 and fn in ("sw.js", "manifest.json"):
+        data = data.replace(b"47823", str(BRIDGE_PORT).encode())
     return data
 
 

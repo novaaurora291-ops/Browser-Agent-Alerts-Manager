@@ -101,13 +101,13 @@ function page(opts) {
       d.querySelector("[data-testid=message-list]").appendChild(row);
     }, 300);
   });
-  const listeners = [], msgs = [];
+  const listeners = [], msgs = [], rtl = [];
   const store = opts.store || {};
   store.hbm_bot = opts.enabled !== false;
   const pick = k => { const o = {}; (k == null ? Object.keys(store) : [].concat(k)).forEach(x => { if (store[x] !== undefined) o[x] = JSON.parse(JSON.stringify(store[x])); }); return o; };
   w.chrome = { runtime: { id: "hbmtestext", getManifest: () => ({ version: opts.ver || "1.0.28" }), lastError: null,
                           sendMessage: (m, cb) => { msgs.push(m); if (m.type === "hbm_who" && cb) setTimeout(() => cb({ tag: opts.tag || "umb001" }), 5); },
-                          onMessage: { addListener() {} } },
+                          onMessage: { addListener(f) { rtl.push(f); } } },
                storage: { local: { get: k => Promise.resolve(pick(k)), set: o => { Object.assign(store, JSON.parse(JSON.stringify(o))); return Promise.resolve(); },
                                    remove: k => { [].concat(k).forEach(x => delete store[x]); return Promise.resolve(); } },
                           onChanged: { addListener: f => listeners.push(f) } } };
@@ -133,7 +133,9 @@ function page(opts) {
   const release = async () => { q(".mic").dispatchEvent(ev("pointerup")); await sleep(30); };
   const A = k => host() && host().getAttribute(k);
   const until = async (f, ms) => { for (let i = 0; i < (ms || 3000) / 50 && !f(); i++) await sleep(50); return f(); };
-  return { w, d, mic, hark, msgs, setEnabled, host, q, hold, release, A, file, move, audio, store, until, emit };
+  // a runtime message from the bridge's service worker to this page (v1.0.26 phone notes): -> the page's answer
+  const rt = m => new Promise(res => { let done = false; for (const f of rtl) f(m, {}, x => { if (!done) { done = true; res(x); } }); setTimeout(() => { if (!done) res(undefined); }, 200); });
+  return { w, d, mic, hark, msgs, setEnabled, host, q, hold, release, A, file, move, audio, store, until, emit, rt };
 }
 
 (async () => {
@@ -655,6 +657,72 @@ function page(opts) {
   const b0m = M5.host().style.bottom;
   await userAttach(M5, "photo.png"); await sleep(600);
   ok("25 place: with chips above the box the mic sits above the chips (bottom 114px -> 194px)", b0m === "114px" && M5.host().style.bottom === "194px", [b0m, M5.host().style.bottom]);
+  // ================= v1.0.26 Phone Link: a note recorded on the phone, delivered by this page =================
+  const fakeOAC = (w, opts) => {
+    opts = opts || {};
+    w.OfflineAudioContext = class { constructor(ch, len, rate) { this.sampleRate = rate; w.__oacRate = rate; }
+      decodeAudioData(buf) {
+        w.__decoded = (w.__decoded || 0) + 1; w.__decBytes = buf.byteLength;
+        if (opts.fail) return Promise.reject(new Error("EncodingError: Unable to decode audio data"));
+        const rate = opts.rate || this.sampleRate, n = Math.round((opts.sec || 2.5) * rate);
+        const mk = k => { const f = new Float32Array(n); for (let i = 0; i < n; i++) f[i] = 0.25 * Math.sin((i + k) / 7); return f; };
+        const ch = [mk(0), mk(3)];
+        return Promise.resolve({ numberOfChannels: 2, sampleRate: rate, length: n, duration: n / rate, getChannelData: c => ch[c] });
+      } };
+  };
+  const phoneMsg = (o) => Object.assign({ type: "hbm_phone_voice", vid: "abcdef0123456789", mime: "audio/webm", url: "https://hark.com/chat", tag: "umb001", title: "Chat",
+    b64: Buffer.from([0x1a, 0x45, 0xdf, 0xa3, 1, 2, 3, 4, 5, 6, 7, 8]).toString("base64") }, o || {});
+  const phRes = P => P.msgs.filter(m => m.type === "voice_result" && m.result && m.result.phone_vid);
+  const PH = page({ before: w => { fakeEnc(w); fakeOAC(w); }, enabled: false }); await sleep(80);
+  const ack = await PH.rt(phoneMsg());
+  ok("phone: the page takes the note at once ({accepted})", ack && ack.accepted === true, ack);
+  await PH.until(() => phRes(PH).length > 0, 8000);
+  const p1 = PH.hark.posts[0] || {}, r1 = (phRes(PH)[0] || {}).result || {};
+  const pb = p1.file ? new Uint8Array(await new Promise(r => { const fr = new PH.w.FileReader(); fr.onload = () => r(fr.result); fr.readAsArrayBuffer(p1.file); })) : new Uint8Array(0);
+  ok("phone: empty box -> decoded at 16 kHz, ONE Opus .ogg 'voice-note-phabcdef0123456789-1.ogg' posted (auto-send), even with the tile mic OFF",
+     PH.w.__oacRate === 16000 && PH.w.__decBytes === 12 && PH.hark.posts.length === 1 && p1.name === "voice-note-phabcdef0123456789-1.ogg" && p1.type === "audio/ogg"
+     && String.fromCharCode.apply(null, Array.from(pb.slice(0, 4))) === "OggS", [p1.name, p1.type, PH.hark.posts.length, PH.w.__oacRate]);
+  ok("phone: voice_result {ok, phone_vid, msgId, dur 2.5 s, tag, url} reported for the Manager", r1.ok && r1.phone_vid === "abcdef0123456789" && r1.msgId === "m1" && Math.abs(r1.dur - 2.5) < 0.01
+     && r1.tag === "umb001" && r1.url === "https://hark.com/chat" && !r1.attached, r1);
+  await PH.rt(phoneMsg()); await sleep(600);
+  await PH.until(() => phRes(PH).length > 1, 4000);
+  const r2 = (phRes(PH)[1] || {}).result || {};
+  ok("phone: the same note handed over again (retry) -> found in the chat, NOT posted twice", PH.hark.posts.length === 1 && r2.ok && r2.already, [PH.hark.posts.length, r2]);
+  ok("phone: the tile's own voice UI untouched (idle, nothing saved)", (PH.A("data-state") || "idle") === "idle" && !Object.keys(PH.store).some(k => k.startsWith("hbmvn:")), [PH.A("data-state"), Object.keys(PH.store)]);
+  // typed text in Hark's box -> attach only, then the user's own Send posts it
+  const PT = page({ before: w => { fakeEnc(w); fakeOAC(w); }, textEnablesSend: true }); await sleep(80);
+  PT.d.querySelector("textarea").value = "my own text"; PT.hark.drawBox();
+  await PT.rt(phoneMsg({ vid: "0123456789abcdef" }));
+  await PT.until(() => phRes(PT).length > 0, 8000);
+  const ra = (phRes(PT)[0] || {}).result || {};
+  ok("phone: box has typed text -> note ATTACHED next to it, nothing posted, result attached", ra.ok && ra.attached && PT.hark.posts.length === 0 && PT.hark.box.length === 1
+     && PT.hark.box[0].name === "voice-note-ph0123456789abcdef-1.ogg" && PT.d.querySelector("textarea").value === "my own text", [ra, PT.hark.box.map(f => f.name)]);
+  PT.d.getElementById("sendb").click();
+  await PT.until(() => phRes(PT).length > 1, 6000);
+  const rp = (phRes(PT)[1] || {}).result || {};
+  ok("phone: the user's own Send posts it -> result posted (msg id) for the phone", PT.hark.posts.length === 1 && rp.ok && rp.posted && rp.msgId === "m1" && rp.phone_vid === "0123456789abcdef", rp);
+  // errors: another chat, another profile, a recording that cannot be decoded, an empty one
+  const PE = page({ before: w => { fakeEnc(w); fakeOAC(w); } }); await sleep(80);
+  await PE.rt(phoneMsg({ vid: "1111111111111111", url: "https://hark.com/project/p1/c" }));
+  await PE.until(() => phRes(PE).length > 0, 4000);
+  ok("phone error: recorded for another chat -> 'Chat changed', nothing posted", /^Chat changed/.test(((phRes(PE)[0] || {}).result || {}).err || "") && PE.hark.posts.length === 0, phRes(PE)[0]);
+  await PE.rt(phoneMsg({ vid: "2222222222222222", tag: "uma001" }));
+  await PE.until(() => phRes(PE).length > 1, 4000);
+  ok("phone error: another profile's note -> 'Profile changed', nothing posted", /^Profile changed/.test(((phRes(PE)[1] || {}).result || {}).err || "") && PE.hark.posts.length === 0, phRes(PE)[1]);
+  const PD = page({ before: w => { fakeEnc(w); fakeOAC(w, { fail: true }); } }); await sleep(80);
+  await PD.rt(phoneMsg({ vid: "3333333333333333" }));
+  await PD.until(() => phRes(PD).length > 0, 4000);
+  ok("phone error: undecodable recording -> 'Could not read the phone recording (audio/webm)'", /^Could not read the phone recording \(audio\/webm\)/.test(((phRes(PD)[0] || {}).result || {}).err || "") && PD.hark.posts.length === 0, phRes(PD)[0]);
+  const PZ = page({ before: w => { fakeEnc(w); fakeOAC(w, { sec: 0.1 }); } }); await sleep(80);
+  await PZ.rt(phoneMsg({ vid: "4444444444444444" }));
+  await PZ.until(() => phRes(PZ).length > 0, 4000);
+  ok("phone error: 0.1 s recording -> 'empty', nothing posted", /empty/.test(((phRes(PZ)[0] || {}).result || {}).err || "") && PZ.hark.posts.length === 0, phRes(PZ)[0]);
+  const PV = page({ before: w => { fakeEnc(w); fakeOAC(w); } }); await sleep(80);
+  await PV.rt(phoneMsg({ vid: "not-a-vid" })); await sleep(400);
+  ok("phone: a malformed note id is ignored (nothing decoded / posted)", !PV.w.__decoded && PV.hark.posts.length === 0);
+  const pc = PV.w.__hbmPhonePcm([new PV.w.Float32Array(48000).fill(0.5), new PV.w.Float32Array(48000).fill(-0.5)], 48000);
+  const pc2 = PV.w.__hbmPhonePcm([new PV.w.Float32Array(16000).fill(0.5)], 16000);
+  ok("phone pcm: 2 channels mixed to mono, 48 kHz -> 16 kHz (16000 samples), 16 kHz mono kept 1:1", pc.length === 16000 && pc[100] === 0 && pc2.length === 16000 && Math.abs(pc2[5] - 0.5 * 0x7fff) <= 1, [pc.length, pc[100], pc2.length, pc2[5]]);
   const pass = out.filter(x => x.startsWith("PASS")).length, fail = out.length - pass;
   console.log(out.join("\n"));
   console.log(`\n${pass}/${out.length} PASS, ${fail} FAIL`);

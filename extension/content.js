@@ -315,6 +315,9 @@
     if (msg && msg.type === "hbm_ping") { send({ ver: HBM_VER, inst: HBM_INST }); return; }
     if (msg && msg.type === "rescan") { last = ""; tick(true); send({ ok: true }); return; }
     if (msg && msg.type === "hbm_send") { hbmSend(msg).then(send).catch(e => send({ status: "unconfirmed", reason: "error: " + e })); return true; }
+    // v1.0.26 Phone Link: a voice note recorded on the user's phone for THIS profile + chat (the page reports the
+    // result itself with voice_result.phone_vid; the answer here only says it was taken)
+    if (msg && msg.type === "hbm_phone_voice") { vnPhone(msg).catch(e => vnPhoneResult(msg, { ok: false, err: "Phone note failed: " + String((e && e.message) || e).slice(0, 100) })); send({ accepted: true, ver: HBM_VER }); return; }
     if (msg && msg.type === "dump") {
       const ids = {}; document.querySelectorAll("[data-testid]").forEach(e => { const k = e.getAttribute("data-testid"); ids[k] = (ids[k] || 0) + 1; });
       const ml = document.querySelector("[data-testid=message-list]");
@@ -1460,6 +1463,79 @@
         bytes: r.bytes || 0, wav_bytes: wav.blob.size, enc_err: vnEncErr,
         tag: d.tag, url: d.url, key: d.key, dur: d.dur, segs: d.segs, send_key: key, at: Date.now() } });
     } catch (e) {}
+  }
+  // ---- v1.0.26 Phone Link: a note recorded on the user's phone (webm/opus from Android Chrome, mp4/aac from iOS) ----
+  // decoded by this page (OfflineAudioContext at 16 kHz), encoded with the same Opus encoder as a tile note (WAV
+  // fallback) and delivered by vnDeliver: auto-send into an empty box, attach-only next to the user's text / files,
+  // never twice (voice-note-ph<vid>-1.* is looked for in the chat first), confirmed by the posted message.
+  const vnPhoneBusy = {};
+  function vnPhoneResult(m, o) {
+    try { chrome.runtime.sendMessage({ type: "voice_result", result: Object.assign({ phone: true, phone_vid: String(m.vid || ""), tag: m.tag || "", url: String(m.url || "").split("#")[0], segs: 1, at: Date.now() }, o) }); } catch (e) {}
+  }
+  // float channels at any rate -> mono Int16 at 16 kHz (pure, unit tested)
+  window.__hbmPhonePcm = function (chans, rate) {
+    const n = chans.length ? chans[0].length : 0, mono = new Float32Array(n);
+    for (let i = 0; i < n; i++) { let x = 0; for (const c of chans) x += c[i]; mono[i] = x / chans.length; }
+    return window.__hbmVoiceResample([mono], rate || VN_RATE, VN_RATE);
+  };
+  window.__hbmB64Bytes = function (b64) {
+    const s = atob(b64 || ""), u = new Uint8Array(s.length);
+    for (let i = 0; i < s.length; i++) u[i] = s.charCodeAt(i);
+    return u;
+  };
+  async function vnPhoneDecode(b64, mime) {
+    const u = window.__hbmB64Bytes(b64);
+    if (!u.length) throw new Error("empty upload");
+    const ctx = new OfflineAudioContext(1, 1, VN_RATE);
+    const ab = await ctx.decodeAudioData(u.buffer.slice(0));
+    const chans = []; for (let c = 0; c < ab.numberOfChannels; c++) chans.push(ab.getChannelData(c));
+    const pcm = window.__hbmPhonePcm(chans, ab.sampleRate);
+    return { pcm, dur: pcm.length / VN_RATE, rate: ab.sampleRate, mime };
+  }
+  function vnPhoneWatch(m, name) {
+    // attach-only: the user posts it with Hark's own Send; report it once it shows up in the chat (or was taken out)
+    const t0 = Date.now(); let gone = 0;
+    const id = setInterval(() => {
+      if (hbmDead || Date.now() - t0 > 900000) return clearInterval(id);
+      const e = vnInChat(name);
+      if (e) { clearInterval(id); return vnPhoneResult(m, { ok: true, posted: true, name, msgId: e.getAttribute("data-message-id") || "" }); }
+      const sc = vnBoxScope();
+      if (sc && vnBoxChips(sc).includes(name)) { gone = 0; return; }
+      if (!gone) { gone = Date.now(); return; }
+      if (Date.now() - gone > 10000) { clearInterval(id); vnPhoneResult(m, { ok: false, err: "The voice note was taken out of Hark's message box (not posted)", name }); }
+    }, 1000);
+  }
+  async function vnPhone(m) {
+    const vid = String(m.vid || "");
+    if (!/^[a-f0-9]{8,32}$/.test(vid) || vnPhoneBusy[vid]) return;
+    vnPhoneBusy[vid] = Date.now();
+    try {
+      // a tile note being sent in this tab right now goes first (one upload at a time in Hark's box)
+      for (let i = 0; i < 240 && Object.keys(window.__hbmVoiceSending || {}).length; i++) await vnWait(500);
+      let dec;
+      try { dec = await vnPhoneDecode(m.b64, m.mime); }
+      catch (e) { return vnPhoneResult(m, { ok: false, err: "Could not read the phone recording (" + (m.mime || "?") + "): " + String((e && e.message) || e).slice(0, 80) }); }
+      if (!(dec.dur >= VN_MIN_SEG)) return vnPhoneResult(m, { ok: false, err: "The phone recording is empty (" + dec.dur.toFixed(1) + " s)" });
+      if (dec.dur > VN_MAX_S + 2) return vnPhoneResult(m, { ok: false, err: "The phone recording is too long (" + Math.round(dec.dur) + " s, max " + VN_MAX_S + " s)" });
+      const d = { id: "ph" + vid, segs: 1, url: String(m.url || "").split("#")[0], tag: m.tag || "", title: m.title || "", dur: dec.dur, key: "" };
+      const base = "voice-note-" + d.id + "-1", key = d.id + ".1", files = [];
+      let encErr = "";
+      if (vnOpusOk !== false && !window.__hbmVoiceNoOpus) {
+        try { files.push({ blob: await vnEncodeOpus([dec.pcm]), name: base + ".ogg", type: "audio/ogg", ext: "ogg" }); }
+        catch (e) { encErr = String((e && e.message) || e).slice(0, 80); }
+      }
+      const wav = new Blob([window.__hbmVoiceWav([dec.pcm], VN_RATE)], { type: "audio/wav" });
+      files.push({ blob: wav, name: base + ".wav", type: "audio/wav", ext: "wav" });
+      window.__hbmVoiceSending = Object.assign(window.__hbmVoiceSending || {}, { [key]: Date.now() });
+      let r;
+      try { r = await vnDeliver(d, key, files); }
+      catch (e) { r = { ok: false, err: "Send failed: " + String((e && e.message) || e).slice(0, 80) }; }
+      finally { delete window.__hbmVoiceSending[key]; vnSendSub = ""; vnRender(); }
+      window.__hbmPhoneLast = { vid, r, dur: dec.dur, rate: dec.rate, at: Date.now() };
+      vnPhoneResult(m, { ok: !!r.ok, err: r.err || "", msgId: r.msgId || "", name: r.name || "", already: !!r.already, attached: !!r.attached,
+        others: r.others || 0, text: !!r.text, warn: r.warn || "", bytes: r.bytes || 0, wav_bytes: wav.size, enc_err: encErr, dur: dec.dur, src_rate: dec.rate });
+      if (r.ok && r.attached && r.name) vnPhoneWatch(m, r.name);
+    } finally { delete vnPhoneBusy[vid]; }
   }
   window.__hbmVoice = function () { return { enabled: vnEnabled, st: vnS.st, draft: vnS.draft, err: vnS.err, tag: vnTag, attached: vnS.attached, samples: vnPcm.reduce((x, c) => x + c.length, 0) }; };
   window.__hbmVoiceSet = function (on) { vnEnabled = !!on; return vnRender(); };     // test hook

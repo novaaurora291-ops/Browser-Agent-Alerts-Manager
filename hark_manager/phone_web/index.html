@@ -1,0 +1,352 @@
+<!doctype html>
+<html lang="ur-Latn">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0f1216">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Hark Manager">
+<meta name="referrer" content="no-referrer">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/icon-192.png">
+<link rel="apple-touch-icon" href="/icon-192.png">
+<title>Hark Manager</title>
+<style>
+:root{--bg:#0f1216;--card:#1a1f27;--card2:#222935;--line:#2e3644;--text:#f2f4f8;--dim:#b6bdc9;--lime:#9BE15D;--lime2:#b4f07a;--red:#ef4444;--amber:#ffd37a}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;background:var(--bg);color:var(--text);font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;font-size:20px;line-height:1.35}
+body{padding:calc(10px + env(safe-area-inset-top)) 12px calc(18px + env(safe-area-inset-bottom))}
+header{display:flex;align-items:center;justify-content:space-between;margin:4px 4px 12px}
+h1{font-size:30px;margin:0;font-weight:800;letter-spacing:.2px}
+.live{font-size:20px;font-weight:700;color:var(--lime);display:flex;align-items:center;gap:8px}
+.live .dot{width:14px;height:14px;border-radius:50%;background:var(--lime);box-shadow:0 0 10px var(--lime)}
+.live.off{color:#9aa3b2}.live.off .dot{background:#6b7280;box-shadow:none}
+.tiles{display:flex;gap:10px;overflow-x:auto;padding:4px 2px 10px;scroll-snap-type:x proximity}
+.tile{flex:0 0 auto;min-width:132px;max-width:220px;background:var(--card);border:3px solid var(--line);border-radius:18px;padding:10px 12px;
+ color:var(--text);text-align:left;font:inherit;scroll-snap-align:start;cursor:pointer}
+.tile.sel{border-color:var(--lime);box-shadow:0 0 0 2px rgba(155,225,93,.25)}
+.tile .nm{font-size:21px;font-weight:800;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pill{display:inline-block;margin-top:6px;border-radius:12px;padding:3px 10px;font-size:16px;font-weight:800;white-space:nowrap}
+.card{background:var(--card);border:1px solid var(--line);border-radius:20px;padding:12px;margin-bottom:12px}
+.ptitle{display:flex;justify-content:space-between;align-items:baseline;gap:8px;margin:2px 4px 8px}
+.ptitle b{font-size:24px}.ptitle span{font-size:16px;color:var(--dim);text-align:right;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.view{position:relative;background:#0b0e12;border-radius:14px;overflow:hidden;min-height:220px}
+.view img{display:block;width:100%;height:auto}
+.ph{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:18px;
+ background:#151a21;color:var(--text);font-size:24px;font-weight:800;gap:8px}
+.ph small{font-size:18px;font-weight:600;color:var(--dim)}
+.ph[hidden]{display:none}
+.age{position:absolute;right:8px;bottom:8px;background:rgba(0,0,0,.6);color:var(--dim);font-size:14px;padding:2px 8px;border-radius:8px}
+button{font:inherit}
+.big{width:100%;min-height:84px;border:0;border-radius:22px;background:var(--lime);color:#0b1a07;font-size:28px;font-weight:900;
+ display:flex;align-items:center;justify-content:center;gap:12px;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
+.big.rec{background:var(--red);color:#fff;animation:ring 1.2s ease-out infinite}
+@keyframes ring{0%{box-shadow:0 0 0 0 rgba(239,68,68,.6)}100%{box-shadow:0 0 0 18px rgba(239,68,68,0)}}
+.row{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:10px}
+.btn{min-height:68px;border-radius:18px;border:2px solid var(--line);background:var(--card2);color:var(--text);font-size:22px;font-weight:800;
+ display:flex;align-items:center;justify-content:center;gap:8px;padding:6px}
+.btn.go{background:var(--lime);color:#0b1a07;border-color:var(--lime)}
+.btn:disabled{opacity:.45}
+.draft{margin-top:10px;font-size:19px;color:var(--dim);text-align:center;min-height:26px}
+.msg{margin-top:12px;border-radius:16px;padding:12px 14px;font-size:21px;font-weight:700;background:var(--card2);border:1px solid var(--line);min-height:56px}
+.msg.ok{background:rgba(34,197,94,.18);border-color:#22c55e;color:#bbf7d0}
+.msg.err{background:rgba(127,29,29,.55);border-color:var(--red);color:#fecaca}
+.msg.info{color:var(--text)}
+.msg:empty{display:none}
+.login{max-width:440px;margin:30px auto 0;text-align:center}
+.login p{font-size:22px;color:var(--dim)}
+.login input{width:100%;font-size:44px;letter-spacing:14px;text-align:center;padding:14px;border-radius:18px;border:3px solid var(--line);
+ background:#0b0e12;color:var(--text);margin:10px 0 16px;font-weight:800}
+.login input:focus{outline:none;border-color:var(--lime)}
+.empty{font-size:22px;color:var(--dim);padding:22px 8px;text-align:center}
+footer{display:flex;justify-content:space-between;align-items:center;margin-top:16px;color:#7d8696;font-size:15px}
+footer button{background:none;border:1px solid var(--line);color:var(--dim);border-radius:12px;padding:8px 14px;font-size:16px}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<header><h1>Hark Manager</h1><div id="live" class="live off"><span class="dot"></span><span id="liveT">…</span></div></header>
+
+<section id="login" class="login" hidden>
+  <p>PC par Settings → Phone Link mein jo PIN hai, woh dalein</p>
+  <input id="pin" type="tel" inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="[0-9]*" placeholder="••••••" aria-label="PIN">
+  <button id="loginB" class="big" type="button">Kholein</button>
+  <div id="loginMsg" class="msg"></div>
+</section>
+
+<main id="app" hidden>
+  <div id="tiles" class="tiles" role="tablist" aria-label="Multi-View tiles"></div>
+  <div id="empty" class="empty" hidden>PC par Live Multi-View kholein — tiles yahan nazar aayengi.</div>
+  <div class="card" id="pv">
+    <div class="ptitle"><b id="pvName">—</b><span id="pvChat"></span></div>
+    <div class="view"><img id="frame" alt="Tile ki live tasveer"><div id="ph" class="ph"><span id="phT">Tile chunein</span><small id="phS"></small></div><span id="age" class="age" hidden></span></div>
+  </div>
+  <button id="mic" class="big" type="button" aria-label="Daba kar bolein">🎤 <span id="micT">Daba kar bolein</span></button>
+  <div id="draft" class="draft"></div>
+  <div class="row">
+    <button id="play" class="btn" type="button" disabled>▶ Suno</button>
+    <button id="send" class="btn" type="button" disabled>✈ Send</button>
+  </div>
+  <div class="row">
+    <button id="focus" class="btn" type="button">🔍 PC par Focus</button>
+    <button id="usage" class="btn" type="button">🔄 Usage check</button>
+  </div>
+  <div id="msg" class="msg" role="status" aria-live="polite"></div>
+  <footer><span id="ver"></span><button id="logout" type="button">Logout</button></footer>
+</main>
+
+<script>
+"use strict";
+const $ = s => document.querySelector(s);
+const S = { tiles: [], sel: localStorage.getItem("hbm_sel") || "", draft: null, rec: null, holding: false, stream: null,
+            frameT: 0, frameUrl: "", lastFrame: 0, polls: 0, authed: false, usageWait: null };
+function say(text, kind) { const m = $("#msg"); m.textContent = text || ""; m.className = "msg " + (kind || "info"); }
+function setLive(on, t) { $("#live").classList.toggle("off", !on); $("#liveT").textContent = t || (on ? "Live" : "Offline"); }
+async function api(path, opt) {
+  opt = Object.assign({ credentials: "same-origin", cache: "no-store" }, opt || {});
+  opt.headers = Object.assign({ "X-HBM-Phone": "1" }, opt.headers || {});
+  let r;
+  try { r = await fetch(path, opt); } catch (e) { setLive(false); throw e; }
+  if (r.status === 401 && path !== "/api/login") { showLogin(); throw new Error("auth"); }
+  setLive(true);
+  return r;
+}
+const post = (path, obj) => api(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(obj || {}) }).then(r => r.json());
+
+// ---------- login ----------
+function showLogin(m) {
+  S.authed = false; $("#app").hidden = true; $("#login").hidden = false; setLive(false, "PIN");
+  if (m) { $("#loginMsg").textContent = m; $("#loginMsg").className = "msg err"; }
+  setTimeout(() => $("#pin").focus(), 100);
+}
+async function login() {
+  const pin = $("#pin").value.replace(/\D/g, "");
+  if (pin.length !== 6) { $("#loginMsg").textContent = "6 number ka PIN dalein"; $("#loginMsg").className = "msg err"; return; }
+  $("#loginB").disabled = true;
+  try {
+    const r = await api("/api/login", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ pin }) });
+    const j = await r.json().catch(() => ({}));
+    if (r.ok && j.ok) { $("#pin").value = ""; $("#loginMsg").textContent = ""; start(); }
+    else { $("#loginMsg").textContent = j.msg || "Ghalat PIN"; $("#loginMsg").className = "msg err"; $("#pin").select(); }
+  } catch (e) { $("#loginMsg").textContent = "PC se rabta nahi hua"; $("#loginMsg").className = "msg err"; }
+  $("#loginB").disabled = false;
+}
+$("#loginB").onclick = login;
+$("#pin").addEventListener("keydown", e => { if (e.key === "Enter") login(); });
+$("#pin").addEventListener("input", e => { const v = e.target.value.replace(/\D/g, "").slice(0, 6); e.target.value = v; if (v.length === 6) login(); });
+
+// ---------- tiles ----------
+function tileById(id) { return S.tiles.find(t => t.id === id); }
+function renderTiles() {
+  const box = $("#tiles"); box.innerHTML = "";
+  $("#empty").hidden = S.tiles.length > 0;
+  if (S.tiles.length && !tileById(S.sel)) S.sel = S.tiles[0].id;
+  for (const t of S.tiles) {
+    const b = document.createElement("button");
+    b.type = "button"; b.className = "tile" + (t.id === S.sel ? " sel" : ""); b.setAttribute("role", "tab"); b.setAttribute("aria-selected", t.id === S.sel);
+    b.dataset.id = t.id;
+    const nm = document.createElement("div"); nm.className = "nm"; nm.textContent = t.name;
+    const pl = document.createElement("span"); pl.className = "pill"; pl.textContent = t.usage.text;
+    pl.style.background = t.usage.bg; pl.style.color = t.usage.fg; pl.dataset.level = t.usage.level;
+    b.append(nm, pl);
+    b.onclick = () => { S.sel = t.id; localStorage.setItem("hbm_sel", t.id); S.lastFrame = 0; renderTiles(); frameNow(); };
+    box.append(b);
+  }
+  const cur = tileById(S.sel);
+  $("#pvName").textContent = cur ? cur.name : "—";
+  $("#pvChat").textContent = cur && cur.usage ? cur.usage.text : "";
+  ["#focus", "#usage", "#mic"].forEach(s => $(s).disabled = !cur);
+  if (!cur) placeholder(S.tiles.length ? "Tile chunein" : "Koi tile khuli nahi", S.tiles.length ? "" : "PC par Live Multi-View kholein");
+}
+async function loadTiles() {
+  try {
+    const j = await api("/api/tiles").then(r => r.json());
+    S.tiles = j.tiles || []; $("#ver").textContent = j.version ? "v" + j.version : "";
+    renderTiles();
+    if (S.usageWait) {
+      const t = tileById(S.usageWait.id);
+      if (t && t.checked > S.usageWait.before) { say("Usage update ✓ " + t.name + ": " + t.usage.text, "ok"); S.usageWait = null; }
+      else if (Date.now() - S.usageWait.t0 > 40000) { say("Usage ka jawab 40 s mein nahi aaya — dobara koshish karein", "err"); S.usageWait = null; }
+    }
+  } catch (e) { if (String(e.message) !== "auth") setLive(false); }
+}
+
+// ---------- live preview (only while this page is visible) ----------
+function placeholder(t, s) { $("#ph").hidden = false; $("#phT").textContent = t; $("#phS").textContent = s || ""; }
+async function frameNow() {
+  clearTimeout(S.frameT);
+  if (document.hidden || !S.authed) return;
+  const id = S.sel;
+  if (id && tileById(id)) {
+    try {
+      const r = await api("/api/frame?tile=" + encodeURIComponent(id) + "&t=" + Date.now());
+      if (id === S.sel) {
+        if ((r.headers.get("Content-Type") || "").startsWith("image/jpeg")) {
+          const b = await r.blob(); const u = URL.createObjectURL(b);
+          const img = $("#frame");
+          img.onload = () => { if (S.frameUrl) URL.revokeObjectURL(S.frameUrl); S.frameUrl = u; };
+          img.src = u; $("#ph").hidden = true; S.lastFrame = Date.now();
+          $("#age").hidden = true;
+        } else {
+          const j = await r.json().catch(() => ({}));
+          placeholder("Tile hidden", j.why || "");
+        }
+      }
+    } catch (e) {}
+  }
+  S.frameT = setTimeout(frameNow, 1200);
+}
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) { clearTimeout(S.frameT); releaseMic(); }
+  else if (S.authed) { loadTiles(); frameNow(); }
+});
+
+// ---------- voice: hold to record ----------
+function fmt(s) { s = Math.max(0, Math.round(s)); return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0"); }
+function pickMime() {
+  if (!window.MediaRecorder) return null;
+  for (const m of ["audio/webm;codecs=opus", "audio/webm", "audio/mp4;codecs=mp4a.40.2", "audio/mp4", "audio/aac"])
+    if (MediaRecorder.isTypeSupported && MediaRecorder.isTypeSupported(m)) return m;
+  return "";
+}
+function releaseMic() { if (S.rec) stopRec(); if (S.stream) { S.stream.getTracks().forEach(t => t.stop()); S.stream = null; } }
+async function getMic() {
+  if (S.stream && S.stream.active) return S.stream;
+  S.stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+  return S.stream;
+}
+function micUi() {
+  const b = $("#mic");
+  b.classList.toggle("rec", !!S.rec);
+  $("#micT").textContent = S.rec ? "Recording " + fmt((Date.now() - S.rec.t0) / 1000) + " — chhorein" : "Daba kar bolein";
+}
+async function startRec(e) {
+  if (e) { e.preventDefault(); try { e.target.setPointerCapture(e.pointerId); } catch (x) {} }
+  if (S.rec || S.holding) return;
+  if (S.draft && S.draft.busy) return say("Pehla note abhi ja raha hai…", "info");
+  const tile = S.sel, t = tileById(tile);
+  if (!t) return say("Pehle upar se tile chunein", "err");
+  if (!navigator.mediaDevices || !window.isSecureContext) return say("Mic sirf https link par chalta hai (QR wala link kholein)", "err");
+  const mime = pickMime();
+  if (mime === null) return say("Is browser mein recording nahi ho sakti (Chrome / Safari istemal karein)", "err");
+  S.holding = true;
+  let stream;
+  try { stream = await getMic(); }
+  catch (x) { S.holding = false; return say("Mic ki ijazat nahi mili (" + (x.name || x) + "). Browser settings mein Microphone Allow karein.", "err"); }
+  if (!S.holding) return say("Mic tayyar ✓ — ab button daba kar rakhein aur bolein", "ok");
+  let b;
+  try { b = await post("/api/voice/begin", { tile }); }
+  catch (x) { S.holding = false; return say("PC se rabta nahi hua", "err"); }
+  if (!b.ok) { S.holding = false; return say(b.err || "Recording shuru nahi hui", "err"); }
+  if (!S.holding) return say("Bohat chhoti recording — button daba kar rakhein aur bolein", "err");
+  const chunks = [];
+  let mr;
+  try { mr = new MediaRecorder(stream, mime ? { mimeType: mime, audioBitsPerSecond: 32000 } : undefined); }
+  catch (x) { S.holding = false; return say("Recorder start nahi hua: " + (x.message || x), "err"); }
+  mr.ondataavailable = ev => { if (ev.data && ev.data.size) chunks.push(ev.data); };
+  S.rec = { mr, chunks, tile, vid: b.vid, name: b.name, title: b.title, t0: Date.now(), iv: setInterval(micUi, 250) };
+  if (S.draft) { try { URL.revokeObjectURL(S.draft.url); } catch (x) {} S.draft = null; renderDraft(); }
+  mr.start(250);
+  micUi();
+  say("Recording: " + b.name + (b.title ? " · " + b.title : ""), "info");
+  if (navigator.vibrate) navigator.vibrate(30);
+}
+function stopRec() {
+  S.holding = false;
+  const r = S.rec; if (!r) return;
+  S.rec = null; clearInterval(r.iv); micUi();
+  const dur = (Date.now() - r.t0) / 1000;
+  r.mr.onstop = () => {
+    const blob = new Blob(r.chunks, { type: (r.mr.mimeType || "audio/webm").split(";")[0] });
+    if (dur < 0.6 || !blob.size) return say("Bohat chhoti recording — button daba kar rakhein aur bolein", "err");
+    S.draft = { blob, url: URL.createObjectURL(blob), vid: r.vid, tile: r.tile, name: r.name, title: r.title, dur, sent: false, busy: false };
+    renderDraft();
+    say("Draft tayyar (Paused): ▶ Suno ya ✈ Send", "info");
+  };
+  try { r.mr.stop(); } catch (x) {}
+}
+function renderDraft() {
+  const d = S.draft;
+  $("#draft").textContent = d ? ("Draft " + fmt(d.dur) + " · " + (d.blob.size / 1048576).toFixed(2) + " MB → " + d.name + (d.title ? " · " + d.title : "") + (d.sent ? " · bheja ja chuka" : "")) : "";
+  $("#play").disabled = !d;
+  $("#send").disabled = !d || d.busy || d.sent;
+  $("#send").classList.toggle("go", !!d && !d.busy && !d.sent);
+}
+const mic = $("#mic");
+mic.addEventListener("pointerdown", startRec);
+["pointerup", "pointercancel", "lostpointercapture"].forEach(ev => mic.addEventListener(ev, () => stopRec()));
+mic.addEventListener("contextmenu", e => e.preventDefault());
+
+let player = null;
+$("#play").onclick = () => {
+  const d = S.draft; if (!d) return;
+  if (player && !player.paused) { player.pause(); $("#play").textContent = "▶ Suno"; return; }
+  player = new Audio(d.url);
+  player.onended = () => { $("#play").textContent = "▶ Suno"; };
+  player.play().then(() => { $("#play").textContent = "⏸ Roko"; }).catch(x => say("Play nahi hua: " + (x.message || x), "err"));
+};
+
+function upload(d) {
+  return new Promise((res, rej) => {
+    const x = new XMLHttpRequest();
+    x.open("POST", "/api/voice/upload?vid=" + encodeURIComponent(d.vid));
+    x.setRequestHeader("X-HBM-Phone", "1");
+    x.setRequestHeader("Content-Type", d.blob.type || "application/octet-stream");
+    x.upload.onprogress = e => { if (e.lengthComputable) say("Uploading… " + Math.round(100 * e.loaded / e.total) + "%", "info"); };
+    x.onload = () => { if (x.status === 401) { showLogin(); return rej(new Error("auth")); } try { res(JSON.parse(x.responseText)); } catch (e) { rej(e); } };
+    x.onerror = () => rej(new Error("network"));
+    x.send(d.blob);
+  });
+}
+async function send() {
+  const d = S.draft;
+  if (!d || d.busy) return;
+  if (d.sent) return say("Yeh note pehle hi bheja ja chuka", "ok");
+  d.busy = true; renderDraft();
+  say("Uploading…", "info");
+  let j;
+  try { j = await upload(d); }
+  catch (e) { d.busy = false; renderDraft(); return say("Upload nahi hua (" + e.message + "). Draft mehfooz hai — Send dobara dabayein.", "err"); }
+  const t0 = Date.now();
+  while (true) {
+    if (j.state === "sent") { d.sent = true; d.busy = false; renderDraft(); return say(j.msg || "Bheja gaya ✓", "ok"); }
+    if (j.state === "attached") { d.sent = true; say(j.msg, "ok"); renderDraft(); }
+    if (j.state === "error" || j.ok === false) { d.busy = false; renderDraft(); return say(j.err || j.msg || "Nahi gaya", "err"); }
+    if (j.state !== "attached") say(j.msg || "Bheja ja raha hai…", "info");
+    if (Date.now() - t0 > (j.state === "attached" ? 900000 : 480000)) { d.busy = false; renderDraft(); return; }
+    await new Promise(r => setTimeout(r, 1000));
+    try { j = await api("/api/voice/status?vid=" + encodeURIComponent(d.vid)).then(r => r.json()); } catch (e) { if (e.message === "auth") return; }
+  }
+}
+$("#send").onclick = send;
+
+$("#focus").onclick = async () => {
+  const t = tileById(S.sel); if (!t) return;
+  say("PC par focus…", "info");
+  try { const j = await post("/api/focus", { tile: t.id }); say(j.ok ? (j.msg || "Focus ✓") : (j.err || "Focus nahi hua"), j.ok ? "ok" : "err"); } catch (e) {}
+};
+$("#usage").onclick = async () => {
+  const t = tileById(S.sel); if (!t) return;
+  say("Usage check bheja ja raha hai…", "info");
+  try {
+    const j = await post("/api/usage", { tile: t.id });
+    if (!j.ok) return say(j.err || "Usage check nahi hua", "err");
+    S.usageWait = { id: t.id, before: t.checked || 0, t0: Date.now() };
+    say(j.msg || "Usage check bheja…", "info");
+  } catch (e) {}
+};
+$("#logout").onclick = async () => { try { await post("/api/logout", {}); } catch (e) {} showLogin(); };
+
+let started = false;
+function start() {
+  S.authed = true; $("#login").hidden = true; $("#app").hidden = false;
+  loadTiles().then(frameNow);
+  if (!started) { started = true; setInterval(() => { if (!document.hidden && S.authed) loadTiles(); }, 3000); }
+}
+api("/api/tiles").then(r => { if (r.ok) start(); }).catch(() => {});
+if ("serviceWorker" in navigator && window.isSecureContext) navigator.serviceWorker.register("/sw.js").catch(() => {});
+</script>
+</body>
+</html>

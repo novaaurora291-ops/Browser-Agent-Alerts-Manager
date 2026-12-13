@@ -218,6 +218,27 @@ async function sendText(c) {
   if (!r || r.err) return finish("unconfirmed", "no answer from the tab: " + ((r && r.err) || "none"));
   return finish(r.status || "unconfirmed", r.reason || "", { via: r.via || "", msgId: r.msgId || "" });
 }
+// v1.0.26 Phone Link: a voice note the user recorded on his phone for THIS profile's chat. Handed once (dispatch ID)
+// to the Hark tab showing exactly that chat; the page converts + delivers it and reports voice_result.phone_vid.
+async function phoneVoice(c) {
+  const fail = async err => postReport(Object.assign(await baseBody(), { voice_result: { ok: false, err, phone: true, phone_vid: c.vid || "", tag: c.tag || "", url: c.url || "", at: Date.now() } }));
+  if (!c.dispatch_id || !c.vid) return;
+  if (await seenDispatch(c.dispatch_id)) return;           // the same hand-over never runs twice
+  await markDispatch(c.dispatch_id);
+  if (c.expires_ms && Date.now() > c.expires_ms) return fail("Expired: the profile took the note too late, nothing sent");
+  const want = String(c.url || "").split("#")[0];
+  const tabs = await chrome.tabs.query({ url: "https://hark.com/*" });
+  const t = tabs.find(x => (x.url || "").split("#")[0] === want);
+  if (!t) return fail("Chat changed: the chat this note was recorded for (" + want.replace("https://hark.com", "") + ") is not open in this profile any more. Nothing sent");
+  const msg = { type: "hbm_phone_voice", vid: c.vid, b64: c.b64, mime: c.mime, url: want, title: c.title || "", tag: c.tag || "" };
+  let r = await chrome.tabs.sendMessage(t.id, msg).catch(e => ({ noscript: true, err: String(e) }));
+  if (r && r.noscript) {
+    try { await chrome.scripting.executeScript({ target: { tabId: t.id }, files: ["content.js"] }); } catch (e) {}
+    await sleep(1200);
+    r = await chrome.tabs.sendMessage(t.id, msg).catch(e => ({ err: String(e) }));
+  }
+  if (!r || r.err || !r.accepted) return fail("The Hark tab did not take the note: " + ((r && r.err) || "no answer") + ". Nothing sent");
+}
 async function runCommands(cmds) {
   // a reload always runs last so it never cuts another command short
   cmds = (cmds || []).filter(c => c.type !== "reload_ext").concat((cmds || []).filter(c => c.type === "reload_ext"));
@@ -274,6 +295,8 @@ async function runCommands(cmds) {
         await verifyTab(c);
       } else if (c.type === "send_text") {
         await sendText(c);
+      } else if (c.type === "phone_voice") {
+        await phoneVoice(c);
       } else if (c.type === "bot") {
         // v1.0.18 running bot: ON only while the Manager shows this profile in its Live Multi-View
         await chrome.storage.local.set({ hbm_bot: !!c.on });

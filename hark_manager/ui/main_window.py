@@ -156,6 +156,8 @@ class MainWindow(QMainWindow):
         h.addWidget(self.right)
 
         self.mv = None
+        if getattr(ctl, "phone", None) is not None:
+            ctl.phone.mv_getter = lambda: self.mv          # Phone Link reads / focuses the Live Multi-View's tiles
         from .dock import Dock
         self.dock = Dock(ctl, self)
         self.dock.mv_open = lambda: self.mv is not None and self.mv.isVisible()

@@ -4,6 +4,8 @@ from PySide6.QtCore import Qt
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import QApplication
 
+import os
+
 from .config import APP_NAME, APP_TITLE, ensure_extension, log
 from .core import Controller
 from .ui.main_window import MainWindow
@@ -21,16 +23,18 @@ def main():
         pass
 
     # single instance: a second launch just brings the first window up (prevents duplicate alerts)
+    # HBM_INSTANCE=<name>: an isolated test instance (own APPDATA) next to the user's own Manager, never talking to it
+    inst = APP_NAME + (("-" + os.environ["HBM_INSTANCE"]) if os.environ.get("HBM_INSTANCE") else "")
     sock = QLocalSocket()
-    sock.connectToServer(APP_NAME)
+    sock.connectToServer(inst)
     if sock.waitForConnected(400):
         sock.write(b"quit" if "--quit" in sys.argv else b"show")
         sock.flush()
         sock.waitForBytesWritten(400)
         return 0
-    QLocalServer.removeServer(APP_NAME)
+    QLocalServer.removeServer(inst)
     server = QLocalServer()
-    server.listen(APP_NAME)
+    server.listen(inst)
 
     ensure_extension()
     ctl = Controller()
