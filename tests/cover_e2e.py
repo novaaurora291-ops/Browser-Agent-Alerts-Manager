@@ -1,8 +1,9 @@
 """Real Windows E2E: Project Cover (Get Cover) in the Live Multi-View with two signed-in Cent profile COPIES
 (uma001 = project chats, umb001 = main Chat), isolated APPDATA / LOCALAPPDATA / QSettings ini, bridge port 47993.
 Real Hark sends: ONE Get Cover per test case (A project 1, B chat, A project 2 + switch), never retried.
-usage: python cover_e2e.py <code_root> <out_dir> <phase1|phase1b|phase2> <shots_dir> [src_profiles_dir]
-phase1b (v1.0.32 fix check): ONE real Get Cover in the umb001 copy made by phase1 (no copy, no other send)."""
+usage: python cover_e2e.py <code_root> <out_dir> <phase1|phase1b|phase1c|phase2> <shots_dir> [src_profiles_dir]
+phase1b (v1.0.32 fix check): ONE real Get Cover in the umb001 copy made by phase1 (no copy, no other send).
+phase1c: NO send; re-reads phase1b's real reply (download + save + Full View + refresh/reopen)."""
 import json, os, sys, time, shutil, re, urllib.request
 sys.stdout.reconfigure(encoding="utf-8")
 ROOT, OUT, PHASE, SHOTS = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
@@ -97,7 +98,7 @@ def grab(w, name):
     out = {}
     try:
         w.raise_(); w.activateWindow(); pump(0.8)
-        name = ("b_" if PHASE == "phase1b" else "") + name
+        name = {"phase1b": "b_", "phase1c": "c_"}.get(PHASE, "") + name
         p = os.path.join(SHOTS, name + ".png")
         out["grab"] = (p, w.grab().save(p, "PNG"))
         l, t, r, b = win32gui.GetWindowRect(int(w.winId()))
@@ -306,6 +307,43 @@ if PHASE == "phase1b":
         report_real("umb001", r1, "T1b")
     sends = {t: len([d for d in ctl.dispatches.values() if d["tag"] == t and d.get("alias") == "get-cover"]) for t in TAGS}
     check("phase1b: exactly one real send (umb001)", sends == {"uma001": 0, "umb001": 0 if lk else 1, "refc001": 0}, sends)
+    after_sends(mv, recs)
+
+if PHASE == "phase1c":
+    # NO SEND: re-read the real Hark reply of phase1b's one send (download fix check). The request is bound to that
+    # send's prompt message id, exactly as on_dispatch does after a confirmed send; nothing is typed or sent.
+    prev = saved.get("T1b_umb001") or {}
+    for t in TAGS:
+        ctl.open_in(prof[t], "https://hark.com/chat", extra=[f"--remote-debugging-port={CDP[t]}"])
+    ok = wait(lambda: all(ctl.bridge_live(prof[t]) for t in TAGS), 150)
+    wait(lambda: all(ctl.bridge_ver(prof[t]) == core.EXT_VERSION for t in TAGS), 90)
+    vers = {t: ctl.bridge_ver(prof[t]) for t in TAGS}
+    swf = os.path.join(PROF, "umb001", "_hbm_bridge", "sw.js")
+    has_fix = os.path.exists(swf) and "tab goes first" in open(swf, encoding="utf-8").read()
+    check("phase1c: copies launched, bridge live with the tab-first download fix", ok and has_fix and all(v == core.EXT_VERSION for v in vers.values()), {"vers": vers, "sw_fix": has_fix})
+    win.open_multiview(); pump(25)
+    mv = win.mv; mv.refresh_all(); pump(5)
+    d0 = len(ctl.dispatches)
+    recs = {}
+    if not prev.get("msg_id"):
+        check("T1c re-read of the phase1b reply", False, "NOT RUN: no phase1b prompt message id saved", status="NOT RUN")
+    else:
+        p = prof["umb001"]
+        r = ctl.cover._new(p, "https://hark.com/chat", "", "reading", "")
+        r["msg_id"], r["sent_at"] = prev["msg_id"], time.time()
+        recs["umb001"] = r
+        t0 = time.time()
+        busy = {}
+        def seen():
+            s_ = strip("umb001")
+            if s_ and s_["state"] == "busy":
+                busy.setdefault("s", s_)
+            ctl.cover.check_reply(r)
+            return r["status"] in ("saved", "failed")
+        wait(seen, 420, 1.0)
+        print("T1c", r["status"], r.get("reason"), round(time.time() - t0), flush=True)
+        report_real("umb001", r, "T1c")
+        check("T1c: no Hark send in this phase (dispatch count unchanged)", len(ctl.dispatches) == d0, {"before": d0, "after": len(ctl.dispatches)})
     after_sends(mv, recs)
 
 if PHASE == "phase1":

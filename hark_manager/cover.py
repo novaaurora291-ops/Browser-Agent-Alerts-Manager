@@ -332,7 +332,7 @@ class CoverRequests(NoteRequests):
     REPLY_MAX_BUSY = 1200.0
     REPLY_STABLE = 5.0             # s the reply (text + attachments) must hold still with Hark idle
     STUCK_MAX = 1260.0
-    FETCH_MAX = 120.0              # s for the bridge to hand back the images
+    FETCH_MAX = 200.0              # s for the bridge to hand back the images (tab 60 s + service worker 30 s, one retry)
 
     def __init__(self, ctl, store=None):
         super().__init__(ctl)
@@ -488,6 +488,16 @@ class CoverRequests(NoteRequests):
                 data = b""
         if not data or len(data) > MAX_FILE:
             why = res.get("err") or ("file bahut bari" if data else "khaali file")
+            tries = r.setdefault("fetch_tries", {})
+            if not data and tries.get(k, 0) < 1 and (r.get("pick") or {}).get(k):
+                # one more download of the same reply's image (a stalled S3 redirect); nothing is sent to Hark
+                tries[k] = tries.get(k, 0) + 1
+                fid2 = uuid.uuid4().hex
+                self.by_fid[fid2] = (r["id"], k)
+                r["fetch_t"] = time.time()
+                log(f"get cover {r['id'][:8]} {r['tag']}: {k} image download failed ({why}), trying once more")
+                self.ctl.bridge.queue_command(self.ctl.bridge_key(p), {"type": "fetch_file", "id": fid2, "url": r["pick"][k]["src"]})
+                return
             if k == "ui":          # the cover alone is still a result: Current UI shows 'unavailable'
                 log(f"get cover {r['id'][:8]} {r['tag']}: Current UI download failed ({why}), saving without it")
                 r["want"] = [x for x in r["want"] if x != "ui"]

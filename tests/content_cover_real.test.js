@@ -38,7 +38,47 @@ const refused = ["http://hark.com/api/files/a/1", "https://evil.com/api/files/a/
 ok("sw.js allowlist accepts the real artifact URL + plain /api/files/<a>/<b>", allowed.every(fileUrlAllowed), allowed.map(fileUrlAllowed));
 const bad = refused.filter(fileUrlAllowed);
 ok("sw.js allowlist refuses other schemes / hosts / ports / paths / extra params / traversal", bad.length === 0, bad);
-console.log(out.join("\n"));
-const f = out.filter(x => x.startsWith("FAIL")).length;
-console.log(`SUMMARY content_cover_real PASS=${out.length - f} FAIL=${f}`);
-process.exit(f ? 1 : 0);
+
+// sw.js fetchFile: the Hark tab goes first (same origin); the service worker fetch only when no tab gives the file
+(async () => {
+  const fa = sw.indexOf("const FILE_MAX"), fb = sw.indexOf("// VPN status of THIS profile");
+  async function run(tabResults, swOk) {
+    const calls = [], reports = [];
+    const env = {
+      chrome: { tabs: { query: async () => tabResults.map((_, i) => ({ id: i + 1, url: "https://hark.com/chat", active: i === 0 })) },
+                scripting: { executeScript: async ({ target }) => { calls.push("tab" + target.tabId); const r = tabResults[target.tabId - 1];
+                  if (r === "throw") throw new Error("no access"); return [{ result: r }]; } } },
+      fetch: async () => { calls.push("sw"); if (!swOk) throw new Error("hang"); return { ok: true, status: 200, headers: { get: () => "image/png" }, arrayBuffer: async () => new Uint8Array([137, 80, 78, 71]).buffer }; },
+      postReport: async b => reports.push(b.file_result), baseBody: async () => ({}),
+    };
+    const f = new Function("chrome", "fetch", "postReport", "baseBody", "btoa", sw.slice(fa, fb) + "\nreturn fetchFile;")(env.chrome, env.fetch, env.postReport, env.baseBody, x => Buffer.from(x, "binary").toString("base64"));
+    await f({ id: "f1", url: U });
+    return { calls, rep: reports[0] };
+  }
+  const good = { ok: true, status: 200, mime: "image/png", bytes: 4, b64: "iVBORw==" };
+  let r = await run([good], true);
+  ok("fetchFile: Hark tab first, no service worker fetch when the tab gives the file", r.calls.join() === "tab1" && r.rep.ok && r.rep.via === "tab", r);
+  r = await run([{ ok: false, status: 0, err: "Failed to fetch" }], true);
+  ok("fetchFile: tab fails -> service worker fallback gives the file", r.calls.join() === "tab1,sw" && r.rep.ok && r.rep.via === "sw", r);
+  r = await run(["throw"], false);
+  ok("fetchFile: tab + service worker both fail -> one clear reason with both errors", !r.rep.ok && /tab: no access/.test(r.rep.err) && /sw: hang/.test(r.rep.err), r.rep);
+  r = await run([], true);
+  ok("fetchFile: no Hark tab open -> service worker fetch", r.calls.join() === "sw" && r.rep.ok && r.rep.via === "sw", r);
+  // hbmComposerProbe: a chat stuck at readyState 'interactive' (an image that never finishes) is ready after 15 s
+  const pa = sw.indexOf("function hbmComposerProbe"), pb = sw.indexOf("async function baseBody");
+  function probe(rs, nowMs) {
+    const d = new JSDOM(`<!doctype html><body><div data-testid="message-list"></div><textarea data-testid="chat-input"></textarea></body>`, { url: "https://hark.com/chat", runScripts: "outside-only", pretendToBeVisual: true });
+    Object.defineProperty(d.window.document, "readyState", { get: () => rs });
+    d.window.HTMLElement.prototype.getBoundingClientRect = () => ({ width: 300, height: 40 });
+    d.window.performance.now = () => nowMs;
+    return d.window.eval("(" + sw.slice(pa, pb) + ")()");
+  }
+  ok("composer probe: 'complete' -> ready", probe("complete", 1000).ready === true, probe("complete", 1000));
+  ok("composer probe: stuck 'interactive' under 15 s -> not ready yet", probe("interactive", 5000).ready === false, probe("interactive", 5000));
+  ok("composer probe: stuck 'interactive' after 15 s with the chat list -> ready", probe("interactive", 16000).ready === true, probe("interactive", 16000));
+  ok("composer probe: 'loading' -> never ready", probe("loading", 60000).ready === false, probe("loading", 60000));
+  console.log(out.join("\n"));
+  const f = out.filter(x => x.startsWith("FAIL")).length;
+  console.log(`SUMMARY content_cover_real PASS=${out.length - f} FAIL=${f}`);
+  process.exit(f ? 1 : 0);
+})();

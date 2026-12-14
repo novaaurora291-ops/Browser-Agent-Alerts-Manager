@@ -159,7 +159,10 @@ function hbmComposerProbe() {
   const p = location.pathname;
   const signin = /sign-?in|login|verify-age/i.test(p) || !!document.querySelector("iframe[src*=framed-sign-in]");
   const list = !!document.querySelector("[data-testid=message-list]");
-  return { url: location.href.split("#")[0], composer: !!ed && shown(ed), ready: !!ed && !disabled && document.readyState === "complete",
+  // v1.0.32 fix: a chat whose image never finishes loading (seen with Hark's Cover.png artifact) stays 'interactive'
+  // forever; after 15 s with the message list and an enabled composer it counts as loaded
+  const loaded = document.readyState === "complete" || (document.readyState === "interactive" && list && performance.now() > 15000);
+  return { url: location.href.split("#")[0], composer: !!ed && shown(ed), ready: !!ed && !disabled && loaded,
            empty: !val.trim(), draft: val.trim().slice(0, 40), running: stop, signin, list, visible: document.visibilityState };
 }
 async function baseBody() {
@@ -404,10 +407,10 @@ async function runCommands(cmds) {
 // READ-ONLY, hark.com/api/files/ only: the service worker asks with this profile's cookies (host permission); if that
 // is refused it asks from inside an open Hark tab (same origin). No tab is opened, focused or changed.
 const FILE_MAX = 15 * 1024 * 1024;
-function hbmFileFetch(url, max) {
-  // runs in the service worker AND (fallback) inside an open Hark tab
+function hbmFileFetch(url, max, ms) {
+  // runs inside an open Hark tab (first: same origin, the way the page loads it) AND in the service worker (fallback)
   const ac = new AbortController();
-  const tm = setTimeout(() => ac.abort(), 60000);
+  const tm = setTimeout(() => ac.abort(), ms || 60000);
   return fetch(url, { credentials: "include", cache: "no-store", signal: ac.signal })
     .then(async r => {
       if (!r.ok) return { ok: false, status: r.status, err: "HTTP " + r.status };
@@ -435,18 +438,31 @@ function fileUrlAllowed(url) {
   return k.length > 0 && k.length <= 512 && !k.includes("..") && !k.includes("\\") && !/[\u0000-\u001f]/.test(k);
 }
 async function fetchFile(c) {
+  // v1.0.32 fix: Hark's artifact links redirect to S3. From the service worker that fetch can hang (seen: 60-70 s, then
+  // abort) while the same fetch inside the Hark tab takes 5-15 s, so the tab goes first and the service worker is the
+  // fallback (no Hark tab open / tab refused).
   let res = { ok: false, status: 0, err: "url not allowed" };
   const url = String(c.url || "");
   if (fileUrlAllowed(url)) {
-    res = await hbmFileFetch(url, FILE_MAX);
-    res.via = "sw";
-    if (!res.ok && (res.status === 0 || res.status === 401 || res.status === 403)) {
-      const tabs = (await chrome.tabs.query({ url: "https://hark.com/*" })).filter(t => !/sign-in|login/.test(t.url || ""));
-      for (const t of tabs.slice(0, 2)) {
-        try {
-          const [r] = await chrome.scripting.executeScript({ target: { tabId: t.id }, func: hbmFileFetch, args: [url, FILE_MAX] });
-          if (r && r.result) { res = Object.assign(r.result, { via: "tab" }); if (res.ok) break; }
-        } catch (e) { res.err = (res.err || "") + "; tab: " + String(e && e.message || e); }
+    const errs = [];
+    const tabs = (await chrome.tabs.query({ url: "https://hark.com/*" })).filter(t => !/sign-in|login/.test(t.url || "") && !t.discarded);
+    tabs.sort((a, b) => (b.active ? 1 : 0) - (a.active ? 1 : 0));
+    for (const t of tabs.slice(0, 2)) {
+      try {
+        const [r] = await chrome.scripting.executeScript({ target: { tabId: t.id }, func: hbmFileFetch, args: [url, FILE_MAX, 60000] });
+        if (r && r.result) {
+          res = Object.assign(r.result, { via: "tab" });
+          if (res.ok) break;
+          errs.push("tab: " + (res.err || res.status));
+        }
+      } catch (e) { errs.push("tab: " + String(e && e.message || e)); }
+    }
+    if (!res.ok) {
+      const sw = await hbmFileFetch(url, FILE_MAX, 30000);
+      if (sw.ok) res = Object.assign(sw, { via: "sw" });
+      else {
+        errs.push("sw: " + (sw.err || sw.status));
+        res = Object.assign(res.via === "tab" ? res : sw, { ok: false, via: res.via || "sw", err: errs.join("; ").slice(0, 300) });
       }
     }
   }
