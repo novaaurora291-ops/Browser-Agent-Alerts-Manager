@@ -229,8 +229,9 @@ def after_sends(mv, recs):
         def broken_send(tag, tab_id, url, text, **kw):
             ctl.bridge.queue_command = no_send_q
             rec = orig(tag, tab_id, url, text, **kw)
-            if rec:
-                ctl._set_dispatch(rec, "blocked", "simulated bridge error")
+            if rec:                       # the bridge's answer comes later, as a real dispatch_result would
+                from PySide6.QtCore import QTimer
+                QTimer.singleShot(1500, lambda: ctl._set_dispatch(rec, "blocked", "simulated bridge error"))
             return rec
         ctl.send_prompt = broken_send
         pane_of(ft).cover.b_get.click()
