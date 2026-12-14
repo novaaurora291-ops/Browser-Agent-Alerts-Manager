@@ -1,5 +1,7 @@
 // Hark Manager phone page: minimal service worker so Android Chrome offers "Add to Home screen".
 // Nothing is cached (live data only); when the PC cannot be reached the page shows a short offline note.
+// App version (stamped by the PC when it serves this file, v1.0.33): __HBM_PAGE_VERSION__ . A new version makes this
+// file differ, so the phone installs the new worker at once (skipWaiting + clients.claim) after an update.
 // v1.0.29: page loads and the app's own files are fetched with the ngrok-skip-browser-warning header, so a Fixed link
 // (ngrok free plan) opens straight into the page from the Home-screen shortcut, never ngrok's "You are about to visit".
 const OWN = /^\/(index\.html|manifest\.webmanifest|icon-\d+\.png|favicon\.ico)?$/;

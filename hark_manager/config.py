@@ -67,6 +67,7 @@ DEFAULTS = {
     "parallel_count": 2,          # 2 (default) or 3 profiles set up at the same time when Parallel Setup is ON
     "theme": "light",             # "light" / "dark": the whole Manager UI (Settings > Theme)
     "phone_link": False,          # v1.0.26 Phone Link (Settings): phone page + Cloudflare quick tunnel while ON
+    "phone_control": True,        # v1.0.32-phone: Settings > Phone Link > Allow phone control. OFF = the phone is view-only (no taps / keys / messages)
     "phone_link_type": "quick",   # v1.0.29: "quick" (cloudflared, link changes on restart) / "ngrok" (fixed link, static domain)
     "ngrok_domain": "",           # v1.0.29: the ngrok static domain (dashboard.ngrok.com > Domains); the authtoken is in Credential Manager
     "update_check": True,         # v1.0.29: check GitHub for a newer version every 30 min (PC + phone notice)

@@ -185,6 +185,12 @@ check("phone page (public, no data) served with CSP + no-store", s == 200 and b"
 for path in ("/manifest.webmanifest", "/sw.js", "/icon-192.png", "/icon-512.png"):
     s, hd, body = req("GET", path, raw=True)
     check(f"PWA asset {path} served", s == 200 and len(body) > 100, (s, len(body)))
+from hark_manager.version import APP_VERSION as _AV       # noqa: E402
+_, _, pg = req("GET", "/?v=old", raw=True)
+_, _, swb = req("GET", "/sw.js", raw=True)
+check("v1.0.33 cache-bust: page + service worker carry the app version (no placeholder), page reloads on a new version",
+      f'const PAGE_VER = "{_AV}";'.encode() in pg and b"__HBM_PAGE_VERSION__" not in pg and _AV.encode() in swb
+      and b"__HBM_PAGE_VERSION__" not in swb and b"checkPageVersion(j.version)" in pg and b'updateViaCache: "none"' in pg, _AV)
 routes = [("GET", "/api/tiles", None), ("GET", "/api/frame?tile=umb001", None), ("GET", "/api/voice/status?vid=abcdef0123456789", None),
           ("POST", "/api/focus", {"tile": "umb001"}), ("POST", "/api/usage", {"tile": "umb001"}), ("POST", "/api/voice/begin", {"tile": "umb001"}),
           ("POST", "/api/voice/upload?vid=abcdef0123456789", b"\x1a\x45\xdf\xa3" + b"0" * 64), ("POST", "/api/logout", {})]
@@ -322,7 +328,7 @@ for rel in SRC:
 check("no Roman Urdu words left in the Phone Link sources", not left, left[:20])
 with open(os.path.join(ROOT, "hark_manager/phone_web/index.html"), encoding="utf-8") as f:
     page = f.read()
-need = ['lang="en"', "Hold to talk", "▶ Play", "✈ Send", "🔍 Focus on PC", "🔄 Check usage", "Sent ✓", "Uploading…",
+need = ['lang="en"', "Hold to talk", "▶ Play", "✈ Send", "Focus on PC", "🔄 Check usage", "Sent ✓", "Uploading…",
         "Already sent", "Tile hidden", "Can't reach your PC", "Enter the PIN from Settings"]
 check("phone page: the English labels", all(n in page for n in need), [n for n in need if n not in page])
 check("phone page: the two-column buttons never wrap (white-space:nowrap)", re.search(r"\.btn\{[^}]*white-space:nowrap", page), "")

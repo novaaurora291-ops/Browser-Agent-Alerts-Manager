@@ -1,5 +1,7 @@
 """Project Cover (v1.0.32): Get Cover in a Live Multi-View tile asks Hark, in the profile's active project chat, for
-a short project title, a wide `Cover` image (6:1 strip), a two-line Roman Urdu summary and a `Current UI` screenshot.
+a short project title, a wide `Cover` image (6:1 strip) and a two-line Roman Urdu summary.
+v1.0.33: no `Current UI` screenshot any more (faster covers): the prompt asks only for cover + title + 2 lines and to
+keep it quick; an older reply that still has a Current UI part (text or image) is read and that part ignored.
 
 Reuses the Get Note flow (get_note.NoteRequests: the chat is fixed at the click, verify -> ONE send with its own
 dispatch ID -> only Hark's reply to OUR message counts). What differs:
@@ -7,7 +9,7 @@ dispatch ID -> only Hark's reply to OUR message counts). What differs:
              the Hark file attachments /api/files/..., by file name), wherever the prompt sits. It is read from ANY tab
              of the profile that shows the chat captured at the click, so a project switch in the tile never moves the
              result to another chat: it is saved to the click's chat once that chat's reply is seen.
-  files      the Cover / Current UI images are downloaded by the profile's own bridge (sw.js fetch_file, this
+  files      the Cover image is downloaded by the profile's own bridge (sw.js fetch_file, this
              profile's cookies, hark.com only) and handed back as file_result.
   storage    CoverStore: LOCALDATA\\covers\\index.json + image files, keyed by profile ID + chat URL. A new cover
              replaces the old one only after everything was saved; a failed Get Cover keeps the old cover.
@@ -27,13 +29,13 @@ from .get_note import NoteRequests
 from .project_notes import chat_url, project_of
 
 # the ONE Get Cover prompt (exact text from the user's spec)
+# v1.0.33: no Current UI screenshot; keep it quick (the start stays the same: content.js COVER_START finds old + new)
 PROMPT = ("Isi chat ke current project ka short title do. `Cover` ke naam se ek wide image attach karo jo project ka main "
           "idea ek nazar mein samjha de. Main visual center mein rakho taake image 6:1 strip mein fit ho. Roman Urdu mein "
-          "do short lines likho. Pehli mein project ka maqsad aur doosri mein abhi kya kaam chal raha hai. `Current UI` ke "
-          "naam se isi project ki running app ka actual screenshot attach karo. Agar screenshot capture nahi ho sakta to "
-          "`Current UI unavailable` likho.")
+          "do short lines likho. Pehli mein project ka maqsad aur doosri mein abhi kya kaam chal raha hai. Jaldi karo: "
+          "sirf yeh cover image, title aur do lines. Koi extra research nahi aur koi screenshot nahi.")
 PROMPT_START = "isi chat ke current project ka short title do"      # content.js COVER_START (lower case)
-UNAVAILABLE = "Current UI unavailable"
+UNAVAILABLE = "Current UI unavailable"       # old replies (v1.0.32 prompt): recognised and dropped
 
 ACTIVE = ("queued", "verifying", "waiting", "sending", "reading", "fetching")
 FILE_HOST = "https://hark.com/"
@@ -66,11 +68,13 @@ _UNAV = re.compile(r"current\s*ui(\s+screenshot)?\s*[:\-\u2013\u2014]?\s*(is\s+)
 _SENT = re.compile(r"(?<=[.!?])\s+(?=\S)")
 _INLINE_LABEL = re.compile(r"\s+(?=(maqsad|purpose|goal|abhi|doosri\s+line|pehli\s+line|title)\s*[:\-\u2013\u2014]\s)", re.I)
 _ABHI = re.compile(r"^abhi\b", re.I)
+_CUI = re.compile(r"^current\s*ui\b", re.I)      # v1.0.33: any 'Current UI ...' line of an old reply is dropped
 
 
 def parse_cover_text(text):
-    """Hark's Get Cover reply text -> {"title", "lines": [l1, l2], "ui_unavailable"}. Labels such as `Title:`,
-    `Pehli line:` / `Doosri line:` are removed; image captions, file names and an intro line are skipped.
+    """Hark's Get Cover reply text -> {"title", "lines": [l1, l2]}. Labels such as `Title:`,
+    `Pehli line:` / `Doosri line:` are removed; image captions, file names, an intro line and (old replies) any
+    `Current UI ...` part are skipped.
     When Hark writes everything inline in one paragraph ("Title. Maqsad: ... Abhi ... Current UI unavailable."),
     the text before the first '.' or ':' (up to 6 words) is the title and the rest splits into maqsad / abhi."""
     r = _parse_lines((text or "").splitlines())
@@ -107,7 +111,7 @@ def _inline_lines(text):
             first = False
         for q in segs:
             new_part = bool(_L1.match(q) or _L2.match(q) or _LABEL.match(q) or _ABHI.match(q) or
-                            UNAVAILABLE.lower() in q.lower() or _SKIP.match(q) or _FILE.search(q))
+                            UNAVAILABLE.lower() in q.lower() or _SKIP.match(q) or _FILE.search(q) or _CUI.match(q))
             if out and not new_part and out[-1] and not _SKIP.match(out[-1]) and UNAVAILABLE.lower() not in out[-1].lower() \
                     and len(out) > 1:
                 out[-1] = out[-1] + " " + q
@@ -118,18 +122,16 @@ def _inline_lines(text):
 
 def _parse_lines(lines):
     title, l1, l2, rest = "", "", "", []
-    unavailable = False
     for raw in lines:
         x = _clean_line(raw)
         if not x:
             continue
         if _UNAV.search(x) or UNAVAILABLE.lower() in x.lower():
-            unavailable = True
             x = _UNAV.sub("", x)
             x = re.sub(re.escape(UNAVAILABLE), "", x, flags=re.I).strip(" .:-\u2013\u2014`")
             if not x:
                 continue
-        if _FILE.search(x) or _SKIP.match(x):
+        if _FILE.search(x) or _SKIP.match(x) or _CUI.match(x):
             continue
         m = _LABEL.match(x)
         if m and not title:
@@ -159,7 +161,7 @@ def _parse_lines(lines):
         l1 = rest.pop(0)
     if not l2 and rest:
         l2 = rest.pop(0)
-    return {"title": title.strip()[:80], "lines": [l1[:240], l2[:240]], "ui_unavailable": unavailable}
+    return {"title": title.strip()[:80], "lines": [l1[:240], l2[:240]]}
 
 
 def _norm_name(n):
@@ -168,7 +170,8 @@ def _norm_name(n):
 
 
 def label_of(name):
-    """'cover' / 'ui' / '' from an attachment's file name ('Cover.png', 'current_ui.webp', 'Current UI.png')."""
+    """'cover' / 'ui' / '' from an attachment's file name ('Cover.png', 'current_ui.webp', 'Current UI.png').
+    v1.0.33: a 'ui' image (old replies) is never used, but must not be taken for the cover."""
     n = _norm_name(name)
     if "currentui" in n or ("current" in n and ("ui" in n or "screen" in n)) or n.startswith("ui") or "screenshot" in n:
         return "ui"
@@ -203,26 +206,22 @@ def file_url_allowed(url):
 
 
 def pick_images(images):
-    """{"cover": img|None, "ui": img|None} from content.js cover.images [{name, src, w, h}] (Hark file attachments).
-    By file name first; an unnamed wide image (>= 2:1) is the cover, the other unnamed one the Current UI."""
+    """{"cover": img|None} from content.js cover.images [{name, src, w, h}] (Hark file attachments).
+    By file name first; else the widest unnamed image (>= 2:1); else the only unnamed one. A `Current UI` image of an
+    old reply is ignored (v1.0.33)."""
     imgs = [i for i in images or [] if isinstance(i, dict) and file_url_allowed(i.get("src"))]
-    out = {"cover": None, "ui": None}
+    out = {"cover": None}
     rest = []
     for i in imgs:
         lab = label_of(i.get("name"))
-        if lab and not out[lab]:
-            out[lab] = i
-        else:
+        if lab == "cover" and not out["cover"]:
+            out["cover"] = i
+        elif not lab:
             rest.append(i)
     ratio = lambda i: (float(i.get("w") or 0) / float(i.get("h") or 1)) if i.get("h") else 0.0
     if not out["cover"] and rest:
         wide = sorted([i for i in rest if ratio(i) >= 2.0], key=ratio, reverse=True)
-        c = wide[0] if wide else (rest[0] if not out["ui"] or len(rest) == 1 else None)
-        if c:
-            out["cover"] = c
-            rest = [i for i in rest if i is not c]
-    if not out["ui"] and rest:
-        out["ui"] = rest[0]
+        out["cover"] = wide[0] if wide else (rest[0] if len(rest) == 1 else None)
     return out
 
 
@@ -239,24 +238,15 @@ def ext_for(mime, data=b""):
     return ".img"
 
 
-def capture_text(ts):
-    """'Captured 2:41 AM · 14 Dec' (local time)."""
-    if not ts:
-        return ""
-    t = time.localtime(ts)
-    h = t.tm_hour % 12 or 12
-    mon = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")[t.tm_mon - 1]
-    return f"Captured {h}:{t.tm_min:02d} {'AM' if t.tm_hour < 12 else 'PM'} \u00b7 {t.tm_mday} {mon}"
-
-
 # ---------------------------------------------------------------- storage
 def _safe(tag):
     return re.sub(r"[^A-Za-z0-9_.-]+", "_", tag or "_")[:60] or "_"
 
 
 class CoverStore:
-    """covers/index.json {"v": 1, "profiles": {tag: {chat_url: rec}}}; rec = {title, lines, cover, ui, ui_unavailable,
-    at, ui_at, rid, chat_title}; cover / ui are file names in covers/<tag>/. Atomic replace."""
+    """covers/index.json {"v": 1, "profiles": {tag: {chat_url: rec}}}; rec = {title, lines, cover, at, rid, chat_title};
+    cover is a file name in covers/<tag>/. Atomic replace. (v1.0.32 records may still carry ui / ui_at /
+    ui_unavailable: they are ignored, and the old ui file is removed when that chat gets a new cover.)"""
 
     def __init__(self, root=None):
         self.root = root or ROOT
@@ -286,7 +276,7 @@ class CoverStore:
     def file(self, tag, name):
         return os.path.join(self.root, _safe(tag), name) if name else ""
 
-    def save(self, tag, url, rid, parsed, cover_bytes, cover_mime, ui_bytes=None, ui_mime="", chat_title=""):
+    def save(self, tag, url, rid, parsed, cover_bytes, cover_mime, chat_title=""):
         """Write the new files, then switch the index to them, then remove the old files of that chat."""
         url = chat_url(url) or url
         d = os.path.join(self.root, _safe(tag))
@@ -295,21 +285,15 @@ class CoverStore:
         cname = f"{key}_{rid[:8]}_cover{ext_for(cover_mime, cover_bytes)}"
         with open(os.path.join(d, cname), "wb") as f:
             f.write(cover_bytes)
-        uname = ""
-        if ui_bytes:
-            uname = f"{key}_{rid[:8]}_ui{ext_for(ui_mime, ui_bytes)}"
-            with open(os.path.join(d, uname), "wb") as f:
-                f.write(ui_bytes)
         now = time.time()
         old = self.get(tag, url)
         self.data.setdefault(tag, {})[url] = {
             "title": parsed.get("title") or "", "lines": list(parsed.get("lines") or ["", ""])[:2],
-            "cover": cname, "ui": uname, "ui_unavailable": bool(parsed.get("ui_unavailable")) and not uname,
-            "at": now, "ui_at": now if uname else 0, "rid": rid, "chat_title": chat_title or ""}
+            "cover": cname, "at": now, "rid": rid, "chat_title": chat_title or ""}
         self._write()
-        for k in ("cover", "ui"):
+        for k in ("cover", "ui"):              # 'ui': a v1.0.32 Current UI file of this chat goes too
             n = old.get(k)
-            if n and n not in (cname, uname):
+            if n and n != cname:
                 try:
                     os.remove(os.path.join(d, n))
                 except OSError:
@@ -328,11 +312,11 @@ class CoverRequests(NoteRequests):
     PROMPT = PROMPT
     ALIAS = "get-cover"
     ACTIVE = ACTIVE
-    REPLY_MAX = 900.0              # s: Hark makes an image and maybe a screenshot, that takes minutes
+    REPLY_MAX = 900.0              # s: Hark makes an image, that can take minutes
     REPLY_MAX_BUSY = 1200.0
     REPLY_STABLE = 5.0             # s the reply (text + attachments) must hold still with Hark idle
     STUCK_MAX = 1260.0
-    FETCH_MAX = 200.0              # s for the bridge to hand back the images (tab 60 s + service worker 30 s, one retry)
+    FETCH_MAX = 200.0              # s for the bridge to hand back the image (tab 60 s + service worker 30 s, one retry)
 
     def __init__(self, ctl, store=None):
         super().__init__(ctl)
@@ -451,15 +435,14 @@ class CoverRequests(NoteRequests):
         r["parsed"], r["pick"] = parsed, pick
         log(f"get cover {r['id'][:8]} {r['tag']}: reply {c.get('lastId')!r} title={parsed['title']!r} "
             f"lines={parsed['lines']!r} images={[i.get('name') for i in c.get('images') or []]} "
-            f"cover={(pick['cover'] or {}).get('name')!r} ui={(pick['ui'] or {}).get('name')!r} "
-            f"unavailable={parsed['ui_unavailable']}")
+            f"cover={(pick['cover'] or {}).get('name')!r}")
         if not pick["cover"]:
             names = [i.get("name") or "?" for i in c.get("images") or []]
             return self._set(r, "failed", "Hark ke jawab mein Cover image nahi mili" + (f" ({', '.join(names)[:80]})" if names else ""))
         if not parsed["title"]:
             parsed["title"] = (self.ctl.chat_title(self.ctl.by_tag.get(r["tag"]), r["url"]) if self.ctl.by_tag.get(r["tag"]) else "") or ""
         r["files"] = {}
-        r["want"] = [k for k in ("cover", "ui") if pick[k]]
+        r["want"] = ["cover"]
         r["fetch_t"] = time.time()
         p = self.ctl.by_tag.get(r["tag"])
         if not p:
@@ -467,7 +450,7 @@ class CoverRequests(NoteRequests):
         key = self.ctl.bridge_key(p)
         for k in r["want"]:
             if not file_url_allowed(pick[k]["src"]):
-                return self._set(r, "failed", f"{'Cover' if k == 'cover' else 'Current UI'} image ka link allowed nahi")
+                return self._set(r, "failed", "Cover image ka link allowed nahi")
             fid = uuid.uuid4().hex
             self.by_fid[fid] = (r["id"], k)
             self.ctl.bridge.queue_command(key, {"type": "fetch_file", "id": fid, "url": pick[k]["src"]})
@@ -498,12 +481,7 @@ class CoverRequests(NoteRequests):
                 log(f"get cover {r['id'][:8]} {r['tag']}: {k} image download failed ({why}), trying once more")
                 self.ctl.bridge.queue_command(self.ctl.bridge_key(p), {"type": "fetch_file", "id": fid2, "url": r["pick"][k]["src"]})
                 return
-            if k == "ui":          # the cover alone is still a result: Current UI shows 'unavailable'
-                log(f"get cover {r['id'][:8]} {r['tag']}: Current UI download failed ({why}), saving without it")
-                r["want"] = [x for x in r["want"] if x != "ui"]
-                r["parsed"]["ui_unavailable"] = True
-            else:
-                return self._set(r, "failed", f"Cover image download fail: {why}"[:160])
+            return self._set(r, "failed", f"Cover image download fail: {why}"[:160])
         else:
             r["files"][k] = (data, res.get("mime") or "")
             log(f"get cover {r['id'][:8]} {r['tag']}: {k} image {len(data)} bytes ({res.get('mime')}, via {res.get('via')})")
@@ -514,13 +492,12 @@ class CoverRequests(NoteRequests):
         p = self.ctl.by_tag.get(r["tag"])
         url = r.get("url_final") or r["url"]
         cb, cm = r["files"]["cover"]
-        ub, um = r["files"].get("ui", (None, ""))
         title = r.get("title") or ""
         if p:
             st = self.ctl.state.get(p.directory) or {}
             title = self.ctl.chat_title(p, url, (st.get("hark") or {}).get(r.get("reply_tab")) or {}) or title
         try:
-            self.store.save(r["tag"], url, r["id"], r["parsed"], cb, cm, ub, um, chat_title=title)
+            self.store.save(r["tag"], url, r["id"], r["parsed"], cb, cm, chat_title=title)
         except OSError as e:
             return self._set(r, "failed", f"save fail: {e}"[:160])
         log(f"get cover {r['id'][:8]} {r['tag']}: saved for {url} (clicked on {r['url']}): {r['parsed']['title']!r}")

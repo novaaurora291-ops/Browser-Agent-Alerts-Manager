@@ -1,4 +1,5 @@
-"""Get Cover parsing + file-URL allowlist on REAL Hark replies (v1.0.32 fix). Pure: no Qt, no browser, no Hark send.
+"""Get Cover parsing + file-URL allowlist on REAL Hark replies (v1.0.32 fix; v1.0.33: no Current UI, old replies
+that still carry a Current UI part are parsed with that part ignored). Pure: no Qt, no browser, no Hark send.
 The two reply texts are what content.js read from Hark's real Get Cover replies (2026-12-14 e2e, fixtures in
 tests/fixtures/cover_real_*.json; tests/content_cover_real.test.js checks content.js gives exactly these texts).
 Run:  python tests/test_cover_parse.py [code_root]"""
@@ -28,10 +29,10 @@ r = C.parse_cover_text(REAL_T1)
 check("real reply T1 (all inline in one paragraph): title = text before the first '.'", r["title"] == TITLE, r)
 check("real reply T1: line 1 = maqsad (label removed)", r["lines"][0] == L1, r["lines"])
 check("real reply T1: line 2 = abhi kaam", r["lines"][1] == "Abhi phone se voice notes aur photos ki testing chal rahi hai.", r["lines"])
-check("real reply T1: 'Current UI unavailable' recognized and not in the lines", r["ui_unavailable"] and not any("unavailable" in x.lower() for x in r["lines"]), r)
+check("real reply T1 (old prompt): 'Current UI unavailable' ignored, not in the lines, no ui key", "ui_unavailable" not in r and not any("unavailable" in x.lower() for x in r["lines"]), r)
 r = C.parse_cover_text(REAL_T2)
-check("real reply T2 (title on its own line): title + maqsad + abhi + unavailable",
-      r == {"title": TITLE, "lines": [L1, "phone se voice notes aur photos ki testing chal rahi hai."], "ui_unavailable": True}, r)
+check("real reply T2 (title on its own line): title + maqsad + abhi; Current UI line ignored",
+      r == {"title": TITLE, "lines": [L1, "phone se voice notes aur photos ki testing chal rahi hai."]}, r)
 
 inline = [
     ("YouTube Workflow: Videos ki production ek jagah. Abhi: tabs fix ho rahe hain.", "YouTube Workflow",
@@ -46,7 +47,7 @@ inline = [
 ]
 for i, (t, ti, ls, un) in enumerate(inline):
     r = C.parse_cover_text(t)
-    check(f"inline variant {i + 1}", r["title"] == ti and r["lines"] == ls and r["ui_unavailable"] == un, r)
+    check(f"inline variant {i + 1}", r["title"] == ti and r["lines"] == ls and set(r) == {"title", "lines"}, r)
 
 old = [   # the separate-line formats from test_cover.py keep working
     ("**Title:** YouTube Workflow\n\nPehli line: Videos ki production, review aur uploads ek jagah manage hote hain.\nDoosri line: Tabs chal rahe hain. Agla faisla channels jorne ka hai.",
@@ -60,7 +61,29 @@ old = [   # the separate-line formats from test_cover.py keep working
 ]
 for i, (t, ti, ls, un) in enumerate(old):
     r = C.parse_cover_text(t)
-    check(f"separate-line format {i + 1} unchanged", r["title"] == ti and r["lines"] == ls and r["ui_unavailable"] == un, r)
+    check(f"separate-line format {i + 1} unchanged", r["title"] == ti and r["lines"] == ls and set(r) == {"title", "lines"}, r)
+
+new = [   # v1.0.33 prompt: no Current UI at all
+    ("Hark Setup aur Upload Testing\nMaqsad: Hark ko set up karna.\nAbhi: voice notes ki testing chal rahi hai.\n\nCover",
+     "Hark Setup aur Upload Testing", ["Hark ko set up karna.", "voice notes ki testing chal rahi hai."]),
+    ("Phone Link. Maqsad: phone se PC control. Abhi QR pairing par kaam.", "Phone Link",
+     ["phone se PC control.", "Abhi QR pairing par kaam."]),
+]
+for i, (t, ti, ls) in enumerate(new):
+    r = C.parse_cover_text(t)
+    check(f"new-prompt reply {i + 1}: title + 2 lines", r == {"title": ti, "lines": ls}, r)
+oldui = [  # old replies with a Current UI part that is not 'unavailable': the part is dropped
+    ("Title: X App\nMaqsad: app ka maqsad.\nAbhi: login screen par kaam.\nCurrent UI: neeche screenshot hai.\nCurrent UI.png",
+     "X App", ["app ka maqsad.", "login screen par kaam."]),
+    ("X App. Maqsad: app ka maqsad. Abhi login screen par kaam. Current UI: neeche screenshot dekhein.",
+     "X App", ["app ka maqsad.", "Abhi login screen par kaam."]),
+]
+for i, (t, ti, ls) in enumerate(oldui):
+    r = C.parse_cover_text(t)
+    check(f"old reply with a Current UI part {i + 1}: that part ignored", r == {"title": ti, "lines": ls}, r)
+check("prompt asks for no Current UI / screenshot capture and says keep it quick",
+      "Current UI" not in C.PROMPT and "screenshot attach" not in C.PROMPT and "Jaldi karo" in C.PROMPT and "koi screenshot nahi" in C.PROMPT
+      and C.PROMPT.lower().startswith(C.PROMPT_START), C.PROMPT)
 
 allowed = [U, "https://hark.com/api/files/c0ffee00-0000-4000-8000-000000000001/00000001-aaaa-4bbb-8ccc-000000000001", "https://hark.com/api/files/a/1"]
 refused = ["http://hark.com/api/files/a/1", "https://evil.com/api/files/a/1", "https://hark.com.evil.com/api/files/a/1",
@@ -72,7 +95,12 @@ check("allowlist accepts the real artifact URL + plain /api/files/<a>/<b>", all(
 bad = [x for x in refused if C.file_url_allowed(x)]
 check("allowlist refuses other schemes / hosts / ports / paths / extra params / traversal", not bad, bad)
 pk = C.pick_images([{"name": "Cover.png", "src": U, "w": 0, "h": 0}])
-check("pick_images takes the real Cover.png artifact link (size not loaded yet: 0x0)", (pk["cover"] or {}).get("src") == U and pk["ui"] is None, pk)
+check("pick_images takes the real Cover.png artifact link (size not loaded yet: 0x0)", (pk["cover"] or {}).get("src") == U and set(pk) == {"cover"}, pk)
+pk = C.pick_images([{"name": "Current UI.png", "src": "https://hark.com/api/files/a/1", "w": 1280, "h": 800},
+                    {"name": "Cover.png", "src": "https://hark.com/api/files/a/2", "w": 1536, "h": 256}])
+check("old reply: Cover.png picked, Current UI.png ignored", pk == {"cover": {"name": "Cover.png", "src": "https://hark.com/api/files/a/2", "w": 1536, "h": 256}}, pk)
+pk = C.pick_images([{"name": "Current UI.png", "src": "https://hark.com/api/files/a/1", "w": 2400, "h": 300}])
+check("a lone Current UI image is never taken for the cover", pk["cover"] is None, pk)
 pk = C.pick_images([{"name": "Cover.png", "src": U.replace("https://hark.com", "https://evil.com"), "w": 2544, "h": 416}])
 check("pick_images ignores a foreign-host Cover.png", pk["cover"] is None, pk)
 

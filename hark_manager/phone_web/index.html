@@ -2,11 +2,11 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#0f1216">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="theme-color" content="#f6f7f9">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
-<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
 <meta name="apple-mobile-web-app-title" content="Hark Manager">
 <meta name="referrer" content="no-referrer">
 <link rel="manifest" href="/manifest.webmanifest">
@@ -14,78 +14,197 @@
 <link rel="apple-touch-icon" href="/icon-192.png">
 <title>Hark Manager</title>
 <style>
-:root{--bg:#0f1216;--card:#1a1f27;--card2:#222935;--line:#2e3644;--text:#f2f4f8;--dim:#b6bdc9;--lime:#9BE15D;--lime2:#b4f07a;--red:#ef4444;--amber:#ffd37a}
+/* v1.0.32-phone: the approved light design (Live grid / Screens / Agents / Settings, tile Live + Control) */
+:root{--bg:#f6f7f9;--card:#fff;--card2:#f1f3f6;--line:#e4e7ec;--text:#111418;--dim:#6b7280;--lime:#c8f25a;--lime-d:#9ad21c;
+ --lime-bg:#eafbbf;--green:#22c55e;--red:#ef4444;--amber:#f59e0b;--shadow:0 1px 2px rgba(16,24,40,.06),0 2px 8px rgba(16,24,40,.06)}
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
-html,body{margin:0;background:var(--bg);color:var(--text);font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;font-size:20px;line-height:1.35}
-body{padding:calc(10px + env(safe-area-inset-top)) 12px calc(18px + env(safe-area-inset-bottom))}
-header{display:flex;align-items:center;justify-content:space-between;margin:4px 4px 12px}
-h1{font-size:30px;margin:0;font-weight:800;letter-spacing:.2px}
-.live{font-size:20px;font-weight:700;color:var(--lime);display:flex;align-items:center;gap:8px}
-.live .dot{width:14px;height:14px;border-radius:50%;background:var(--lime);box-shadow:0 0 10px var(--lime)}
-.live.off{color:#9aa3b2}.live.off .dot{background:#6b7280;box-shadow:none}
-.tiles{display:flex;gap:10px;overflow-x:auto;padding:4px 2px 10px;scroll-snap-type:x proximity}
-.tile{flex:0 0 auto;min-width:132px;max-width:220px;background:var(--card);border:3px solid var(--line);border-radius:18px;padding:10px 12px;
- color:var(--text);text-align:left;font:inherit;scroll-snap-align:start;cursor:pointer}
-.tile.sel{border-color:var(--lime);box-shadow:0 0 0 2px rgba(155,225,93,.25)}
-.tile .nm{font-size:21px;font-weight:800;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.pill{display:inline-block;margin-top:6px;border-radius:12px;padding:3px 10px;font-size:16px;font-weight:800;white-space:nowrap}
-.card{background:var(--card);border:1px solid var(--line);border-radius:20px;padding:12px;margin-bottom:12px}
-.ptitle{display:flex;justify-content:space-between;align-items:baseline;gap:8px;margin:2px 4px 8px}
-.ptitle b{font-size:24px}.ptitle span{font-size:16px;color:var(--dim);text-align:right;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.view{position:relative;background:#0b0e12;border-radius:14px;overflow:hidden;min-height:220px}
-.view img{display:block;width:100%;height:auto}
+html,body{margin:0;background:var(--bg);color:var(--text);font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;font-size:16px;line-height:1.35}
+body{padding:calc(8px + env(safe-area-inset-top)) 12px calc(86px + env(safe-area-inset-bottom))}
+svg.i{width:22px;height:22px;flex:0 0 auto;stroke:currentColor;fill:none;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round}
+header.top{display:flex;align-items:center;gap:10px;margin:6px 2px 12px}
+header.top .logo{width:30px;height:30px;color:var(--lime-d)}
+h1{font-size:26px;margin:0;font-weight:800;letter-spacing:-.2px;flex:0 1 auto;white-space:nowrap}
+.live{font-size:17px;font-weight:600;color:var(--text);display:flex;align-items:center;gap:7px;margin-left:8px}
+.live .dot{width:11px;height:11px;border-radius:50%;background:var(--green)}
+.live.off{color:var(--dim)}.live.off .dot{background:#9ca3af}
+.menuB{margin-left:auto;background:none;border:0;padding:6px;color:var(--text)}
+.menu{position:absolute;right:14px;top:58px;background:#fff;border:1px solid var(--line);border-radius:14px;box-shadow:var(--shadow);z-index:30;min-width:180px;padding:6px}
+.menu button{display:block;width:100%;text-align:left;background:none;border:0;padding:12px;font-size:16px;border-radius:10px}
+.menu button:active{background:var(--card2)}
+.tabs{display:flex;gap:2px;background:#fff;border-radius:18px;padding:5px;box-shadow:var(--shadow);margin-bottom:14px}
+.tabs button{flex:1 1 auto;min-width:0;display:flex;align-items:center;justify-content:center;gap:5px;border:0;background:none;border-radius:13px;
+ padding:9px 6px;font-size:14.5px;color:var(--text);white-space:nowrap}
+.tabs button.on{background:var(--lime-bg);font-weight:700}
+.tabs svg.i{width:18px;height:18px}
+.sechead{display:flex;align-items:center;gap:10px;margin:4px 2px 12px}
+.sechead h2{font-size:23px;margin:0;font-weight:800;flex:1 1 auto;white-space:nowrap;min-width:0}
+.sechead .count{color:var(--dim);font-size:15px}
+.chip{display:inline-flex;align-items:center;gap:5px;border-radius:14px;border:1px solid var(--line);background:#fff;padding:8px 10px;font-size:14.5px;
+ font-weight:600;color:var(--text);white-space:nowrap;box-shadow:var(--shadow)}
+.chip.lime{background:var(--lime-bg);border-color:transparent}
+.chip svg.i{width:18px;height:18px}
+select.chip{appearance:none;-webkit-appearance:none;padding-right:26px;background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8'%3E%3Cpath d='M1 1l5 5 5-5' stroke='%23111' stroke-width='1.8' fill='none'/%3E%3C/svg%3E");
+ background-repeat:no-repeat;background-position:right 10px center}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.tile{background:#fff;border:1px solid var(--line);border-radius:18px;padding:10px;color:var(--text);text-align:left;font:inherit;box-shadow:var(--shadow);min-width:0;cursor:pointer}
+.tile.sel{border-color:var(--lime-d);box-shadow:0 0 0 2px rgba(154,210,28,.25)}
+.tile .th{display:flex;align-items:center;gap:6px;min-width:0}
+.tile .th svg.i{width:18px;height:18px}
+.tile .nm{font-size:17px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex:1 1 auto;min-width:0}
+.pill{display:inline-block;border-radius:10px;padding:2px 8px;font-size:12px;font-weight:700;white-space:nowrap}
+.tile .sub{font-size:12.5px;color:var(--dim);margin:2px 0 6px;display:flex;align-items:center;gap:5px}
+.sub .d{width:8px;height:8px;border-radius:50%;background:var(--green)}.sub .d.off{background:#9ca3af}
+.thumb{position:relative;background:var(--card2);border-radius:10px;overflow:hidden;aspect-ratio:4/3;border:1px solid var(--line)}
+.thumb img{width:100%;height:100%;object-fit:cover;object-position:top;display:block}
+.thumb .tw{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;font-size:12px;color:var(--dim);text-align:center;padding:6px}
+.tile .foot{font-size:12px;color:var(--dim);margin-top:6px;display:flex;align-items:center;gap:5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tile .foot svg.i{width:15px;height:15px}
+.dhead{display:flex;align-items:center;gap:8px;margin:2px 0 12px}
+.dhead .back{background:none;border:0;padding:4px;color:var(--text)}
+.dhead h2{font-size:23px;margin:0;font-weight:800;flex:1 1 auto;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.seg{display:flex;gap:6px;background:#fff;border-radius:18px;padding:6px;box-shadow:var(--shadow);margin-bottom:12px;border:1px solid var(--line)}
+.seg button{flex:1 1 0;display:flex;align-items:center;justify-content:center;gap:8px;border:0;background:none;border-radius:13px;padding:11px 8px;
+ font-size:16px;color:var(--text);white-space:nowrap;min-width:0}
+.seg button b{font-weight:700}
+.seg button.on{background:var(--lime-bg)}
+.view{position:relative;background:#e9ecf1;border-radius:16px;overflow:hidden;min-height:220px;border:1px solid var(--line);touch-action:none;user-select:none;-webkit-user-select:none}
+.stage{transform-origin:0 0;will-change:transform}
+.stage video,.stage img{display:block;width:100%;height:auto;pointer-events:none}
+.stage video[hidden],.stage img[hidden]{display:none}
 .ph{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:18px;
- background:#151a21;color:var(--text);font-size:24px;font-weight:800;gap:8px}
-.ph small{font-size:18px;font-weight:600;color:var(--dim)}
+ background:#eef0f4;color:var(--text);font-size:19px;font-weight:700;gap:6px;z-index:3}
+.ph small{font-size:15px;font-weight:500;color:var(--dim)}
 .ph[hidden]{display:none}
-.age{position:absolute;right:8px;bottom:8px;background:rgba(0,0,0,.6);color:var(--dim);font-size:14px;padding:2px 8px;border-radius:8px}
+.age{position:absolute;left:8px;top:8px;background:rgba(17,20,24,.6);color:#fff;font-size:12px;padding:2px 8px;border-radius:8px;z-index:4}
+.hint{position:absolute;left:50%;bottom:14px;transform:translateX(-50%);display:flex;align-items:center;gap:0;background:rgba(75,80,88,.86);color:#fff;
+ border-radius:16px;padding:9px 6px;font-size:15px;white-space:nowrap;z-index:4;transition:opacity .4s}
+.hint span{display:flex;align-items:center;gap:7px;padding:0 12px}
+.hint span+span{border-left:1px solid rgba(255,255,255,.35)}
+.hint.fade{opacity:0;pointer-events:none}
+.ring{position:absolute;width:46px;height:46px;margin:-23px 0 0 -23px;border-radius:50%;background:rgba(200,242,90,.55);box-shadow:0 0 0 10px rgba(200,242,90,.25);
+ pointer-events:none;z-index:5;opacity:0;transition:opacity .5s}
+.ring.on{opacity:1;transition:none}
+.fab{position:absolute;right:10px;width:58px;height:58px;border-radius:50%;border:0;display:flex;align-items:center;justify-content:center;z-index:6;
+ box-shadow:0 4px 14px rgba(0,0,0,.18)}
+.fab.kb{background:var(--lime);bottom:92px}.fab.sc{background:#fff;bottom:24px;flex-direction:column;gap:0;padding:0}
+.fab.sc button{background:none;border:0;padding:3px 10px;color:var(--text)}
+.fab svg.i{width:26px;height:26px}
+.sstrip{position:absolute;right:6px;top:12%;bottom:12%;width:36px;border-radius:18px;background:rgba(255,255,255,.85);box-shadow:var(--shadow);z-index:6;
+ display:flex;flex-direction:column;align-items:center;justify-content:space-between;padding:6px 0;touch-action:none}
+.sstrip button{background:none;border:0;padding:4px;color:var(--text)}
+.sstrip .grip{flex:1 1 auto;width:4px;border-radius:2px;background:#d1d5db;margin:6px 0}
+.stat{display:flex;justify-content:space-between;gap:8px;color:var(--dim);font-size:13px;margin:8px 4px 0}
+.kbsheet{background:#fff;border:1px solid var(--line);border-radius:18px;padding:10px;margin-top:10px;box-shadow:var(--shadow)}
+.kbsheet textarea{width:100%;min-height:54px;border:1px solid var(--line);border-radius:12px;padding:10px;font:inherit;font-size:16px;resize:vertical}
+.keys{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin-top:8px}
+.keys button{border:1px solid var(--line);background:var(--card2);border-radius:10px;padding:10px 2px;font-size:14px;font-weight:600;color:var(--text)}
+.composer{display:flex;align-items:center;gap:8px;background:#fff;border:1px solid var(--line);border-radius:22px;padding:6px 6px 6px 8px;margin-top:10px;box-shadow:var(--shadow)}
+.composer input{flex:1 1 auto;min-width:0;border:1px solid var(--line);border-radius:18px;padding:12px 14px;font:inherit;font-size:16px;background:#fff}
+.composer input:focus{outline:none;border-color:var(--lime-d)}
+.composer .att{background:none;border:0;color:var(--text);padding:6px}
+.round{width:50px;height:50px;border-radius:50%;border:0;background:var(--lime);color:var(--text);display:flex;align-items:center;justify-content:center;flex:0 0 auto;
+ touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
+.round.rec{background:var(--red);color:#fff;animation:ring 1.2s ease-out infinite}
+.round.lock{background:var(--red);color:#fff}
+@keyframes ring{0%{box-shadow:0 0 0 0 rgba(239,68,68,.6)}100%{box-shadow:0 0 0 16px rgba(239,68,68,0)}}
+.lockhint{text-align:center;color:var(--text);font-size:15px;margin-top:10px}
+.lockhint:before{content:"";display:block;width:14px;height:8px;margin:0 auto 2px;border:solid var(--dim);border-width:2px 2px 0 0;transform:rotate(-45deg) translate(-2px,2px)}
 button{font:inherit}
-.big{width:100%;min-height:84px;border:0;border-radius:22px;background:var(--lime);color:#0b1a07;font-size:28px;font-weight:900;
- display:flex;align-items:center;justify-content:center;gap:12px;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
-.big.rec{background:var(--red);color:#fff;animation:ring 1.2s ease-out infinite}
-@keyframes ring{0%{box-shadow:0 0 0 0 rgba(239,68,68,.6)}100%{box-shadow:0 0 0 18px rgba(239,68,68,0)}}
-.row{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:10px}
-.btn{min-height:68px;border-radius:18px;border:2px solid var(--line);background:var(--card2);color:var(--text);font-size:22px;font-weight:800;
- display:flex;align-items:center;justify-content:center;gap:6px;padding:6px 4px;white-space:nowrap;min-width:0}
-@media (max-width:440px){.btn{font-size:20px}}
-.btn.go{background:var(--lime);color:#0b1a07;border-color:var(--lime)}
+.big{width:100%;min-height:56px;border:0;border-radius:18px;background:var(--lime);color:var(--text);font-size:19px;font-weight:800;
+ display:flex;align-items:center;justify-content:center;gap:10px}
+.row{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:8px}
+.btn{min-height:46px;border-radius:14px;border:1px solid var(--line);background:#fff;color:var(--text);font-size:16px;font-weight:700;
+ display:flex;align-items:center;justify-content:center;gap:6px;padding:6px 8px;white-space:nowrap;min-width:0;box-shadow:var(--shadow)}
+.btn.go{background:var(--lime);border-color:var(--lime)}
 .btn:disabled{opacity:.45}
-.draft{margin-top:10px;font-size:19px;color:var(--dim);text-align:center;min-height:26px}
-.msg{margin-top:12px;border-radius:16px;padding:12px 14px;font-size:21px;font-weight:700;background:var(--card2);border:1px solid var(--line);min-height:56px}
-.msg.ok{background:rgba(34,197,94,.18);border-color:#22c55e;color:#bbf7d0}
-.msg.err{background:rgba(127,29,29,.55);border-color:var(--red);color:#fecaca}
-.msg.info{color:var(--text)}
+.draft{margin-top:8px;font-size:14px;color:var(--dim);text-align:center;min-height:0}
+/* v1.0.32-phone: Allow phone control OFF on the PC -> view-only: no Control mode, keyboard, scroll buttons or composer */
+.ctloff{display:flex;align-items:center;gap:10px;background:#fff7ed;border:1px solid #fdba74;color:#9a3412;border-radius:16px;padding:11px 14px;
+ font-size:15.5px;font-weight:700;margin-bottom:12px;box-shadow:var(--shadow)}
+.ctloff svg.i{width:22px;height:22px;flex:0 0 auto}
+.ctloff small{display:block;font-weight:500;color:#9a3412;opacity:.85;font-size:13px;margin-top:1px}
+body.viewonly .composer,body.viewonly #kbB,body.viewonly .fab.sc,body.viewonly #kb,body.viewonly #sstrip,body.viewonly #hintT,
+body.viewonly #hintS,body.viewonly #draftRow,body.viewonly #lockHint,body.viewonly #draft{display:none!important}
+.seg button:disabled,.chip:disabled{opacity:.45}
+.msg{margin-top:10px;border-radius:14px;padding:10px 12px;font-size:15px;font-weight:600;background:#fff;border:1px solid var(--line)}
+.msg.ok{background:#ecfdf3;border-color:#86efac;color:#166534}
+.msg.err{background:#fef2f2;border-color:#fca5a5;color:#991b1b}
 .msg:empty{display:none}
-.login{max-width:440px;margin:30px auto 0;text-align:center}
-.login p{font-size:22px;color:var(--dim)}
-.login input{width:100%;font-size:44px;letter-spacing:14px;text-align:center;padding:14px;border-radius:18px;border:3px solid var(--line);
- background:#0b0e12;color:var(--text);margin:10px 0 16px;font-weight:800}
-.login input:focus{outline:none;border-color:var(--lime)}
-.empty{font-size:22px;color:var(--dim);padding:22px 8px;text-align:center}
-footer{display:flex;justify-content:space-between;align-items:center;margin-top:16px;color:#7d8696;font-size:15px}
-footer button{background:none;border:1px solid var(--line);color:var(--dim);border-radius:12px;padding:8px 14px;font-size:16px}
-.upd{display:flex;align-items:center;gap:10px;justify-content:space-between;background:rgba(155,225,93,.14);border:2px solid var(--lime);
- border-radius:18px;padding:10px 12px;margin-bottom:12px}
-.upd b{font-size:20px;line-height:1.25;display:block}
-.upd small,.updp .pm{display:block;font-size:15px;color:var(--dim);margin-top:2px}
-.upd .btn{min-height:56px;flex:0 0 auto;padding:6px 14px}
+.login{max-width:420px;margin:40px auto 0;text-align:center}
+.login p{font-size:18px;color:var(--dim)}
+.login input{width:100%;font-size:38px;letter-spacing:12px;text-align:center;padding:12px;border-radius:16px;border:2px solid var(--line);
+ background:#fff;color:var(--text);margin:10px 0 16px;font-weight:800}
+.login input:focus{outline:none;border-color:var(--lime-d)}
+.empty{font-size:17px;color:var(--dim);padding:22px 8px;text-align:center}
+.agent{display:flex;align-items:center;gap:10px;background:#fff;border:1px solid var(--line);border-radius:16px;padding:12px;margin-bottom:8px;box-shadow:var(--shadow)}
+.agent .an{flex:1 1 auto;min-width:0}
+.agent .an b{display:block;font-size:17px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.agent .an small{color:var(--dim);font-size:13px}
+.agent .btn{min-height:40px;font-size:14px;padding:4px 10px}
+.set{background:#fff;border:1px solid var(--line);border-radius:16px;padding:4px 14px;margin-bottom:12px;box-shadow:var(--shadow)}
+.set label,.set .li{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:13px 0;border-bottom:1px solid var(--line);font-size:16px}
+.set label:last-child,.set .li:last-child{border-bottom:0}
+.set small{display:block;color:var(--dim);font-size:13px;font-weight:400}
+.set select{font:inherit;font-size:15px;border:1px solid var(--line);border-radius:10px;padding:7px 8px;background:#fff}
+.meter{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:10px 0}
+.meter div{background:var(--card2);border-radius:12px;padding:10px;text-align:center}
+.meter b{display:block;font-size:22px}.meter small{color:var(--dim);font-size:13px}
+.bnav{position:fixed;left:0;right:0;bottom:0;background:rgba(255,255,255,.97);border-top:1px solid var(--line);display:flex;justify-content:space-around;
+ padding:8px 8px calc(8px + env(safe-area-inset-bottom));z-index:20}
+.bnav button{display:flex;flex-direction:column;align-items:center;gap:2px;border:0;background:none;border-radius:16px;padding:7px 16px;font-size:14px;color:var(--text);min-width:72px}
+.bnav button.on{background:var(--lime-bg);font-weight:700}
+.upd{display:flex;align-items:center;gap:10px;justify-content:space-between;background:var(--lime-bg);border:1px solid var(--lime-d);
+ border-radius:16px;padding:10px 12px;margin-bottom:12px}
+.upd b{font-size:16px;line-height:1.25;display:block}
+.upd small,.updp .pm{display:block;font-size:13px;color:var(--dim);margin-top:2px}
+.upd .btn{min-height:44px;flex:0 0 auto;padding:6px 12px}
+.card{background:#fff;border:1px solid var(--line);border-radius:16px;padding:12px;margin-bottom:12px}
 .updp{border-color:var(--amber)}
-.updp h2{font-size:24px;margin:2px 2px 8px}
-.updp.err{border-color:var(--red)}.updp.ok{border-color:#22c55e}
+.updp h2{font-size:20px;margin:2px 2px 8px}
+.updp.err{border-color:var(--red)}.updp.ok{border-color:var(--green)}
 .steps{display:grid;grid-template-columns:repeat(var(--n,4),1fr);gap:6px;margin:6px 0 10px;padding:0;list-style:none}
-.steps li{border-radius:12px;background:var(--card2);border:2px solid var(--line);text-align:center;padding:8px 2px;font-size:16px;font-weight:800;color:var(--dim)}
-.steps li.done{border-color:#22c55e;color:#bbf7d0}
-.steps li.now{border-color:var(--amber);color:var(--amber);animation:pulse 1.2s ease-in-out infinite}
-.steps li.bad{border-color:var(--red);color:#fecaca}
+.steps li{border-radius:10px;background:var(--card2);border:1px solid var(--line);text-align:center;padding:7px 2px;font-size:14px;font-weight:700;color:var(--dim)}
+.steps li.done{border-color:var(--green);color:#166534}
+.steps li.now{border-color:var(--amber);color:#92400e;animation:pulse 1.2s ease-in-out infinite}
+.steps li.bad{border-color:var(--red);color:#991b1b}
 @keyframes pulse{50%{opacity:.55}}
-.updp .um{font-size:18px;color:var(--text);min-height:24px}
-.updp pre{white-space:pre-wrap;word-break:break-word;font-size:12px;line-height:1.3;max-height:220px;overflow:auto;background:#0b0e12;
- border-radius:10px;padding:8px;color:#fecaca;margin:8px 0 0}
+.updp .um{font-size:15px;color:var(--text);min-height:20px}
+.updp pre{white-space:pre-wrap;word-break:break-word;font-size:12px;line-height:1.3;max-height:220px;overflow:auto;background:var(--card2);
+ border-radius:10px;padding:8px;color:#991b1b;margin:8px 0 0}
+footer{display:flex;justify-content:space-between;align-items:center;margin-top:14px;color:var(--dim);font-size:13px}
+footer button{background:#fff;border:1px solid var(--line);color:var(--text);border-radius:12px;padding:8px 14px;font-size:15px}
+@media (max-width:420px){.sechead h2,.dhead h2{font-size:21px}.sechead,.dhead{gap:7px}.chip{padding:7px 9px;font-size:14px}}
+@media (max-width:380px){.tabs button{font-size:13px;padding:8px 6px}.seg button{font-size:14px}h1{font-size:22px}}
 [hidden]{display:none!important}
 </style>
 </head>
 <body>
-<header><h1>Hark Manager</h1><div id="live" class="live off"><span class="dot"></span><span id="liveT">…</span></div></header>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+ <symbol id="i-mon" viewBox="0 0 24 24"><rect x="2.5" y="3.5" width="19" height="13" rx="2"/><path d="M8 21h8M12 16.5V21"/></symbol>
+ <symbol id="i-layers" viewBox="0 0 24 24"><path d="M12 2.5 2.5 7.5 12 12.5l9.5-5z"/><path d="m2.5 12 9.5 5 9.5-5"/><path d="m2.5 16.5 9.5 5 9.5-5"/></symbol>
+ <symbol id="i-user" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4.5 21a7.5 7.5 0 0 1 15 0"/></symbol>
+ <symbol id="i-gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.2"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></symbol>
+ <symbol id="i-bars" viewBox="0 0 24 24"><path d="M6 20v-6M12 20V8M18 20V4"/></symbol>
+ <symbol id="i-phone" viewBox="0 0 24 24"><rect x="7" y="2.5" width="10" height="19" rx="2"/><path d="M11 18h2"/></symbol>
+ <symbol id="i-kb" viewBox="0 0 24 24"><rect x="2.5" y="5.5" width="19" height="13" rx="2"/><path d="M6 9.5h.01M9 9.5h.01M12 9.5h.01M15 9.5h.01M18 9.5h.01M6 12.5h.01M9 12.5h.01M12 12.5h.01M15 12.5h.01M18 12.5h.01M8 15.5h8"/></symbol>
+ <symbol id="i-up" viewBox="0 0 24 24"><path d="m6 15 6-6 6 6"/></symbol>
+ <symbol id="i-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+ <symbol id="i-back" viewBox="0 0 24 24"><path d="M19 12H5M12 19l-7-7 7-7"/></symbol>
+ <symbol id="i-hand" viewBox="0 0 24 24"><path d="M9 11V5a1.8 1.8 0 0 1 3.6 0v5.5M12.6 10V8.6a1.8 1.8 0 0 1 3.6 0V11M16.2 11a1.8 1.8 0 0 1 3.6 0v3.5a6.5 6.5 0 0 1-6.5 6.5h-1.6a6 6 0 0 1-4.6-2.2L4 15.5a1.8 1.8 0 0 1 2.7-2.4L9 15"/></symbol>
+ <symbol id="i-pinch" viewBox="0 0 24 24"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/></symbol>
+ <symbol id="i-mic" viewBox="0 0 24 24"><rect x="9" y="2.5" width="6" height="12" rx="3"/><path d="M5 10.5a7 7 0 0 0 14 0M12 17.5V21"/></symbol>
+ <symbol id="i-clip" viewBox="0 0 24 24"><path d="m21 11-8.6 8.6a5 5 0 0 1-7-7l8.6-8.6a3.4 3.4 0 0 1 4.8 4.8L10.2 17.4a1.7 1.7 0 0 1-2.4-2.4l8-8"/></symbol>
+ <symbol id="i-send" viewBox="0 0 24 24"><path d="M21.5 2.5 10.5 13.5M21.5 2.5l-7 19-4-8-8-4z"/></symbol>
+ <symbol id="i-dots" viewBox="0 0 24 24"><circle cx="12" cy="5" r="1.3"/><circle cx="12" cy="12" r="1.3"/><circle cx="12" cy="19" r="1.3"/></symbol>
+ <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-2.6-6.4L21 8"/><path d="M21 3v5h-5"/></symbol>
+ <symbol id="i-logo" viewBox="0 0 24 24"><path d="M3 10v4M6.5 7v10M10 4v16M13.5 7v10M17 9.5v5M20.5 11v2" stroke-width="2.4"/></symbol>
+</svg>
+<header class="top">
+  <svg class="i logo"><use href="#i-logo"/></svg><h1>Hark Manager</h1>
+  <div id="live" class="live off"><span class="dot"></span><span id="liveT">…</span></div>
+  <button id="menuB" class="menuB" type="button" aria-label="Menu"><svg class="i"><use href="#i-dots"/></svg></button>
+</header>
+<div id="menu" class="menu" hidden><button id="mRefresh" type="button">Reload page</button><button id="mLogout" type="button">Logout</button></div>
 
 <section id="login" class="login" hidden>
   <p>Enter the PIN from Settings → Phone Link on your PC</p>
@@ -104,32 +223,129 @@ footer button{background:none;border:1px solid var(--line);color:var(--dim);bord
     <pre id="updLog" hidden></pre>
     <div class="row" id="updCloseRow" hidden><button id="updClose" class="btn" type="button">Close</button><span></span></div>
   </div>
-  <div id="tiles" class="tiles" role="tablist" aria-label="Multi-View tiles"></div>
-  <div id="empty" class="empty" hidden>Start a profile (or Live Multi-View) on your PC to see it here.</div>
-  <div class="card" id="pv">
-    <div class="ptitle"><b id="pvName">—</b><span id="pvChat"></span></div>
-    <div class="view"><img id="frame" alt="Live picture of the tile"><div id="ph" class="ph"><span id="phT">Pick a tile</span><small id="phS"></small></div><span id="age" class="age" hidden></span></div>
-  </div>
-  <button id="mic" class="big" type="button" aria-label="Hold to talk">🎤 <span id="micT">Hold to talk</span></button>
-  <div id="draft" class="draft"></div>
-  <div class="row">
-    <button id="play" class="btn" type="button" disabled>▶ Play</button>
-    <button id="send" class="btn" type="button" disabled>✈ Send</button>
-  </div>
-  <div class="row">
-    <button id="focus" class="btn" type="button">🔍 Focus on PC</button>
-    <button id="usage" class="btn" type="button">🔄 Check usage</button>
-  </div>
-  <div id="msg" class="msg" role="status" aria-live="polite"></div>
-  <footer><span id="ver"></span><button id="logout" type="button">Logout</button></footer>
+
+  <div id="ctlOff" class="ctloff" role="status" hidden><svg class="i"><use href="#i-hand"/></svg><div>Control is turned off on the PC<small>You can watch, but taps, keys and messages are off. Turn on Allow phone control in the Manager's Settings &gt; Phone Link.</small></div></div>
+  <nav id="tabs" class="tabs" role="tablist" aria-label="Sections">
+    <button type="button" data-tab="grid" class="on"><svg class="i"><use href="#i-mon"/></svg>Live grid</button>
+    <button type="button" data-tab="screens"><svg class="i"><use href="#i-layers"/></svg>Screens</button>
+    <button type="button" data-tab="agents"><svg class="i"><use href="#i-user"/></svg>Agents</button>
+    <button type="button" data-tab="settings"><svg class="i"><use href="#i-gear"/></svg>Settings</button>
+  </nav>
+
+  <!-- Live grid -->
+  <section id="tab-grid" class="tab">
+    <div class="sechead"><svg class="i"><use href="#i-mon"/></svg><h2>Live grid</h2><span id="nTiles" class="count"></span></div>
+    <div id="tiles" class="grid" role="list" aria-label="Running profiles"></div>
+    <div id="empty" class="empty" hidden>Start a profile (or Live Multi-View) on your PC to see it here.</div>
+  </section>
+
+  <!-- one tile: Live / Control -->
+  <section id="tab-tile" class="tab" hidden>
+    <div class="dhead">
+      <button id="back" class="back" type="button" aria-label="Back to Live grid"><svg class="i"><use href="#i-back"/></svg></button>
+      <h2 id="pvName">—</h2>
+      <select id="zoomT" class="chip lime" aria-label="Zoom"><option value="1">Zoom 100%</option><option value="1.25">Zoom 125%</option><option value="1.5">Zoom 150%</option><option value="2">Zoom 200%</option><option value="3">Zoom 300%</option></select>
+      <button id="focus" class="chip" type="button"><svg class="i"><use href="#i-mon"/></svg>Focus on PC</button>
+    </div>
+    <div id="modeSeg" class="seg" role="tablist" aria-label="Mode">
+      <button id="modeLive" type="button" class="on" role="tab">Live</button>
+      <button id="modeCtl" type="button" role="tab">Control</button>
+    </div>
+    <div id="pv" class="view">
+      <div id="stageT" class="stage"><video id="vidT" playsinline muted autoplay hidden></video><img id="frame" alt="Live picture of the tile"></div>
+      <div id="ph" class="ph"><span id="phT">Pick a tile</span><small id="phS"></small></div>
+      <span id="age" class="age" hidden></span>
+      <div id="ringT" class="ring"></div>
+      <div id="hintT" class="hint" hidden><span><svg class="i"><use href="#i-hand"/></svg>Tap to click</span><span><svg class="i"><use href="#i-pinch"/></svg>Pinch to zoom</span></div>
+      <div id="sstrip" class="sstrip" hidden><button id="sUp" type="button" aria-label="Scroll up"><svg class="i"><use href="#i-up"/></svg></button><div class="grip"></div><button id="sDown" type="button" aria-label="Scroll down"><svg class="i"><use href="#i-down"/></svg></button></div>
+    </div>
+    <div class="stat"><span id="statT"></span><span id="pvChat"></span></div>
+    <div id="draft" class="draft"></div>
+    <div id="draftRow" class="row" hidden>
+      <button id="play" class="btn" type="button" disabled>▶ Play</button>
+      <button id="send" class="btn" type="button" disabled>✈ Send</button>
+    </div>
+    <div id="lockHint" class="lockhint" hidden>Slide up to lock</div>
+    <div class="composer">
+      <button id="attB" class="att" type="button" aria-label="Check usage" title="🔄 Check usage"><svg class="i"><use href="#i-refresh"/></svg></button>
+      <input id="ctext" type="text" placeholder="Message agent…" aria-label="Message agent" enterkeyhint="send" autocomplete="off">
+      <button id="ctSend" class="round" type="button" aria-label="Send message" hidden><svg class="i"><use href="#i-send"/></svg></button>
+      <button id="mic" class="round" type="button" aria-label="Hold to talk"><svg class="i"><use href="#i-mic"/></svg><span id="micT" hidden>Hold to talk</span></button>
+    </div>
+    <div class="row"><button id="usage" class="btn" type="button">🔄 Check usage</button><span id="usageTxt" class="btn" style="box-shadow:none;border:0;background:none;font-weight:600"></span></div>
+    <div id="msg" class="msg" role="status" aria-live="polite"></div>
+  </section>
+
+  <!-- Screens -->
+  <section id="tab-screens" class="tab" hidden>
+    <div class="sechead"><svg class="i"><use href="#i-mon"/></svg><h2>Screens</h2>
+      <select id="zoomS" class="chip lime" aria-label="Zoom"><option value="1">Zoom 100%</option><option value="1.25">Zoom 125%</option><option value="1.5">Zoom 150%</option><option value="2">Zoom 200%</option><option value="3">Zoom 300%</option></select>
+      <button id="sfocus" class="chip" type="button"><svg class="i"><use href="#i-mon"/></svg>Focus on PC</button></div>
+    <div id="monSeg" class="seg" role="tablist" aria-label="Monitors"></div>
+    <div id="sview" class="view">
+      <div id="stageS" class="stage"><video id="vidS" playsinline muted autoplay hidden></video><img id="sframe" alt="Live picture of the PC screen" hidden></div>
+      <div id="sph" class="ph"><span id="sphT">Connecting…</span><small id="sphS"></small></div>
+      <span id="sage" class="age" hidden></span>
+      <div id="ringS" class="ring"></div>
+      <div id="hintS" class="hint"><span><svg class="i"><use href="#i-hand"/></svg>Tap to click</span><span><svg class="i"><use href="#i-pinch"/></svg>Pinch to zoom</span></div>
+      <button id="kbB" class="fab kb" type="button" aria-label="Keyboard"><svg class="i"><use href="#i-kb"/></svg></button>
+      <div class="fab sc"><button id="scUp" type="button" aria-label="Scroll up"><svg class="i"><use href="#i-up"/></svg></button><button id="scDown" type="button" aria-label="Scroll down"><svg class="i"><use href="#i-down"/></svg></button></div>
+    </div>
+    <div class="stat"><span id="statS"></span><span id="dataS"></span></div>
+    <div id="kb" class="kbsheet" hidden>
+      <textarea id="kbText" placeholder="Type here, then Send to PC" aria-label="Text for the PC"></textarea>
+      <div class="row"><button id="kbSend" class="btn go" type="button">Send to PC</button><button id="kbClose" class="btn" type="button">Close</button></div>
+      <div id="keys" class="keys">
+        <button data-k="enter" type="button">Enter</button><button data-k="backspace" type="button">⌫ Back</button><button data-k="tab" type="button">Tab</button><button data-k="esc" type="button">Esc</button>
+        <button data-k="left" type="button">←</button><button data-k="up" type="button">↑</button><button data-k="down" type="button">↓</button><button data-k="right" type="button">→</button>
+        <button data-k="ctrl+a" type="button">Ctrl+A</button><button data-k="ctrl+c" type="button">Ctrl+C</button><button data-k="ctrl+v" type="button">Ctrl+V</button><button data-k="ctrl+z" type="button">Ctrl+Z</button>
+        <button data-k="home" type="button">Home</button><button data-k="end" type="button">End</button><button data-k="pageup" type="button">PgUp</button><button data-k="pagedown" type="button">PgDn</button>
+      </div>
+    </div>
+    <div id="smsg" class="msg" role="status" aria-live="polite"></div>
+  </section>
+
+  <!-- Agents (usage) -->
+  <section id="tab-agents" class="tab" hidden>
+    <div class="sechead"><svg class="i"><use href="#i-bars"/></svg><h2>Agents</h2><span id="nAgents" class="count"></span></div>
+    <div id="agents"></div>
+    <div id="amsg" class="msg" role="status" aria-live="polite"></div>
+  </section>
+
+  <!-- Settings -->
+  <section id="tab-settings" class="tab" hidden>
+    <div class="sechead"><svg class="i"><use href="#i-gear"/></svg><h2>Settings</h2></div>
+    <div class="set">
+      <label>Video<small>Direct (WebRTC) is fastest; Pictures only uses the link</small><select id="setVideo"><option value="auto">Direct (WebRTC)</option><option value="jpeg">Pictures only</option></select></label>
+      <label>Frame rate<small>Pictures per second while watching</small><select id="setFps"><option value="1">1 fps</option><option value="2">2 fps</option><option value="5">5 fps</option><option value="10">10 fps</option><option value="15">15 fps</option></select></label>
+      <label>Quality<small>Lower uses less mobile data</small><select id="setQ"><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option></select></label>
+      <label>Grid thumbnails<small>How often the Live grid refreshes</small><select id="setThumb"><option value="0">Off</option><option value="3">Every 3 s</option><option value="6">Every 6 s</option><option value="15">Every 15 s</option></select></label>
+      <div class="li"><span>Data saver<small>Only changed frames are sent; a still screen costs almost nothing</small></span><b>On</b></div>
+    </div>
+    <div class="set"><div class="li" style="display:block"><span>Data used</span>
+      <div class="meter"><div><b id="dSess">0 MB</b><small>This session</small></div><div><b id="dMonth">0 MB</b><small>This month</small></div></div>
+      <small id="dKind"></small></div></div>
+    <footer><span id="ver"></span><button id="logout" type="button">Logout</button></footer>
+  </section>
 </main>
 
+<nav id="bnav" class="bnav" hidden>
+  <button type="button" data-tab="grid" class="on"><svg class="i"><use href="#i-mon"/></svg>Live</button>
+  <button type="button" data-tab="screens"><svg class="i"><use href="#i-layers"/></svg>Screens</button>
+  <button type="button" data-tab="agents"><svg class="i"><use href="#i-bars"/></svg>Usage</button>
+  <button type="button" data-tab="settings"><svg class="i"><use href="#i-gear"/></svg>Settings</button>
+</nav>
 <script>
 "use strict";
 const $ = s => document.querySelector(s);
 const S = { tiles: [], sel: localStorage.getItem("hbm_sel") || "", draft: null, rec: null, holding: false, stream: null,
-            frameT: 0, frameUrl: "", lastFrame: 0, polls: 0, authed: false, usageWait: null };
-function say(text, kind) { const m = $("#msg"); m.textContent = text || ""; m.className = "msg " + (kind || "info"); }
+            frameT: 0, frameUrl: "", lastFrame: 0, polls: 0, authed: false, usageWait: null, tab: "grid",
+            screens: [], mon: +(localStorage.getItem("hbm_mon") || 1), rtc: false, stun: "stun:stun.l.google.com:19302",
+            mode: localStorage.getItem("hbm_mode") || "live", control: true };
+const CFG = Object.assign({ video: "auto", fps: 5, q: "medium", thumb: 6 }, JSON.parse(localStorage.getItem("hbm_cfg") || "{}"));
+function saveCfg() { localStorage.setItem("hbm_cfg", JSON.stringify(CFG)); }
+function sayIn(sel, text, kind) { const m = $(sel); m.textContent = text || ""; m.className = "msg " + (kind || "info"); }
+function say(text, kind) { sayIn(S.tab === "screens" ? "#smsg" : S.tab === "agents" ? "#amsg" : "#msg", text, kind); }
 function setLive(on, t) { $("#live").classList.toggle("off", !on); $("#liveT").textContent = t || (on ? "Live" : "Offline"); }
 // v1.0.29: every request carries ngrok-skip-browser-warning, so a Fixed link (ngrok free plan) never answers with
 // ngrok's "You are about to visit" page (only a first page load, before the service worker runs, can show it once)
@@ -143,11 +359,29 @@ async function api(path, opt) {
   setLive(true);
   return r;
 }
-const post = (path, obj) => api(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(obj || {}) }).then(r => r.json());
+const post = (path, obj) => api(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(obj || {}) })
+  .then(r => r.json()).then(j => { if (j && j.error === "control_off") setControl(false); return j; });
+// v1.0.32-phone: Allow phone control (PC Settings > Phone Link). OFF = view-only: the live grid, Screens video and usage
+// keep working; Control mode, keyboard, scroll buttons, Focus on PC and the composer are hidden / disabled. The flag comes
+// with every status poll (/api/tiles every 3 s, /api/screens, /api/data) and with any refused input (403 control_off).
+const CTL_OFF = "Control is turned off on the PC";
+function setControl(on) {
+  on = on !== false;
+  const was = S.control; S.control = on;
+  document.body.classList.toggle("viewonly", !on);
+  $("#ctlOff").hidden = on;
+  $("#modeCtl").disabled = !on; $("#focus").disabled = !on; $("#sfocus").disabled = !on;
+  $("#modeCtl").title = on ? "" : CTL_OFF;
+  if (!on && S.rec) releaseMic();
+  if (was !== on) setMode(S.mode);
+}
+function ctlOk(msgSel) { if (S.control) return true; if (msgSel) sayIn(msgSel, CTL_OFF, "err"); else say(CTL_OFF, "err"); return false; }
+const fmtMB = b => (b >= 1073741824 ? (b / 1073741824).toFixed(2) + " GB" : (b / 1048576).toFixed(b < 10485760 ? 2 : 1) + " MB");
 
 // ---------- login ----------
 function showLogin(m) {
-  S.authed = false; $("#app").hidden = true; $("#login").hidden = false; setLive(false, "PIN");
+  S.authed = false; $("#app").hidden = true; $("#bnav").hidden = true; $("#login").hidden = false; setLive(false, "PIN");
+  stopAllViews();
   if (m) { $("#loginMsg").textContent = m; $("#loginMsg").className = "msg err"; }
   setTimeout(() => $("#pin").focus(), 100);
 }
@@ -167,33 +401,100 @@ $("#loginB").onclick = login;
 $("#pin").addEventListener("keydown", e => { if (e.key === "Enter") login(); });
 $("#pin").addEventListener("input", e => { const v = e.target.value.replace(/\D/g, "").slice(0, 6); e.target.value = v; if (v.length === 6) login(); });
 
-// ---------- tiles ----------
+// ---------- tabs ----------
+function showTab(tab) {
+  if (tab === "tile" && !tileById(S.sel)) tab = "grid";
+  S.tab = tab; localStorage.setItem("hbm_tab", tab);
+  for (const s of document.querySelectorAll("main .tab")) s.hidden = s.id !== "tab-" + tab;
+  const nav = tab === "tile" ? "grid" : tab;
+  for (const b of document.querySelectorAll("#tabs button, #bnav button")) b.classList.toggle("on", b.dataset.tab === nav);
+  if (tab === "tile") liveRun(); else TV.stop();
+  if (tab === "screens") { loadScreens(); } else SV.stop();
+  if (tab === "grid") thumbsNow();
+  if (tab === "settings" || tab === "screens") loadData();
+  if (tab === "agents") renderAgents();
+  window.scrollTo(0, 0);
+}
+for (const b of document.querySelectorAll("#tabs button, #bnav button")) b.onclick = () => showTab(b.dataset.tab);
+$("#back").onclick = () => showTab("grid");
+$("#menuB").onclick = e => { e.stopPropagation(); $("#menu").hidden = !$("#menu").hidden; };
+document.addEventListener("click", () => { $("#menu").hidden = true; });
+$("#mRefresh").onclick = () => location.reload();
+
+// ---------- tiles: Live grid, Agents ----------
 function tileById(id) { return S.tiles.find(t => t.id === id); }
+function svgUse(id) { const s = document.createElementNS("http://www.w3.org/2000/svg", "svg"); s.setAttribute("class", "i");
+  const u = document.createElementNS("http://www.w3.org/2000/svg", "use"); u.setAttribute("href", "#" + id); s.append(u); return s; }
+function el(tag, cls, text) { const e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; }
+function pillOf(t) { const pl = el("span", "pill", t.usage.text); pl.style.background = t.usage.bg; pl.style.color = t.usage.fg; pl.dataset.level = t.usage.level; return pl; }
+const THUMBS = {};
 function renderTiles() {
-  const box = $("#tiles"); box.innerHTML = "";
+  const box = $("#tiles");
   $("#empty").hidden = S.tiles.length > 0;
-  if (S.tiles.length && !tileById(S.sel)) S.sel = S.tiles[0].id;
+  $("#nTiles").textContent = S.tiles.length ? S.tiles.length + (S.tiles.length === 1 ? " session" : " sessions") : "";
+  const ids = S.tiles.map(t => t.id).join("|");
+  if (box.dataset.ids !== ids) {           // rebuild only when the set changes (thumbnails stay in place)
+    box.innerHTML = ""; box.dataset.ids = ids;
+    for (const t of S.tiles) {
+      const b = el("button", "tile"); b.type = "button"; b.dataset.id = t.id; b.setAttribute("role", "listitem");
+      const th = el("div", "th"); th.append(svgUse("i-mon"), el("div", "nm", t.name), el("span", "pill"));
+      const sub = el("div", "sub"); sub.append(el("span", "d"), el("span", "st"));
+      const thumb = el("div", "thumb"); const im = el("img"); im.alt = ""; im.hidden = true; thumb.append(im, el("div", "tw", "Loading…"));
+      const foot = el("div", "foot"); foot.append(svgUse("i-mon"), el("span", "ft"));
+      b.append(th, sub, thumb, foot);
+      b.onclick = () => openTile(t.id);
+      box.append(b);
+    }
+  }
   for (const t of S.tiles) {
-    const b = document.createElement("button");
-    b.type = "button"; b.className = "tile" + (t.id === S.sel ? " sel" : ""); b.setAttribute("role", "tab"); b.setAttribute("aria-selected", t.id === S.sel);
-    b.dataset.id = t.id;
-    const nm = document.createElement("div"); nm.className = "nm"; nm.textContent = t.name;
-    const pl = document.createElement("span"); pl.className = "pill"; pl.textContent = t.usage.text;
-    pl.style.background = t.usage.bg; pl.style.color = t.usage.fg; pl.dataset.level = t.usage.level;
-    b.append(nm, pl);
-    b.onclick = () => { S.sel = t.id; localStorage.setItem("hbm_sel", t.id); renderTiles(); liveRun(); };
-    box.append(b);
+    const b = box.querySelector(`.tile[data-id="${CSS.escape(t.id)}"]`); if (!b) continue;
+    b.classList.toggle("sel", t.id === S.sel);
+    b.querySelector(".nm").textContent = t.name;
+    b.querySelector(".pill").replaceWith(pillOf(t));
+    b.querySelector(".sub .d").classList.toggle("off", !!t.hidden);
+    b.querySelector(".sub .st").textContent = t.hidden ? "Online · Hidden" : (t.bridge ? "Online · Active" : "Online");
+    b.querySelector(".ft").textContent = "Cent · " + (t.mv ? "Multi-View" : "Window");
+    const tw = b.querySelector(".tw");
+    if (t.hidden && !THUMBS[t.id]) tw.textContent = "Tile hidden";
   }
   const cur = tileById(S.sel);
   $("#pvName").textContent = cur ? cur.name : "—";
-  $("#pvChat").textContent = cur && cur.usage ? cur.usage.text : "";
+  $("#usageTxt").textContent = cur && cur.usage ? cur.usage.text : "";
   ["#focus", "#usage", "#mic"].forEach(s => $(s).disabled = !cur);
-  if (!cur) placeholder(S.tiles.length ? "Pick a tile" : "No profiles running", S.tiles.length ? "" : "Start a profile on your PC");
+  if (!S.control) { $("#focus").disabled = true; $("#mic").disabled = true; }   // view-only (Allow phone control OFF)
+  if (S.tab === "tile" && !cur) showTab("grid");
+  if (S.tab === "agents") renderAgents();
+}
+function renderAgents() {
+  const box = $("#agents"); box.innerHTML = "";
+  $("#nAgents").textContent = S.tiles.length ? S.tiles.length + " running" : "";
+  if (!S.tiles.length) { box.append(el("div", "empty", "No profiles running")); return; }
+  for (const t of S.tiles) {
+    const r = el("div", "agent"); r.dataset.id = t.id;
+    const an = el("div", "an"); an.append(el("b", "", t.name), el("small", "", t.bridge ? "Bridge connected" : "Bridge not connected"));
+    const u = el("button", "btn", "🔄 Check usage"); u.type = "button"; u.onclick = () => checkUsage(t.id);
+    const o = el("button", "btn", "Open"); o.type = "button"; o.onclick = () => openTile(t.id);
+    r.append(an, pillOf(t), u, o); box.append(r);
+  }
+}
+// v1.0.33 cache-bust: the PC stamps its app version into this page when it serves it. When the PC answers with
+// another version (the Manager was updated by SYNC or on the PC while this page or the Home-screen app stayed open,
+// or the phone restored an old copy), the page reloads ONCE into the new one (?v=<version>; no loop: remembered
+// per version in sessionStorage). Not during an Update now started on this phone: that flow reloads by itself.
+const PAGE_VER = "__HBM_PAGE_VERSION__";
+function checkPageVersion(v) {
+  if (!v || PAGE_VER.startsWith("__") || v === PAGE_VER || U.active || U.from) return;
+  const k = "hbm_reload_for";
+  try { if (sessionStorage.getItem(k) === v) return; sessionStorage.setItem(k, v); } catch (e) { return; }
+  const u = new URL(location.href); u.searchParams.set("v", v);
+  location.replace(u.toString());
 }
 async function loadTiles() {
   try {
     const j = await api("/api/tiles").then(r => r.json());
+    checkPageVersion(j.version);
     S.tiles = j.tiles || []; $("#ver").textContent = j.version ? "v" + j.version : "";
+    if ("control" in j) setControl(j.control);
     renderTiles();
     if (j.update) updRender(j.update);
     if (S.usageWait) {
@@ -203,105 +504,476 @@ async function loadTiles() {
     }
   } catch (e) { if (String(e.message) !== "auth") setLive(false); }
 }
-
-// ---------- live preview (only while this page is visible) ----------
-// v1.0.28: one live stream of the selected profile (fetch + ReadableStream, records [type][len][payload]):
-// pictures replace each other only once decoded (no flicker, the last one stays while the next loads); the PC
-// side picks the source (window / bridge screencast) and adapts size + quality to this phone's connection.
-// Old browsers / a failing stream fall back to one picture per ~1.2 s.
-function placeholder(t, s) { $("#ph").hidden = false; $("#phT").textContent = t; $("#phS").textContent = s || ""; }
-const LV = { ac: null, id: "", got: [], decoding: false, next: null, fails: 0, poll: false, retryT: 0, state: null };
-function badge(t) { const a = $("#age"); a.textContent = t; a.hidden = !t; }
-function showPic(bytes) {
-  if (LV.decoding) { LV.next = bytes; return; }       // only the newest waits: the phone never falls behind
-  LV.decoding = true;
-  const u = URL.createObjectURL(new Blob([bytes], { type: "image/jpeg" }));
-  const im = new Image();
-  const done = ok => {
-    if (ok) {
-      const f = $("#frame"); const old = S.frameUrl; f.src = u; S.frameUrl = u;
-      if (old) setTimeout(() => URL.revokeObjectURL(old), 1000);
-      $("#ph").hidden = true; S.lastFrame = Date.now();
-    } else URL.revokeObjectURL(u);
-    LV.decoding = false;
-    if (LV.next) { const n = LV.next; LV.next = null; showPic(n); }
-  };
-  im.onload = () => done(true); im.onerror = () => done(false); im.src = u;
+function openTile(id) {
+  S.sel = id; localStorage.setItem("hbm_sel", id);
+  renderTiles(); setMode(S.mode); showTab("tile");
 }
-function liveState(st) {
-  LV.state = st;
-  const now = Date.now();
-  LV.got = LV.got.filter(t => now - t < 3000);
-  const fps = LV.got.length / 3;
-  if (st && st.why && (!S.lastFrame || now - S.lastFrame > 8000) && st.src !== "starting") placeholder("Tile hidden", st.why);
-  else if (st && st.why && !S.lastFrame) placeholder(st.src === "starting" ? "Connecting live view…" : "Tile hidden", st.why);
-  badge(S.lastFrame && now - S.lastFrame > 4000 ? Math.round((now - S.lastFrame) / 1000) + " s ago" : (fps >= 0.4 ? fps.toFixed(1) + " fps" : ""));
-}
-function liveStop() { clearTimeout(LV.retryT); clearTimeout(S.frameT); if (LV.ac) { LV.ac.abort(); LV.ac = null; } }
-async function liveRun() {
-  liveStop();
-  if (document.hidden || !S.authed) return;
-  const id = S.sel;
-  if (!id || !tileById(id)) return;
-  if (LV.poll || !window.ReadableStream) return frameNow();
-  if (LV.id !== id) { LV.id = id; S.lastFrame = 0; LV.got = []; placeholder("Connecting live view…", ""); }
-  const ac = new AbortController(); LV.ac = ac;
-  let any = false;
-  try {
-    const r = await fetch("/api/stream?tile=" + encodeURIComponent(id) + "&fps=5&t=" + Date.now(),
-                          { credentials: "same-origin", cache: "no-store", headers: HDR, signal: ac.signal });
-    if (r.status === 401) { showLogin(); return; }
-    if (!r.ok || !r.body) throw new Error("http " + r.status);
-    setLive(true);
-    const rd = r.body.getReader();
-    let buf = new Uint8Array(0);
-    for (;;) {
-      const { value, done } = await rd.read();
-      if (done) break;
-      const nb = new Uint8Array(buf.length + value.length); nb.set(buf); nb.set(value, buf.length); buf = nb;
-      while (buf.length >= 5) {
-        const len = ((buf[1] << 24) | (buf[2] << 16) | (buf[3] << 8) | buf[4]) >>> 0;
-        if (buf.length < 5 + len) break;
-        const kind = buf[0], pl = buf.subarray(5, 5 + len);
-        buf = buf.slice(5 + len);
-        if (id !== S.sel) { ac.abort(); LV.ac = null; setTimeout(liveRun, 0); return; }
-        if (kind === 1) { any = true; LV.fails = 0; LV.got.push(Date.now()); showPic(pl.slice()); liveState(LV.state && Object.assign({}, LV.state, { why: "" })); }
-        else if (kind === 2) { try { liveState(JSON.parse(new TextDecoder().decode(pl))); } catch (e) {} }
-      }
+// grid thumbnails: one small picture per tile, one tile at a time, every CFG.thumb s (0 = off), only on the grid
+let thumbT = 0, thumbBusy = false;
+async function thumbsNow() {
+  clearTimeout(thumbT);
+  if (document.hidden || !S.authed || S.tab !== "grid" || !(+CFG.thumb)) return;
+  if (!thumbBusy) {
+    thumbBusy = true;
+    for (const t of S.tiles.slice()) {
+      if (S.tab !== "grid") break;
+      try {
+        const r = await api("/api/frame?tile=" + encodeURIComponent(t.id) + "&t=" + Date.now());
+        if ((r.headers.get("Content-Type") || "").startsWith("image/jpeg")) {
+          const u = URL.createObjectURL(await r.blob());
+          const b = $(`#tiles .tile[data-id="${CSS.escape(t.id)}"]`);
+          if (b) { const im = b.querySelector(".thumb img"); const old = THUMBS[t.id]; im.src = u; im.hidden = false; b.querySelector(".tw").hidden = true;
+                   THUMBS[t.id] = u; if (old) setTimeout(() => URL.revokeObjectURL(old), 1000); }
+        }
+      } catch (e) { if (e.message === "auth") break; }
     }
-  } catch (e) {
-    if (ac.signal.aborted) return;
+    thumbBusy = false;
   }
-  if (LV.ac !== ac) return;
-  if (!any && ++LV.fails >= 3) { LV.poll = true; return frameNow(); }   // the stream does not get through: pictures one by one
-  LV.retryT = setTimeout(liveRun, any ? 200 : 1500);
+  thumbT = setTimeout(thumbsNow, Math.max(2, +CFG.thumb) * 1000);
 }
+
+// ---------- picture position: a tap on the (zoomed / panned) picture -> 0..1 of the PC picture ----------
+function normPoint(cx, cy, r) {
+  if (!r || r.width <= 0 || r.height <= 0) return null;
+  const nx = (cx - r.left) / r.width, ny = (cy - r.top) / r.height;
+  if (nx < 0 || ny < 0 || nx > 1 || ny > 1) return null;
+  return { x: Math.round(nx * 10000) / 10000, y: Math.round(ny * 10000) / 10000 };
+}
+function clampPan(z, tx, ty, w, h) {
+  return { tx: Math.min(0, Math.max(w - w * z, tx)), ty: Math.min(0, Math.max(h - h * z, ty)) };
+}
+// pinch zoom + pan + tap / long-press on one view
+function Gest(o) {
+  const G = { z: 1, tx: 0, ty: 0, pts: new Map(), pinch: null, tap: null, longT: 0 };
+  const view = o.view, stage = o.stage;
+  function apply() {
+    const w = view.clientWidth, h = stage.offsetHeight || view.clientHeight;
+    const c = clampPan(G.z, G.tx, G.ty, w, h); G.tx = c.tx; G.ty = c.ty;
+    stage.style.transform = G.z === 1 ? "" : `translate(${G.tx}px,${G.ty}px) scale(${G.z})`;
+    if (o.zoomSel) { const opts = [...o.zoomSel.options]; let best = opts[0];
+      for (const op of opts) if (Math.abs(+op.value - G.z) < Math.abs(+best.value - G.z)) best = op;
+      o.zoomSel.value = best.value; if (Math.abs(+best.value - G.z) > 0.02) best.textContent = "Zoom " + Math.round(G.z * 100) + "%"; }
+  }
+  G.setZoom = (z, cx, cy) => {
+    const r = view.getBoundingClientRect();
+    cx = cx === undefined ? r.width / 2 : cx; cy = cy === undefined ? r.height / 2 : cy;
+    const nz = Math.max(1, Math.min(4, z)), px = (cx - G.tx) / G.z, py = (cy - G.ty) / G.z;
+    G.z = nz; G.tx = cx - px * nz; G.ty = cy - py * nz; apply();
+  };
+  G.reset = () => { G.z = 1; G.tx = 0; G.ty = 0; apply(); };
+  G.center = () => { const r = view.getBoundingClientRect(); return normPoint(r.left + r.width / 2, r.top + r.height / 2, o.media().getBoundingClientRect()); };
+  if (o.zoomSel) o.zoomSel.onchange = () => { [...o.zoomSel.options].forEach(op => op.textContent = "Zoom " + Math.round(+op.value * 100) + "%"); G.setZoom(+o.zoomSel.value); };
+  const skip = e => e.target.closest(".fab,.sstrip,button");
+  view.addEventListener("pointerdown", e => {
+    if (skip(e)) return;
+    view.setPointerCapture(e.pointerId);
+    G.pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (G.pts.size === 1) {
+      G.tap = { x: e.clientX, y: e.clientY, t: Date.now(), moved: false, long: false, tx: G.tx, ty: G.ty };
+      clearTimeout(G.longT);
+      G.longT = setTimeout(() => { if (G.tap && !G.tap.moved) { G.tap.long = true; o.onLong && o.onLong(e.clientX, e.clientY); } }, 650);
+    } else if (G.pts.size === 2) {
+      clearTimeout(G.longT); G.tap = null;
+      const [a, b] = [...G.pts.values()]; const r = view.getBoundingClientRect();
+      G.pinch = { d: Math.hypot(a.x - b.x, a.y - b.y) || 1, z: G.z, mx: (a.x + b.x) / 2 - r.left, my: (a.y + b.y) / 2 - r.top, tx: G.tx, ty: G.ty };
+    }
+  });
+  view.addEventListener("pointermove", e => {
+    if (!G.pts.has(e.pointerId)) return;
+    G.pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (G.pinch && G.pts.size >= 2) {
+      const [a, b] = [...G.pts.values()]; const r = view.getBoundingClientRect();
+      const d = Math.hypot(a.x - b.x, a.y - b.y), mx = (a.x + b.x) / 2 - r.left, my = (a.y + b.y) / 2 - r.top;
+      const nz = Math.max(1, Math.min(4, G.pinch.z * d / G.pinch.d));
+      const px = (G.pinch.mx - G.pinch.tx) / G.pinch.z, py = (G.pinch.my - G.pinch.ty) / G.pinch.z;
+      G.z = nz; G.tx = mx - px * nz; G.ty = my - py * nz; apply();
+    } else if (G.tap) {
+      const dx = e.clientX - G.tap.x, dy = e.clientY - G.tap.y;
+      if (Math.hypot(dx, dy) > 8) { G.tap.moved = true; clearTimeout(G.longT); }
+      if (G.tap.moved && G.z > 1) { G.tx = G.tap.tx + dx; G.ty = G.tap.ty + dy; apply(); }
+    }
+  });
+  const end = e => {
+    if (!G.pts.has(e.pointerId)) return;
+    G.pts.delete(e.pointerId);
+    if (G.pts.size < 2) G.pinch = null;
+    if (G.pts.size === 0) {
+      clearTimeout(G.longT);
+      const t = G.tap; G.tap = null;
+      if (t && !t.moved && !t.long && Date.now() - t.t < 600 && e.type === "pointerup") o.onTap && o.onTap(e.clientX, e.clientY);
+    }
+  };
+  ["pointerup", "pointercancel"].forEach(ev => view.addEventListener(ev, end));
+  view.addEventListener("contextmenu", e => e.preventDefault());
+  window.addEventListener("resize", apply);
+  return G;
+}
+function ring(ringEl, view, cx, cy) {
+  const r = view.getBoundingClientRect();
+  ringEl.style.left = (cx - r.left) + "px"; ringEl.style.top = (cy - r.top) + "px";
+  ringEl.classList.add("on"); setTimeout(() => ringEl.classList.remove("on"), 60);
+}
+
+// ---------- video: WebRTC peer to peer first, JPEG pictures over the link as the fallback ----------
+// v1.0.32: the phone sends its SDP offer to /api/rtc/offer (PIN session), the PC answers; video then flows directly
+// (UDP, Google STUN). No first video frame within 8 s (strict NAT / firewall, WebRTC off) -> one stream of JPEG
+// pictures over the link (fetch + ReadableStream, records [type][len][payload]); pictures replace each other only
+// once decoded (no flicker). Both send changed pictures only, at the fps / quality in Settings.
+const RTC_WAIT = 8000;
+window.__hbm = { views: {} };
+function Viewer(o) {
+  const V = { o, gen: 0, pc: null, pcId: "", ac: null, mode: "", got: [], bytes: [], lastFrame: 0, decoding: false, next: null,
+              url: "", fails: 0, statT: 0, retryT: 0, note: "", state: null, frames: 0 };
+  window.__hbm.views[o.name] = V;
+  const ph = (t, s) => { o.ph.hidden = false; o.phT.textContent = t; o.phS.textContent = s || ""; };
+  V.ph = ph;
+  function stat() {
+    const now = Date.now();
+    V.got = V.got.filter(t => now - t < 3000); V.bytes = V.bytes.filter(b => now - b[0] < 3000);
+    if (V.mode === "jpeg") {
+      V.fps = V.got.length / 3; V.kbps = V.bytes.reduce((a, b) => a + b[1], 0) / 3 / 1024;
+    }
+    const age = V.lastFrame ? (now - V.lastFrame) / 1000 : 0;
+    o.stat.textContent = !V.mode ? (V.note || "") :
+      (V.mode === "webrtc" ? "Direct video" : "Pictures over the link") + " · " + (V.fps || 0).toFixed(1) + " fps · " +
+      Math.round(V.kbps || 0) + " KB/s" + (V.mode === "jpeg" && age > 4 ? " · still screen" : "");
+    o.age.hidden = true;
+  }
+  function showPic(bytes) {
+    if (V.decoding) { V.next = bytes; return; }        // only the newest waits: the phone never falls behind
+    V.decoding = true;
+    const u = URL.createObjectURL(new Blob([bytes], { type: "image/jpeg" }));
+    const im = new Image();
+    const done = ok => {
+      if (ok) { const old = V.url; o.img.src = u; V.url = u; o.img.hidden = false; o.video.hidden = true;
+                if (old) setTimeout(() => URL.revokeObjectURL(old), 1000);
+                o.ph.hidden = true; V.lastFrame = Date.now(); if (o.onPic) o.onPic(); }
+      else URL.revokeObjectURL(u);
+      V.decoding = false;
+      if (V.next) { const n = V.next; V.next = null; showPic(n); }
+    };
+    im.onload = () => done(true); im.onerror = () => done(false); im.src = u;
+  }
+  V.showPic = showPic;
+  function closePc() {
+    clearInterval(V.statT);
+    if (V.pc) { try { V.pc.close(); } catch (e) {} V.pc = null; }
+    if (V.pcId) { post("/api/rtc/close", { pc: V.pcId }).catch(() => {}); V.pcId = ""; }
+    try { o.video.srcObject = null; } catch (e) {}
+  }
+  V.stop = () => { V.gen++; clearTimeout(V.retryT); closePc(); if (V.ac) { V.ac.abort(); V.ac = null; } V.mode = ""; };
+  V.start = async () => {
+    V.stop();
+    const g = V.gen;
+    if (document.hidden || !S.authed || !o.ready()) return;
+    if (o.key() !== V.key) { V.key = o.key(); V.lastFrame = 0; o.img.hidden = true; o.video.hidden = true; ph("Connecting…", ""); }
+    V.note = "";
+    if (CFG.video !== "jpeg" && S.rtc && window.RTCPeerConnection) {
+      let ok = false;
+      try { ok = await rtc(g); } catch (e) { V.note = "Direct video failed: " + (e.message || e); }
+      if (g !== V.gen) return;
+      if (ok) return;
+      closePc();
+    } else if (CFG.video === "jpeg") V.note = "Pictures only (Settings)";
+    if (g === V.gen) jpeg(g);
+  };
+  async function rtc(g) {
+    const pc = new RTCPeerConnection({ iceServers: [{ urls: S.stun }] });
+    V.pc = pc;
+    pc.addTransceiver("video", { direction: "recvonly" });
+    pc.ontrack = e => { o.video.srcObject = (e.streams && e.streams[0]) || new MediaStream([e.track]); o.video.play().catch(() => {}); };
+    await pc.setLocalDescription(await pc.createOffer());
+    await new Promise(res => {                         // the offer carries this phone's candidates (max 2.5 s)
+      if (pc.iceGatheringState === "complete") return res();
+      const t = setTimeout(res, 2500);
+      pc.addEventListener("icegatheringstatechange", () => { if (pc.iceGatheringState === "complete") { clearTimeout(t); res(); } });
+    });
+    if (g !== V.gen) return false;
+    const j = await post("/api/rtc/offer", { sdp: pc.localDescription.sdp, type: "offer", src: o.src(), fps: +CFG.fps, q: CFG.q });
+    if (g !== V.gen) { if (j.pc) post("/api/rtc/close", { pc: j.pc }).catch(() => {}); return false; }
+    if (!j.ok) { V.note = j.err || "Direct video not available"; return false; }
+    V.pcId = j.pc;
+    await pc.setRemoteDescription({ type: j.type, sdp: j.sdp });
+    const t0 = Date.now();
+    const ok = await new Promise(res => {
+      const iv = setInterval(() => {
+        if (g !== V.gen) { clearInterval(iv); return res(false); }
+        if (o.video.videoWidth > 0) { clearInterval(iv); return res(true); }
+        if (Date.now() - t0 > RTC_WAIT || pc.connectionState === "failed") { clearInterval(iv); res(false); }
+      }, 100);
+    });
+    if (!ok) { if (g === V.gen) V.note = "Direct video didn't connect in 8 s: pictures over the link"; return false; }
+    V.mode = "webrtc"; V.rtcMs = Date.now() - t0; o.video.hidden = false; o.img.hidden = true; o.ph.hidden = true; V.lastFrame = Date.now();
+    if (o.onPic) o.onPic();
+    let lastB = 0, lastF = 0, lastT = 0, badSince = 0;
+    V.statT = setInterval(async () => {
+      if (g !== V.gen) return;
+      const st = pc.connectionState;
+      if (st === "failed" || st === "disconnected" || st === "closed") {
+        badSince = badSince || Date.now();
+        if (st === "failed" || Date.now() - badSince > 5000) { V.note = "Direct video dropped: pictures over the link"; closePc(); V.mode = ""; if (g === V.gen) jpeg(g); return; }
+      } else badSince = 0;
+      try {
+        const rep = await pc.getStats();
+        rep.forEach(s => {
+          if (s.type === "inbound-rtp" && s.kind === "video") {
+            const now = s.timestamp;
+            if (lastT) { V.kbps = (s.bytesReceived - lastB) / 1024 / ((now - lastT) / 1000); V.fps = (s.framesDecoded - lastF) / ((now - lastT) / 1000); }
+            lastB = s.bytesReceived; lastF = s.framesDecoded; lastT = now; V.frames = s.framesDecoded; V.rxBytes = s.bytesReceived;
+          }
+        });
+      } catch (e) {}
+      stat();
+    }, 1000);
+    return true;
+  }
+  async function jpeg(g) {
+    V.mode = "jpeg";
+    const ac = new AbortController(); V.ac = ac;
+    let any = false;
+    try {
+      const r = await fetch(o.jpegPath(), { credentials: "same-origin", cache: "no-store", headers: HDR, signal: ac.signal });
+      if (r.status === 401) { showLogin(); return; }
+      if (!r.ok || !r.body) throw new Error("http " + r.status);
+      setLive(true);
+      const rd = r.body.getReader();
+      let buf = new Uint8Array(0);
+      for (;;) {
+        const { value, done } = await rd.read();
+        if (done) break;
+        V.bytes.push([Date.now(), value.length]);
+        const nb = new Uint8Array(buf.length + value.length); nb.set(buf); nb.set(value, buf.length); buf = nb;
+        while (buf.length >= 5) {
+          const len = ((buf[1] << 24) | (buf[2] << 16) | (buf[3] << 8) | buf[4]) >>> 0;
+          if (buf.length < 5 + len) break;
+          const kind = buf[0], pl = buf.subarray(5, 5 + len);
+          buf = buf.slice(5 + len);
+          if (g !== V.gen) { ac.abort(); return; }
+          if (kind === 1) { any = true; V.fails = 0; V.got.push(Date.now()); V.frames++; showPic(pl.slice()); }
+          else if (kind === 2) { try { const st = JSON.parse(new TextDecoder().decode(pl)); V.state = st; o.onState && o.onState(st, V); } catch (e) {} }
+        }
+      }
+    } catch (e) {
+      if (ac.signal.aborted) return;
+    }
+    if (g !== V.gen) return;
+    if (!any && ++V.fails >= 3 && o.poll) { V.mode = "poll"; return o.poll(); }   // the stream does not get through
+    V.retryT = setTimeout(() => { if (g === V.gen) jpeg(g); }, any ? 200 : 1500);
+  }
+  setInterval(() => { if (V.mode && !document.hidden) stat(); }, 1000);
+  return V;
+}
+
+// ---------- the tile view (Live / Control) ----------
+function tileLvl() { return { high: 0, medium: 1, low: 3 }[CFG.q] || 1; }
+const TV = Viewer({ name: "tile", stage: $("#stageT"), video: $("#vidT"), img: $("#frame"), ph: $("#ph"), phT: $("#phT"), phS: $("#phS"),
+  age: $("#age"), stat: $("#statT"), key: () => S.sel, ready: () => !!tileById(S.sel), src: () => ({ kind: "tile", id: S.sel }),
+  jpegPath: () => "/api/stream?tile=" + encodeURIComponent(S.sel) + "&fps=" + Math.min(8, +CFG.fps) + "&lvl=" + tileLvl() + "&t=" + Date.now(),
+  onState: st => { if (st.why && (!TV.lastFrame || Date.now() - TV.lastFrame > 8000)) TV.ph(st.src === "starting" ? "Connecting live view…" : "Tile hidden", st.why); },
+  poll: () => frameNow() });
+function liveRun() { TV.start(); }
+// old browsers / a stream that never gets through: one picture per ~1.2 s
 async function frameNow() {
   clearTimeout(S.frameT);
-  if (document.hidden || !S.authed) return;
+  if (document.hidden || !S.authed || S.tab !== "tile") return;
   const id = S.sel;
   if (id && tileById(id)) {
     try {
       const r = await api("/api/frame?tile=" + encodeURIComponent(id) + "&t=" + Date.now());
       if (id === S.sel) {
-        if ((r.headers.get("Content-Type") || "").startsWith("image/jpeg")) {
-          showPic(new Uint8Array(await r.arrayBuffer())); badge("");
-        } else {
-          const j = await r.json().catch(() => ({}));
-          if (!S.lastFrame || Date.now() - S.lastFrame > 8000) placeholder("Tile hidden", j.why || "");
-        }
+        if ((r.headers.get("Content-Type") || "").startsWith("image/jpeg")) TV.showPic(new Uint8Array(await r.arrayBuffer()));
+        else { const j = await r.json().catch(() => ({})); if (!TV.lastFrame || Date.now() - TV.lastFrame > 8000) TV.ph("Tile hidden", j.why || ""); }
       }
     } catch (e) {}
   }
   S.frameT = setTimeout(frameNow, 1200);
 }
-setInterval(() => { if (LV.ac && !document.hidden) liveState(LV.state); }, 1000);
+const GT = Gest({ view: $("#pv"), stage: $("#stageT"), zoomSel: $("#zoomT"), media: () => ($("#vidT").hidden ? $("#frame") : $("#vidT")),
+  onTap: (cx, cy) => tileTap(cx, cy, "click"), onLong: (cx, cy) => tileTap(cx, cy, "rclick") });
+function setMode(m) {
+  S.mode = m === "control" ? "control" : "live"; localStorage.setItem("hbm_mode", S.mode);
+  const ctl = S.mode === "control" && S.control;          // control OFF on the PC: shown as Live, the choice is kept
+  $("#modeLive").classList.toggle("on", !ctl); $("#modeCtl").classList.toggle("on", ctl);
+  $("#sstrip").hidden = !ctl; $("#hintT").hidden = !ctl;
+  if (ctl) hintFade($("#hintT"));
+}
+$("#modeLive").onclick = () => setMode("live");
+$("#modeCtl").onclick = () => { if (ctlOk()) setMode("control"); };
+function hintFade(h) { h.classList.remove("fade"); }      // shown until the first tap on the picture
+async function sendInput(target, action, extra, msgSel) {
+  if (!ctlOk(msgSel)) return { ok: false, err: CTL_OFF };
+  try {
+    const j = await post("/api/input", Object.assign({ target, action }, extra || {}));
+    if (!j.ok) sayIn(msgSel, j.err || "The PC didn't take it", "err");
+    else if ($(msgSel).classList.contains("err")) sayIn(msgSel, "");
+    return j;
+  } catch (e) { if (e.message !== "auth") sayIn(msgSel, "Can't reach your PC", "err"); return { ok: false }; }
+}
+function tileTap(cx, cy, action) {
+  if (!ctlOk("#msg")) return;
+  if (S.mode !== "control") { say("Switch to Control to click in this tile", "info"); return; }
+  const p = normPoint(cx, cy, ($("#vidT").hidden ? $("#frame") : $("#vidT")).getBoundingClientRect());
+  if (!p) return;
+  ring($("#ringT"), $("#pv"), cx, cy);
+  S.lastTapT = { id: S.sel, x: p.x, y: p.y };
+  $("#hintT").classList.add("fade");
+  sendInput({ kind: "tile", id: S.sel }, action, p, "#msg");
+}
+function tileScroll(dy) { const c = scrollPoint(GT, S.lastTapT && S.lastTapT.id === S.sel ? S.lastTapT : null); sendInput({ kind: "tile", id: S.sel }, "scroll", { x: c.x, y: c.y, dy }, "#msg"); }
+$("#sUp").onclick = () => tileScroll(-3);
+$("#sDown").onclick = () => tileScroll(3);
+(() => {                                    // drag on the scroll strip: one notch per 28 px
+  const g = $("#sstrip .grip").parentElement; let y0 = null, acc = 0;
+  g.addEventListener("pointerdown", e => { if (e.target.closest("button")) return; y0 = e.clientY; acc = 0; g.setPointerCapture(e.pointerId); });
+  g.addEventListener("pointermove", e => { if (y0 === null) return; acc += e.clientY - y0; y0 = e.clientY;
+    const n = Math.trunc(acc / 28); if (n) { acc -= n * 28; tileScroll(-n); } });
+  ["pointerup", "pointercancel"].forEach(ev => g.addEventListener(ev, () => { y0 = null; }));
+})();
+
+// ---------- Screens: each PC monitor ----------
+const SV = Viewer({ name: "screen", stage: $("#stageS"), video: $("#vidS"), img: $("#sframe"), ph: $("#sph"), phT: $("#sphT"), phS: $("#sphS"),
+  age: $("#sage"), stat: $("#statS"), key: () => "mon" + S.mon, ready: () => S.screens.some(m => m.id === S.mon),
+  src: () => ({ kind: "monitor", id: S.mon }),
+  jpegPath: () => "/api/screen/stream?mon=" + S.mon + "&fps=" + CFG.fps + "&q=" + CFG.q + "&t=" + Date.now(),
+  onState: st => { if (st.why) SV.ph("Screen not available", st.why); } });
+const GS = Gest({ view: $("#sview"), stage: $("#stageS"), zoomSel: $("#zoomS"), media: () => ($("#vidS").hidden ? $("#sframe") : $("#vidS")),
+  onTap: (cx, cy) => screenTap(cx, cy, "click"), onLong: (cx, cy) => screenTap(cx, cy, "rclick") });
+function screenMedia() { return $("#vidS").hidden ? $("#sframe") : $("#vidS"); }
+function screenTap(cx, cy, action) {
+  if (!ctlOk("#smsg")) return;
+  const p = normPoint(cx, cy, screenMedia().getBoundingClientRect());
+  if (!p) return;
+  ring($("#ringS"), $("#sview"), cx, cy);
+  window.__hbm.lastTap = Object.assign({ action }, p);
+  S.lastTapS = { mon: S.mon, x: p.x, y: p.y, t: Date.now() };
+  $("#hintS").classList.add("fade");
+  sendInput({ kind: "monitor", id: S.mon }, action, p, "#smsg");
+}
+// scroll where the user last tapped on this screen (the window he is working in) when it is still in view, else the
+// middle of what the phone shows
+function visibleNorm(G) {
+  const r = (G === GS ? screenMedia() : ($("#vidT").hidden ? $("#frame") : $("#vidT"))).getBoundingClientRect();
+  const v = (G === GS ? $("#sview") : $("#pv")).getBoundingClientRect();
+  if (!r.width || !r.height) return null;
+  return { x0: (v.left - r.left) / r.width, x1: (v.right - r.left) / r.width, y0: (v.top - r.top) / r.height, y1: (v.bottom - r.top) / r.height };
+}
+function scrollPoint(G, last) {
+  const vn = visibleNorm(G);
+  if (last && vn && last.x >= vn.x0 && last.x <= vn.x1 && last.y >= vn.y0 && last.y <= vn.y1) return { x: last.x, y: last.y };
+  return G.center() || { x: 0.5, y: 0.5 };
+}
+function screenScroll(dy) {
+  const last = S.lastTapS && S.lastTapS.mon === S.mon ? S.lastTapS : null;
+  const c = scrollPoint(GS, last);
+  sendInput({ kind: "monitor", id: S.mon }, "scroll", { x: c.x, y: c.y, dy }, "#smsg");
+}
+$("#scUp").onclick = () => screenScroll(-3);
+$("#scDown").onclick = () => screenScroll(3);
+$("#kbB").onclick = () => { if (!ctlOk("#smsg")) return; $("#kb").hidden = !$("#kb").hidden; if (!$("#kb").hidden) $("#kbText").focus(); };
+$("#kbClose").onclick = () => { $("#kb").hidden = true; };
+$("#kbSend").onclick = async () => {
+  const t = $("#kbText").value; if (!t) return sayIn("#smsg", "Type something first", "err");
+  const j = await sendInput({ kind: "monitor", id: S.mon }, "type", { text: t }, "#smsg");
+  if (j.ok) { $("#kbText").value = ""; sayIn("#smsg", "Typed on the PC ✓", "ok"); }
+};
+for (const b of document.querySelectorAll("#keys button")) b.onclick = () => sendInput({ kind: "monitor", id: S.mon }, "key", { key: b.dataset.k }, "#smsg");
+function renderMonitors() {
+  const box = $("#monSeg"); box.innerHTML = "";
+  if (!S.screens.some(m => m.id === S.mon) && S.screens.length) S.mon = S.screens[0].id;
+  for (const m of S.screens) {
+    const b = el("button"); b.type = "button"; b.dataset.mon = m.id; b.setAttribute("role", "tab");
+    b.classList.toggle("on", m.id === S.mon);
+    const lab = el("span"); lab.append(el("b", "", m.name), document.createTextNode(" (" + m.orient + ")"));
+    b.append(svgUse(m.orient === "Portrait" ? "i-phone" : "i-mon"), lab);
+    b.onclick = () => { if (S.mon === m.id) return; S.mon = m.id; localStorage.setItem("hbm_mon", m.id); renderMonitors(); GS.reset(); SV.start(); };
+    box.append(b);
+  }
+  box.hidden = !S.screens.length;
+}
+async function loadScreens() {
+  try {
+    const j = await api("/api/screens").then(r => r.json());
+    S.screens = j.screens || []; S.rtc = !!j.rtc; if (j.stun) S.stun = j.stun;
+    if ("control" in j) setControl(j.control);
+    if (j.data) showData(j.data);
+    renderMonitors();
+    if (!S.screens.length) { SV.ph("No screen found", j.err || ""); return; }
+    if (S.tab === "screens" && (!SV.mode || SV.key !== "mon" + S.mon)) { SV.start(); hintFade($("#hintS")); }
+  } catch (e) {}
+}
+$("#sfocus").onclick = () => focusTile(S.sel);
+
+// ---------- data used ----------
+function showData(d) {
+  $("#dSess").textContent = fmtMB(d.session || 0); $("#dMonth").textContent = fmtMB(d.month || 0);
+  $("#dataS").textContent = "Data: " + fmtMB(d.session || 0);
+  const k = d.by_kind || {};
+  $("#dKind").textContent = Object.keys(k).length ? "This session: " + Object.entries(k).map(([a, b]) => ({ webrtc: "direct video", jpeg: "pictures", thumb: "thumbnails" }[a] || a) + " " + fmtMB(b)).join(" · ") : "";
+}
+async function loadData() { try { const j = await api("/api/data").then(r => r.json()); if (j.data) showData(j.data); if ("control" in j) setControl(j.control); } catch (e) {} }
+setInterval(() => { if (!document.hidden && S.authed && (S.tab === "settings" || S.tab === "screens")) loadData(); }, 5000);
+
+// ---------- Settings ----------
+$("#setVideo").value = CFG.video; $("#setFps").value = String(CFG.fps); $("#setQ").value = CFG.q; $("#setThumb").value = String(CFG.thumb);
+for (const [id, k] of [["#setVideo", "video"], ["#setFps", "fps"], ["#setQ", "q"], ["#setThumb", "thumb"]])
+  $(id).onchange = () => { CFG[k] = $(id).value; saveCfg(); restartViews(); };
+function restartViews() { if (S.tab === "screens") SV.start(); if (S.tab === "tile") TV.start(); if (S.tab === "grid") thumbsNow(); }
+function stopAllViews() { TV.stop(); SV.stop(); clearTimeout(thumbT); clearTimeout(S.frameT); }
 document.addEventListener("visibilitychange", () => {
-  if (document.hidden) { liveStop(); releaseMic(); }
-  else if (S.authed) { loadTiles(); liveRun(); }
+  if (document.hidden) { stopAllViews(); releaseMic(); }
+  else if (S.authed) { loadTiles(); restartViews(); }
 });
 
-// ---------- voice: hold to record ----------
+// ---------- the tile's composer: type to the agent ----------
+const ct = $("#ctext");
+function ctUi() { const has = !!ct.value.trim(); $("#ctSend").hidden = !has; $("#mic").hidden = has; }
+ct.addEventListener("input", ctUi);
+ct.addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); sendText(); } });
+$("#ctSend").onclick = sendText;
+async function sendText() {
+  if (!ctlOk()) return;
+  const t = tileById(S.sel), text = ct.value.trim();
+  if (!t || !text) return;
+  $("#ctSend").disabled = true;
+  try {
+    let j = await post("/api/tile/send", { tile: t.id, text });
+    if (!j.ok) return say(j.err || "Not sent", "err");
+    ct.value = ""; ctUi(); say(j.msg || "Sending…", "info");
+    const t0 = Date.now();
+    while (Date.now() - t0 < 120000) {
+      await new Promise(r => setTimeout(r, 1000));
+      const s = await api("/api/tile/send/status?did=" + j.did).then(r => r.json());
+      if (s.state === "sent" || s.state === "duplicate") return say(s.msg || "Sent ✓", "ok");
+      if (!s.ok) return say(s.msg || s.err || "Not sent", "err");
+      if (s.state === "unconfirmed") return say(s.msg, "info");
+    }
+  } catch (e) { if (e.message !== "auth") say("Can't reach your PC", "err"); }
+  finally { $("#ctSend").disabled = false; }
+}
+
+async function focusTile(id) {
+  if (!ctlOk()) return;
+  const t = tileById(id); if (!t) return say("Open a tile in the Live grid first", "err");
+  say("Focusing on PC…", "info");
+  try { const j = await post("/api/focus", { tile: t.id }); say(j.ok ? (j.msg || "Focus ✓") : (j.err || "Focus failed"), j.ok ? "ok" : "err"); } catch (e) {}
+}
+$("#focus").onclick = () => focusTile(S.sel);
+async function checkUsage(id) {
+  const t = tileById(id); if (!t) return;
+  say("Checking usage…", "info");
+  try {
+    const j = await post("/api/usage", { tile: t.id });
+    if (!j.ok) return say(j.err || "Usage check failed", "err");
+    S.usageWait = { id: t.id, before: t.checked || 0, t0: Date.now() };
+    say(j.msg || "Usage check sent…", "info");
+  } catch (e) {}
+}
+$("#usage").onclick = () => checkUsage(S.sel);
+$("#attB").onclick = () => checkUsage(S.sel);
+const doLogout = async () => { try { await post("/api/logout", {}); } catch (e) {} showLogin(); };
+$("#logout").onclick = doLogout; $("#mLogout").onclick = doLogout;
+
+// ---------- voice: hold to talk (slide up to lock), the existing phone voice-note path ----------
 function fmt(s) { s = Math.max(0, Math.round(s)); return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0"); }
 function pickMime() {
   if (!window.MediaRecorder) return null;
@@ -317,15 +989,22 @@ async function getMic() {
 }
 function micUi() {
   const b = $("#mic");
-  b.classList.toggle("rec", !!S.rec);
+  b.classList.toggle("rec", !!S.rec && !S.rec.locked); b.classList.toggle("lock", !!S.rec && !!S.rec.locked);
   $("#micT").textContent = S.rec ? "Recording " + fmt((Date.now() - S.rec.t0) / 1000) + " — release" : "Hold to talk";
+  const h = $("#lockHint");
+  h.hidden = !S.rec;
+  if (S.rec) h.textContent = S.rec.locked ? "Locked · Recording " + fmt((Date.now() - S.rec.t0) / 1000) + " · tap the mic to stop"
+                                          : "Slide up to lock · " + fmt((Date.now() - S.rec.t0) / 1000);
 }
+let micY0 = 0;
 async function startRec(e) {
-  if (e) { e.preventDefault(); try { e.target.setPointerCapture(e.pointerId); } catch (x) {} }
+  if (S.rec && S.rec.locked) { e && e.preventDefault(); return stopRec(); }   // locked: a tap stops it
+  if (e) { e.preventDefault(); micY0 = e.clientY; try { e.target.setPointerCapture(e.pointerId); } catch (x) {} }
   if (S.rec || S.holding) return;
+  if (!ctlOk()) return;
   if (S.draft && S.draft.busy) return say("The last note is still sending…", "info");
   const tile = S.sel, t = tileById(tile);
-  if (!t) return say("Pick a tile above first", "err");
+  if (!t) return say("Pick a tile in the Live grid first", "err");
   if (!navigator.mediaDevices || !window.isSecureContext) return say("The mic needs the https link (open the QR link)", "err");
   const mime = pickMime();
   if (mime === null) return say("This browser can't record. Use Chrome or Safari.", "err");
@@ -344,7 +1023,7 @@ async function startRec(e) {
   try { mr = new MediaRecorder(stream, mime ? { mimeType: mime, audioBitsPerSecond: 32000 } : undefined); }
   catch (x) { S.holding = false; return say("Recorder didn't start: " + (x.message || x), "err"); }
   mr.ondataavailable = ev => { if (ev.data && ev.data.size) chunks.push(ev.data); };
-  S.rec = { mr, chunks, tile, vid: b.vid, name: b.name, title: b.title, t0: Date.now(), iv: setInterval(micUi, 250) };
+  S.rec = { mr, chunks, tile, vid: b.vid, name: b.name, title: b.title, t0: Date.now(), iv: setInterval(micUi, 250), locked: false };
   if (S.draft) { try { URL.revokeObjectURL(S.draft.url); } catch (x) {} S.draft = null; renderDraft(); }
   mr.start(250);
   micUi();
@@ -368,13 +1047,17 @@ function stopRec() {
 function renderDraft() {
   const d = S.draft;
   $("#draft").textContent = d ? ("Draft " + fmt(d.dur) + " · " + (d.blob.size / 1048576).toFixed(2) + " MB → " + d.name + (d.title ? " · " + d.title : "") + (d.sent ? " · already sent" : "")) : "";
+  $("#draftRow").hidden = !d;
   $("#play").disabled = !d;
   $("#send").disabled = !d || d.busy || d.sent;
   $("#send").classList.toggle("go", !!d && !d.busy && !d.sent);
 }
 const mic = $("#mic");
 mic.addEventListener("pointerdown", startRec);
-["pointerup", "pointercancel", "lostpointercapture"].forEach(ev => mic.addEventListener(ev, () => stopRec()));
+mic.addEventListener("pointermove", e => {
+  if (S.rec && !S.rec.locked && micY0 - e.clientY > 70) { S.rec.locked = true; micUi(); if (navigator.vibrate) navigator.vibrate(20); }
+});
+["pointerup", "pointercancel", "lostpointercapture"].forEach(ev => mic.addEventListener(ev, () => { if (!(S.rec && S.rec.locked)) stopRec(); }));
 mic.addEventListener("contextmenu", e => e.preventDefault());
 
 let player = null;
@@ -402,6 +1085,7 @@ function upload(d) {
 async function send() {
   const d = S.draft;
   if (!d || d.busy) return;
+  if (!ctlOk()) return;
   if (d.sent) return say("Already sent", "ok");
   d.busy = true; renderDraft();
   say("Uploading…", "info");
@@ -421,22 +1105,6 @@ async function send() {
 }
 $("#send").onclick = send;
 
-$("#focus").onclick = async () => {
-  const t = tileById(S.sel); if (!t) return;
-  say("Focusing on PC…", "info");
-  try { const j = await post("/api/focus", { tile: t.id }); say(j.ok ? (j.msg || "Focus ✓") : (j.err || "Focus failed"), j.ok ? "ok" : "err"); } catch (e) {}
-};
-$("#usage").onclick = async () => {
-  const t = tileById(S.sel); if (!t) return;
-  say("Checking usage…", "info");
-  try {
-    const j = await post("/api/usage", { tile: t.id });
-    if (!j.ok) return say(j.err || "Usage check failed", "err");
-    S.usageWait = { id: t.id, before: t.checked || 0, t0: Date.now() };
-    say(j.msg || "Usage check sent…", "info");
-  } catch (e) {}
-};
-$("#logout").onclick = async () => { try { await post("/api/logout", {}); } catch (e) {} showLogin(); };
 
 // ---------- Update from GitHub (v1.0.29; v1.0.31 source mode: Pull / Install / Restart, no Build) ----------
 const U = { info: null, active: false, from: "", t0: 0, timer: 0 };
@@ -548,12 +1216,13 @@ $("#updClose").onclick = () => { if (U.info && U.info.msg) localStorage.setItem(
 
 let started = false;
 function start() {
-  S.authed = true; $("#login").hidden = true; $("#app").hidden = false;
-  loadTiles().then(liveRun);
+  S.authed = true; $("#login").hidden = true; $("#app").hidden = false; $("#bnav").hidden = false;
+  setMode(S.mode);
+  loadTiles().then(() => { loadScreens(); showTab(localStorage.getItem("hbm_tab") || "grid"); });
   if (!started) { started = true; setInterval(() => { if (!document.hidden && S.authed) loadTiles(); }, 3000); }
 }
 api("/api/tiles").then(r => { if (r.ok) start(); }).catch(() => {});
-if ("serviceWorker" in navigator && window.isSecureContext) navigator.serviceWorker.register("/sw.js").catch(() => {});
+if ("serviceWorker" in navigator && window.isSecureContext) navigator.serviceWorker.register("/sw.js", { updateViaCache: "none" }).catch(() => {});
 </script>
 </body>
 </html>

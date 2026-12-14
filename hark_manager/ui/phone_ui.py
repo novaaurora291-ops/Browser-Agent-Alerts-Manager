@@ -20,6 +20,13 @@ STATE_TEXT = {
 FIXED_NOTE = ("Fixed link: it stays the same after restarts, so the Home-screen shortcut keeps working. "
               "The first visit may show ngrok's \"You are about to visit\" page once: tap Visit Site.")
 QUICK_NOTE = "The link changes when the Manager restarts. Scan the new QR here."
+CONTROL_NOTE = ("Screens + Control (v1.0.32): after the PIN, the phone can watch your monitors and tiles. It can click, scroll, "
+                "type and send messages on this PC only while Allow phone control is ON; turn it OFF to keep the phone view-only "
+                "(applies at once, no restart). Video goes straight from this PC to the phone (WebRTC) when it can, else as "
+                "pictures over the link.")
+CONTROL_TIP = ("ON: after the PIN the phone can click, scroll and type on this PC, use tile Control, Focus on PC and send\n"
+               "messages / voice notes to the agents. OFF: view-only. The phone still sees the live grid, Screens and usage,\n"
+               "but every tap, key and message is refused and shows \"Control is turned off on the PC\".")
 NGROK_HELP = ("Free at dashboard.ngrok.com: sign up, copy Your Authtoken, and under Domains copy your free static domain "
               "(xyz.ngrok-free.app). The token is kept in Windows Credential Manager.")
 
@@ -176,7 +183,7 @@ class QrDialog(QDialog):
 
 
 class PhoneLinkSection(QWidget):
-    """Settings > Phone Link: toggle (saved at once), PIN (6 digits; change + New PIN), Show QR, Logout all phones."""
+    """Settings > Phone Link: toggle (saved at once), Allow phone control (v1.0.32-phone, saved at once), PIN (6 digits; change + New PIN), Show QR, Logout all phones."""
 
     def __init__(self, ctl, parent=None):
         super().__init__(parent)
@@ -199,6 +206,19 @@ class PhoneLinkSection(QWidget):
         self.toggle.toggled.connect(self.on_toggle)
         r1.addWidget(self.toggle)
         v.addLayout(r1)
+        # v1.0.32-phone: Allow phone control (default ON, saved as phone_control; the server reads it on every request)
+        rc = QHBoxLayout()
+        rc.addWidget(label("Allow phone control", size=18))
+        rc.addStretch(1)
+        self.ctl_state = label("", size=14, color="#5B616B")
+        rc.addWidget(self.ctl_state)
+        rc.addSpacing(12)
+        self.control = Toggle()
+        self.control.setAccessibleName("Allow phone control")
+        self.control.setToolTip(CONTROL_TIP)
+        self.control.toggled.connect(self.on_control)
+        rc.addWidget(self.control)
+        v.addLayout(rc)
         r2 = QHBoxLayout()
         r2.addWidget(label("PIN", size=18))
         r2.addStretch(1)
@@ -235,6 +255,9 @@ class PhoneLinkSection(QWidget):
         self.msg.setWordWrap(True)
         self.msg.setTextInteractionFlags(Qt.TextSelectableByMouse)
         v.addWidget(self.msg)
+        ctl_note = label(CONTROL_NOTE, size=13, color="#5B616B")
+        ctl_note.setWordWrap(True)
+        v.addWidget(ctl_note)
         # ---- v1.0.29 link type ----
         r4 = QHBoxLayout()
         r4.addWidget(label("Link type", size=18))
@@ -321,6 +344,10 @@ class PhoneLinkSection(QWidget):
         self.toggle.blockSignals(True)
         self.toggle.setChecked(self.phone.enabled())
         self.toggle.blockSignals(False)
+        self.control.blockSignals(True)
+        self.control.setChecked(self.phone.control_allowed())
+        self.control.blockSignals(False)
+        self._control_text()
         self._load_link()
         self.refresh()
 
@@ -335,6 +362,13 @@ class PhoneLinkSection(QWidget):
                          (ph.error if ph.state == "error" else ""))
         self.b_qr.setEnabled(self.phone.enabled())
         self.b_quick.setVisible(ph.link_type() == ngrok_link.LINK_NGROK and ph.state == "error")
+
+    def _control_text(self):
+        self.ctl_state.setText("Tap, type and send" if self.phone.control_allowed() else "View only")
+
+    def on_control(self, on):
+        self.phone.set_control_allowed(on)
+        self._control_text()
 
     def on_toggle(self, on):
         self.phone.set_enabled(on)

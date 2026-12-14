@@ -4,7 +4,9 @@ A mock bridge extension speaks the real protocol to the Manager's bridge over HT
 (content.js shape incl. `cover`), verify_tab -> verify_result, send_text -> dispatch_result, fetch_file ->
 file_result (real PNG bytes), and Hark's Get Cover reply appearing in the chat it was asked in (server-side: it
 lands there even while the tab shows another chat). Live Multi-View tiles (no browser windows) show the strip.
-Run:  python tests/test_cover.py run1   then   python tests/test_cover.py run2      (env COVER_OUT, COVER_SHOTS)
+Run:  python tests/test_cover.py run1   then   python tests/test_cover.py run2      (env COVER_OUT, COVER_SHOTS, COVER_PORT)
+v1.0.33: no Current UI (prompt, storage, Full View); profile A answers in the OLD format (with a Current UI image),
+which must still give a cover with that image ignored and never downloaded.
 Never touches the live settings, live profiles, the live bridge port or Windows Credential Manager."""
 import json, os, sys, time, urllib.request, base64
 try:
@@ -21,7 +23,7 @@ os.environ["HBM_QSETTINGS_INI"] = os.path.join(OUT, "qsettings.ini")
 PHASE = sys.argv[1] if len(sys.argv) > 1 else "run1"
 CENT = sys.argv[2] if len(sys.argv) > 2 else r"C:\Users\PC LINK\AppData\Local\CentBrowser\Application\chrome.exe"
 sys.path.insert(0, ROOT)
-PORT = 47994
+PORT = int(os.environ.get("COVER_PORT") or 47994)
 if PHASE == "run1":
     import shutil
     shutil.rmtree(OUT, ignore_errors=True)
@@ -250,6 +252,7 @@ for p in (pa, pb):
 
 from hark_manager.ui.main_window import MainWindow
 from hark_manager.ui.multiview import MultiView
+from hark_manager.ui import cover_ui as cover_mod_ui
 win = MainWindow(ctl)
 mv = MultiView(ctl, lambda d: None, win.dock)
 mv.resize(1700, 900)
@@ -259,9 +262,9 @@ pump(0.5, ())
 pane = {mv.ctl.profile(x.dir).tag: x for x in mv.panes}
 
 if PHASE == "run1":
-    check("prompt is exactly the spec text", cover_mod.PROMPT ==
-          "Isi chat ke current project ka short title do. `Cover` ke naam se ek wide image attach karo jo project ka main idea ek nazar mein samjha de. Main visual center mein rakho taake image 6:1 strip mein fit ho. Roman Urdu mein do short lines likho. Pehli mein project ka maqsad aur doosri mein abhi kya kaam chal raha hai. `Current UI` ke naam se isi project ki running app ka actual screenshot attach karo. Agar screenshot capture nahi ho sakta to `Current UI unavailable` likho.",
-          cover_mod.PROMPT[:80])
+    check("prompt is exactly the v1.0.33 text (no Current UI, keep it quick)", cover_mod.PROMPT ==
+          "Isi chat ke current project ka short title do. `Cover` ke naam se ek wide image attach karo jo project ka main idea ek nazar mein samjha de. Main visual center mein rakho taake image 6:1 strip mein fit ho. Roman Urdu mein do short lines likho. Pehli mein project ka maqsad aur doosri mein abhi kya kaam chal raha hai. Jaldi karo: sirf yeh cover image, title aur do lines. Koi extra research nahi aur koi screenshot nahi.",
+          cover_mod.PROMPT[-120:])
     # ---- parsing (pure) ----
     cases = [
         ("**Title:** YouTube Workflow\n\nPehli line: Videos ki production, review aur uploads ek jagah manage hote hain.\nDoosri line: Tabs chal rahe hain. Agla faisla channels jorne ka hai.",
@@ -273,14 +276,14 @@ if PHASE == "run1":
     ]
     for i, (t, ti, l1, l2, un) in enumerate(cases):
         r = cover_mod.parse_cover_text(t)
-        check(f"parse reply format {i + 1}: title + two lines + unavailable flag", r["title"] == ti and r["lines"] == [l1, l2] and r["ui_unavailable"] == un, r)
+        check(f"parse reply format {i + 1}: title + two lines (old Current UI part ignored)", r == {"title": ti, "lines": [l1, l2]}, r)
     pk = cover_mod.pick_images([{"name": "Current UI.png", "src": "https://hark.com/api/files/a/1", "w": 1280, "h": 800},
                                 {"name": "Cover.png", "src": "https://hark.com/api/files/a/2", "w": 1536, "h": 256},
                                 {"name": "avatar", "src": "https://auth.hark.com/api/avatars/x", "w": 40, "h": 40}])
-    check("pick images by label (Cover / Current UI), foreign hosts ignored", pk["cover"]["src"].endswith("/2") and pk["ui"]["src"].endswith("/1"), pk)
+    check("pick images: Cover by label, Current UI ignored, foreign hosts ignored", pk["cover"]["src"].endswith("/2") and set(pk) == {"cover"}, pk)
     pk = cover_mod.pick_images([{"name": "image.png", "src": "https://hark.com/api/files/a/1", "w": 1280, "h": 800},
                                 {"name": "image (1).png", "src": "https://hark.com/api/files/a/2", "w": 1800, "h": 300}])
-    check("unnamed images: the wide (>= 2:1) one is the cover", pk["cover"]["src"].endswith("/2") and pk["ui"]["src"].endswith("/1"), pk)
+    check("unnamed images: the wide (>= 2:1) one is the cover", pk["cover"]["src"].endswith("/2") and set(pk) == {"cover"}, pk)
 
     # ---- tabs: A on P1 (active) + P2 (background); B on main Chat ----
     A.tab(11, P1, True); A.tab(12, P2, False)
@@ -294,7 +297,7 @@ if PHASE == "run1":
     A.reply_for[P1] = ("**Title:** YouTube Workflow\n\nVideos ki production, review aur uploads ek jagah manage hote hain.\nTabs chal rahe hain. Agla faisla channels jorne ya design polish ka hai.",
                        [("Cover.png", 1536, 256, sA1), ("Current UI.png", 1280, 800, uA1)])
     sB = add_file("Cover.png", png(1536, 256, "#3B1E0E", "#C0571B", ""))
-    B.reply_for[CHAT] = ("The Listening Line\n\nPehli line: Radio show ke episodes record aur publish karna.\nDoosri line: Episode 4 ki editing chal rahi hai.\n\nCurrent UI unavailable",
+    B.reply_for[CHAT] = ("The Listening Line\n\nPehli line: Radio show ke episodes record aur publish karna.\nDoosri line: Episode 4 ki editing chal rahi hai.",
                          [("Cover.png", 1536, 256, sB)])
     # ---- 1. Get Cover on two profiles ----
     pane[A_ID].cover.b_get.click()
@@ -315,12 +318,16 @@ if PHASE == "run1":
     check("pending: button loading ('Generating…', disabled) + 'Generating cover…' in the tile", all(busy_seen.get(t) == "Generating\u2026" for t in (A_ID, B_ID)), busy_seen)
     rA = wait_status(A_ID, ("saved", "failed"), 30); rB = wait_status(B_ID, ("saved", "failed"), 30)
     recA, recB = ctl.cover.cover_for(A_ID, P1), ctl.cover.cover_for(B_ID, CHAT)
-    check("profile A: Get Cover saved (title, 2 lines, cover + Current UI files)", rA["status"] == "saved" and recA.get("title") == "YouTube Workflow"
+    check("profile A (old-format reply with a Current UI image): cover + title + 2 lines saved, no Current UI stored",
+          rA["status"] == "saved" and recA.get("title") == "YouTube Workflow"
           and recA.get("lines") == ["Videos ki production, review aur uploads ek jagah manage hote hain.", "Tabs chal rahe hain. Agla faisla channels jorne ya design polish ka hai."]
-          and os.path.getsize(ctl.cover.store.file(A_ID, recA["cover"])) == len(FILES[sA1][0]) and os.path.getsize(ctl.cover.store.file(A_ID, recA["ui"])) == len(FILES[uA1][0]), (rA["status"], rA["reason"], recA))
-    check("profile B: Get Cover saved, Current UI unavailable recorded", rB["status"] == "saved" and recB.get("title") == "The Listening Line" and recB.get("ui") == "" and recB.get("ui_unavailable") is True, (rB["status"], rB["reason"], recB))
+          and os.path.getsize(ctl.cover.store.file(A_ID, recA["cover"])) == len(FILES[sA1][0])
+          and not any(k in recA for k in ("ui", "ui_at", "ui_unavailable")) and not any("_ui" in f for f in os.listdir(os.path.dirname(ctl.cover.store.file(A_ID, recA["cover"])))),
+          (rA["status"], rA["reason"], recA))
+    check("profile B (new-format reply): cover + title + 2 lines saved", rB["status"] == "saved" and recB.get("title") == "The Listening Line"
+          and recB.get("lines") == ["Radio show ke episodes record aur publish karna.", "Episode 4 ki editing chal rahi hai."] and not any(k in recB for k in ("ui", "ui_at", "ui_unavailable")), (rB["status"], rB["reason"], recB))
     check("exactly one Get Cover send per click (A, B)", len(A.sent) == 1 and len(B.sent) == 1 and A.sent[0][1] == cover_mod.PROMPT, (A.sent, B.sent))
-    check("images fetched only by the profile's own bridge", A.cmds.count("fetch_file") == 2 and B.cmds.count("fetch_file") == 1, (A.cmds.count("fetch_file"), B.cmds.count("fetch_file")))
+    check("only the Cover image is fetched (never Current UI), by the profile's own bridge", A.cmds.count("fetch_file") == 1 and B.cmds.count("fetch_file") == 1, (A.cmds.count("fetch_file"), B.cmds.count("fetch_file")))
     idx = json.load(open(os.path.join(config.LOCALDATA, "covers", "index.json"), encoding="utf-8"))
     check("storage keyed by profile ID + chat URL (Manager local data dir)", set(idx["profiles"]) == {A_ID, B_ID} and list(idx["profiles"][A_ID]) == [P1] and list(idx["profiles"][B_ID]) == [CHAT], {k: list(v) for k, v in idx["profiles"].items()})
     mv.refresh_status(); pump(0.3, ())
@@ -380,7 +387,7 @@ if PHASE == "run1":
     rr = wait_status(A_ID, ("saved", "failed"), 30)
     new = ctl.cover.cover_for(A_ID, P1)
     check("Retry: new cover saved for the same chat, old file removed only after", rr["status"] == "saved" and new.get("title") == "YouTube Workflow v2"
-          and new.get("ui") == "" and not os.path.exists(old_file) and os.path.exists(ctl.cover.store.file(A_ID, new["cover"])), (rr["status"], new.get("title")))
+          and "ui" not in new and not os.path.exists(old_file) and os.path.exists(ctl.cover.store.file(A_ID, new["cover"])), (rr["status"], new.get("title")))
     # put project 1's original-style cover back for the Full View screenshot / run2
     A.reply_for[P1] = ("**Title:** YouTube Workflow\n\nVideos ki production, review aur uploads ek jagah manage hote hain.\nTabs chal rahe hain. Agla faisla channels jorne ya design polish ka hai.",
                        [("Cover.png", 1536, 256, sA1), ("Current UI.png", 1280, 800, uA1)])
@@ -393,13 +400,19 @@ if PHASE == "run1":
     mv.refresh_status(); pump(0.3, ())
     dlg = pane[A_ID].full_view()
     pump(0.6, ())
-    shown = dlg.ui_view.shown_rect()
-    ar_pix = dlg.ui_pix.width() / dlg.ui_pix.height()
-    check("Full View: cover + title on top, 'Project ka khulasa' 2 lines, Current UI at original aspect + capture time",
-          dlg.isVisible() and dlg.banner.title == "YouTube Workflow" and [l.text() for l in dlg.sum_labels] == ctl.cover.cover_for(A_ID, P1)["lines"]
-          and dlg.ui_view.isVisible() and not dlg.ui_na.isVisible() and abs(shown.width() / shown.height() - ar_pix) < 0.02 and dlg.cap.text().startswith("Captured "),
-          {"title": dlg.banner.title, "lines": [l.text() for l in dlg.sum_labels], "ar": (round(shown.width() / shown.height(), 3), round(ar_pix, 3)), "cap": dlg.cap.text()})
-    grab(dlg, "mock_full_view.png")
+    from PySide6.QtWidgets import QLabel as _QL
+    texts = [w.text() for w in dlg.findChildren(_QL)]
+    check("Full View: cover + title + x on top, 'Project ka khulasa' 2 lines full width, no Current UI panel / capture time",
+          dlg.isVisible() and dlg.banner.title == "YouTube Workflow" and dlg.b_close.isVisible() and [l.text() for l in dlg.sum_labels] == ctl.cover.cover_for(A_ID, P1)["lines"]
+          and "Project ka khulasa" in texts and not any("Current UI" in t or t.startswith("Captured") for t in texts)
+          and not hasattr(dlg, "ui_view") and dlg.summary.width() >= dlg.width() - 60 and dlg.summary.width() >= dlg.banner.width() - 20,
+          {"title": dlg.banner.title, "lines": [l.text() for l in dlg.sum_labels], "texts": texts, "w": (dlg.width(), dlg.banner.width(), dlg.summary.width())})
+    shot = grab(dlg, "mock_full_view.png")
+    if os.environ.get("COVER_FULLVIEW_COPY"):
+        import shutil
+        os.makedirs(os.path.dirname(os.environ["COVER_FULLVIEW_COPY"]), exist_ok=True)
+        shutil.copyfile(shot, os.environ["COVER_FULLVIEW_COPY"])
+        print(f"SHOT copy {os.environ['COVER_FULLVIEW_COPY']}", flush=True)
     gone = []
     dlg.destroyed.connect(lambda *_: gone.append(1))
     dlg.b_close.click(); pump(0.6, ())
@@ -409,8 +422,24 @@ if PHASE == "run1":
         vis = False
     check("Full View × closes it", not vis, {"visible": vis, "deleted": bool(gone)})
     dB = pane[B_ID].full_view(); pump(0.5, ())
-    check("Full View without a screenshot: 'Current UI unavailable'", dB.ui_na.isVisible() and not dB.ui_view.isVisible() and dB.ui_na.text() == "Current UI unavailable", dB.ui_na.text())
-    grab(dB, "mock_full_view_unavailable.png")
+    check("Full View of profile B: its title + 2 lines, no Current UI text", dB.banner.title == "The Listening Line" and [l.text() for l in dB.sum_labels] == recB["lines"]
+          and not any("Current UI" in w.text() for w in dB.findChildren(_QL)), [w.text() for w in dB.findChildren(_QL)])
+    grab(dB, "mock_full_view_b.png")
+    # a v1.0.32 record (with a Current UI file) still opens, and the old ui file goes with the next save of that chat
+    st2 = cover_mod.CoverStore(os.path.join(OUT, "legacy_store"))
+    os.makedirs(os.path.join(st2.root, "t"), exist_ok=True)
+    open(os.path.join(st2.root, "t", "old_cover.png"), "wb").write(FILES[sA1][0]); open(os.path.join(st2.root, "t", "old_ui.png"), "wb").write(FILES[uA1][0])
+    st2.data = {"t": {P1: {"title": "Old", "lines": ["a b", "c d"], "cover": "old_cover.png", "ui": "old_ui.png", "ui_unavailable": False, "at": 1, "ui_at": 1, "rid": "r0", "chat_title": ""}}}
+    st2._write()
+    dL = cover_mod_ui.CoverFullView(mv, "legacy", st2.get("t", P1), st2.file("t", "old_cover.png")); pump(0.3, ())
+    lt = [w.text() for w in dL.findChildren(_QL)]
+    lt_title = dL.banner.title
+    dL.close()
+    st2.save("t", P1, "r1aaaaaaaa", {"title": "New", "lines": ["e f", "g h"]}, FILES[sA1][0], "image/png")
+    check("v1.0.32 record: Full View shows no Current UI; the next save removes the old ui + cover files",
+          not any("Current UI" in t for t in lt) and lt_title == "Old" and not os.path.exists(os.path.join(st2.root, "t", "old_ui.png"))
+          and not os.path.exists(os.path.join(st2.root, "t", "old_cover.png")) and set(st2.get("t", P1)) == {"title", "lines", "cover", "at", "rid", "chat_title"},
+          (lt, os.listdir(os.path.join(st2.root, "t")), st2.get("t", P1)))
     dB.close()
     json.dump({"A_P1": ctl.cover.cover_for(A_ID, P1), "A_P2": ctl.cover.cover_for(A_ID, P2), "B": ctl.cover.cover_for(B_ID, CHAT)},
               open(os.path.join(OUT, "expect.json"), "w", encoding="utf-8"), indent=1)
@@ -430,8 +459,8 @@ if PHASE == "run2":
     check("refresh: tile follows the active chat and shows that chat's saved cover", pane[A_ID].cover.title == "Hark Phone Link" and not pane[A_ID].cover.pix.isNull(), pane[A_ID].cover.title)
     grab(mv, "mock_tiles_after_reopen.png")
     d = pane[A_ID].full_view(); pump(0.5, ())
-    shown = d.ui_view.shown_rect()
-    check("reopen: Full View of project 2 (portrait Current UI keeps its aspect)", d.banner.title == "Hark Phone Link" and abs(shown.width() / shown.height() - 900 / 1600) < 0.02, (round(shown.width() / shown.height(), 3)))
+    check("reopen: Full View of project 2 (title + its 2 lines, no Current UI)", d.banner.title == "Hark Phone Link" and [l.text() for l in d.sum_labels] == exp["A_P2"]["lines"]
+          and not hasattr(d, "ui_view"), (d.banner.title, [l.text() for l in d.sum_labels]))
     d.close()
 
 json.dump(res, open(os.path.join(OUT, f"results_{PHASE}.json"), "w", encoding="utf-8"), indent=1, ensure_ascii=False)

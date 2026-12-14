@@ -6,7 +6,9 @@ const { JSDOM } = require("jsdom");
 const fs = require("fs");
 const path = require("path");
 const src = fs.readFileSync(path.join(__dirname, "..", "extension", "content.js"), "utf8");
-const P = "Isi chat ke current project ka short title do. `Cover` ke naam se ek wide image attach karo jo project ka main idea ek nazar mein samjha de. Main visual center mein rakho taake image 6:1 strip mein fit ho. Roman Urdu mein do short lines likho. Pehli mein project ka maqsad aur doosri mein abhi kya kaam chal raha hai. `Current UI` ke naam se isi project ki running app ka actual screenshot attach karo. Agar screenshot capture nahi ho sakta to `Current UI unavailable` likho.";
+// v1.0.33 prompt (no Current UI, keep it quick); P_OLD = the v1.0.32 prompt, whose replies must still be found
+const P = "Isi chat ke current project ka short title do. `Cover` ke naam se ek wide image attach karo jo project ka main idea ek nazar mein samjha de. Main visual center mein rakho taake image 6:1 strip mein fit ho. Roman Urdu mein do short lines likho. Pehli mein project ka maqsad aur doosri mein abhi kya kaam chal raha hai. Jaldi karo: sirf yeh cover image, title aur do lines. Koi extra research nahi aur koi screenshot nahi.";
+const P_OLD = "Isi chat ke current project ka short title do. `Cover` ke naam se ek wide image attach karo jo project ka main idea ek nazar mein samjha de. Main visual center mein rakho taake image 6:1 strip mein fit ho. Roman Urdu mein do short lines likho. Pehli mein project ka maqsad aur doosri mein abhi kya kaam chal raha hai. `Current UI` ke naam se isi project ki running app ka actual screenshot attach karo. Agar screenshot capture nahi ho sakta to `Current UI unavailable` likho.";
 const F = "/api/files/6359ccf8-a6e4-44e4-a54a-b3d0079bc473/";
 const user = (id, text, imgs) => `<div data-row-slot><div data-entry-kind="message" data-role="user" data-message-id="${id}"><div data-testid="message-text"><span>${text}</span></div>${imgs || ""}</div></div>`;
 const hark = (id, html) => `<div data-row-slot><div data-entry-kind="message" data-role="assistant" data-message-id="${id}"><div data-testid="bubble-wrap-host">${html}</div></div></div>`;
@@ -30,10 +32,16 @@ w = page([user("u1", "older"), hark("a1", `<div data-testid="message-text"><p>ol
 let c = w.__harkDetect().cover;
 ok("prompt is last: cover bound to the user message, nothing yet", c && c.afterUser === "u2" && c.ids.length === 0 && c.text === "" && c.images.length === 0, c);
 
-// full reply over 3 Hark entries: text, Cover image, Current UI image; avatar / icons ignored
+// v1.0.33 reply: text + Cover image only
+w = page([user("u2", P), hark("a1", `<div data-testid="message-text"><p>Title: Fast Cover</p><p>Maqsad: a b.</p><p>Abhi: c d.</p></div>` + thumb("Cover.png", "fast"))]);
+c = w.__harkDetect().cover;
+ok("new prompt (v1.0.33): reply = text + the one Cover image", c && c.afterUser === "u2" && c.text.includes("Fast Cover") && c.images.length === 1 && c.images[0].name === "Cover.png", c);
+
+// OLD (v1.0.32) prompt: full reply over 3 Hark entries: text, Cover image, Current UI image; avatar / icons ignored
+// (content.js reports every Hark file; the Manager ignores the Current UI one)
 w = page([
   user("u1", "older"), hark("a0", `<div data-testid="message-text"><p>old reply</p></div>${thumb("old_cover.png", "old")}`),
-  user("u2", P),
+  user("u2", P_OLD),
   hark("a1", `<img src="https://auth.hark.com/api/avatars/abc" alt=""><div data-testid="message-text"><p>**Title:** YouTube Workflow</p>\n<p>Videos ki production ek jagah.</p>\n<p>Tabs chal rahe hain.</p></div>`),
   hark("a2", thumb("Cover.png", "c0ver") + `<img src="https://hark.com/connector-icons/google.svg">`),
   hark("a3", `<div data-testid="message-text"><p>Current UI:</p></div>` + thumb("Current UI.png", "cur-ui")),

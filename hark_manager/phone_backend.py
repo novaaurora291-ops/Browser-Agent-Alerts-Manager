@@ -25,7 +25,7 @@ import time
 from PySide6.QtCore import QObject, QTimer, Qt, Signal
 from PySide6.QtWidgets import QApplication
 
-from . import config, ngrok_link, phone_link
+from . import config, ngrok_link, phone_link, phone_rtc, phone_screens
 from .config import log
 
 FRAME_EVERY = 1.0       # s between two captures of one tile (polling fallback)
@@ -124,6 +124,13 @@ class PhoneLink(QObject):
         self._cast_cmd = {}            # tag -> time a screencast command was queued for its bridge
         self.cap_run = False
         self.jobs = {}                 # vid -> voice note job
+        # v1.0.32 Screens + Control
+        self.meter = phone_screens.DataMeter(os.path.join(config.APPDATA, "phone_data.json"))
+        self.grabber = phone_screens.ScreenGrabber()
+        self.rtc = phone_rtc.RtcHub(self._make_grab, self.meter, log)
+        self._mons = (0.0, [])
+        self._inp = None
+        self.texts = {}                # did -> tile composer send (phone text)
         self._ui.connect(self._on_ui, Qt.QueuedConnection)
         self._url.connect(self._on_url, Qt.QueuedConnection)
         self._exit.connect(self._on_exit, Qt.QueuedConnection)
@@ -151,6 +158,23 @@ class PhoneLink(QObject):
             self.start()
         else:
             self.stop()
+
+    # ---------- Allow phone control (v1.0.32-phone) ----------
+    def control_allowed(self):
+        """Settings > Phone Link > Allow phone control (default ON). Read live by the server on every request."""
+        return bool(self.ctl.settings.get("phone_control", True))
+
+    def set_control_allowed(self, on):
+        on = bool(on)
+        if self.control_allowed() != on:
+            self.ctl.settings["phone_control"] = on
+            self.ctl.settings.save()
+        log(f"phone link: Allow phone control {'ON' if on else 'OFF (view only)'}")
+        self.changed.emit()
+
+    def _control_off(self):
+        # second line of defence: the server already refuses these routes while control is OFF
+        return None if self.control_allowed() else {"ok": False, "error": "control_off", "err": phone_link.CONTROL_OFF_MSG}
 
     # ---------- link type (v1.0.29) ----------
     def link_type(self):
@@ -255,6 +279,7 @@ class PhoneLink(QObject):
             return self._set("error", f"Phone server didn't start: {e}")
         self.t_snap.start()
         self.t_voice.start()
+        self.meter.reset_session()
         self._snapshot()
         self.cap_run = True
         threading.Thread(target=self._cap_loop, daemon=True, name="phone-link-capture").start()
@@ -455,6 +480,11 @@ class PhoneLink(QObject):
         s, self.server = self.server, None
         if s:
             s.stop()
+        try:
+            self.rtc.stop()
+        except Exception as e:
+            log(f"phone link: webrtc stop failed: {e!r}")
+        self.meter.flush()
         self.url = ""
         with self.lock:
             self.frames.clear()
@@ -665,6 +695,174 @@ class PhoneLink(QObject):
             r["update"] = u
         return r
 
+    # ---------- v1.0.32 Screens + Control ----------
+    def count(self, n, kind="jpeg"):
+        self.meter.add(n, kind)
+
+    def rtc_on(self):
+        """WebRTC video is used unless aiortc is missing, the env HBM_PHONE_NO_RTC=1 (tests) or Settings say no."""
+        if os.environ.get("HBM_PHONE_NO_RTC") == "1":
+            return False
+        if not self.ctl.settings.get("phone_rtc", True):
+            return False
+        return phone_rtc.available()
+
+    def monitors(self, fresh=False):
+        t, mons = self._mons
+        if fresh or not mons or time.time() - t > 5:
+            mons = phone_screens.list_monitors()
+            self._mons = (time.time(), mons)
+        return mons
+
+    def _monitor(self, mid):
+        m = next((x for x in self.monitors() if x["id"] == mid), None)
+        if m is None:
+            m = next((x for x in self.monitors(True) if x["id"] == mid), None)
+        if m is None:
+            raise ValueError("That screen is not connected")
+        return m
+
+    def screens(self):
+        try:
+            mons = self.monitors(True)
+            err = ""
+        except Exception as e:
+            mons, err = [], f"Screen list failed: {e!r}"[:160]
+        return {"ok": not err, "err": err, "screens": [{k: m[k] for k in ("id", "name", "label", "orient", "w", "h", "primary")}
+                                                       for m in mons],
+                "rtc": self.rtc_on(), "stun": phone_rtc.STUN, "data": self.meter.info()}
+
+    def data_info(self):
+        return {"ok": True, "data": self.meter.info(), "rtc": self.rtc.info()}
+
+    def screen_stream(self, mid, fps, qname, alive):
+        mon = self._monitor(int(mid))
+        return phone_screens.screen_stream(self.grabber, mon, phone_screens.fps_of(fps), qname or "medium", alive)
+
+    TILE_LVL = {"high": 0, "medium": 1, "low": 3}
+
+    def _make_grab(self, src, qname, fps):
+        """The picture source of one WebRTC video: a monitor (mss) or a tile (its live picture, window or bridge)."""
+        kind = str((src or {}).get("kind") or "")
+        if kind == "monitor":
+            mon = self._monitor(int(src.get("id") or 0))
+            w = phone_screens.quality(qname)[1]
+            return lambda: self.grabber.grab(mon, w)
+        if kind == "tile":
+            tid = str(src.get("id") or "")
+            if not phone_link.TILE_RE.match(tid) or self._tile(tid) is None:
+                raise ValueError("This profile is no longer running")
+            lvl = self.TILE_LVL.get(qname, 1)
+            st = {"n": None, "im": None}
+
+            def grab():
+                import io
+                from PIL import Image
+                self._want(tid, fps, lvl)
+                with self.lock:
+                    f = dict(self.frames.get(tid) or {})
+                if f.get("jpeg") and f.get("n") != st["n"]:
+                    st["n"], st["im"] = f["n"], Image.open(io.BytesIO(f["jpeg"])).convert("RGB")
+                return st["im"]
+            return grab
+        raise ValueError("unknown video source")
+
+    def rtc_offer(self, body):
+        if not self.rtc_on():
+            return {"ok": False, "fallback": True, "err": "WebRTC is off on the PC: pictures come over the link"}
+        src = body.get("src") or {}
+        fps = phone_screens.fps_of(body.get("fps"))
+        q = str(body.get("q") or "medium").lower()
+        r = self.rtc.offer(str(body.get("sdp") or ""), str(body.get("type") or ""), src, fps, q)
+        return r
+
+    def rtc_close(self, pid):
+        return self.rtc.close(pid)
+
+    def _input(self):
+        if self._inp is None:
+            self._inp = phone_screens.Input()
+        return self._inp
+
+    def input(self, cmd):
+        """A tap / scroll / key / text from the phone (validated, PIN session checked by the server)."""
+        off = self._control_off()
+        if off:
+            return off
+        phone_screens.dpi_aware_thread()
+        inp = self._input()
+        mons = self.monitors()
+        vrect = phone_screens.virtual_rect(mons)
+        a = cmd["action"]
+        if cmd["kind"] == "monitor":
+            rect = (lambda m: (m["x"], m["y"], m["w"], m["h"]))(self._monitor(cmd["id"]))
+            hw = 0
+        else:
+            info = self._tile(cmd["id"])
+            if info is None:
+                return {"ok": False, "err": "This profile is no longer running"}
+            hw = int(info.get("hwnd") or 0)
+            import win32gui
+            if not hw or not win32gui.IsWindow(hw) or win32gui.IsIconic(hw):
+                return {"ok": False, "err": "This tile has no window on the PC right now. Tap Focus on PC first."}
+            rect = phone_screens.window_client_rect(hw)
+        if a in ("type", "key"):
+            if hw:
+                import win32gui
+                root = win32gui.GetAncestor(hw, 2)
+                if win32gui.GetAncestor(win32gui.GetForegroundWindow(), 2) != root:
+                    return {"ok": False, "err": "Tap inside the tile first (or Focus on PC), then type"}
+            n = inp.type_text(cmd["text"]) if a == "type" else inp.key(cmd["key"])
+            return {"ok": bool(n), "err": "" if n else "Windows refused the keys (a protected window is in front?)"}
+        px, py = phone_screens.map_point(cmd["x"], cmd["y"], rect)
+        if hw and not phone_screens.point_on_window(hw, px, py):
+            return {"ok": False, "err": "Something covers this tile on the PC. Tap Focus on PC, then tap again."}
+        if a == "scroll":
+            n = inp.scroll(px, py, vrect, cmd["dy"])
+        elif a == "move":
+            n = inp.move(px, py, vrect)
+        else:
+            n = inp.click(px, py, vrect, "right" if a == "rclick" else "left", a == "dblclick")
+        return {"ok": bool(n), "x": px, "y": py, "err": "" if n else "Windows refused the click (a protected window is in front?)"}
+
+    def tile_send(self, tile, text):
+        """The tile's composer from the phone: the text goes to that profile's active Hark chat once (its own
+        dispatch ID, the existing send path of Get Note), confirmed by the posted message."""
+        off = self._control_off()
+        if off:
+            return off
+        def run():
+            info = self._tile(tile)
+            p = self.ctl.profile(info["dir"]) if info else None
+            if p is None:
+                return {"ok": False, "err": "This profile is no longer running"}
+            url, title, send_url = self.ctl.getnote.active_chat(p)
+            if not send_url:
+                why = "This profile's bridge isn't connected" if not self.ctl.bridge_seen(p, 75) else "No Hark chat open in this tile"
+                return {"ok": False, "err": why}
+            st = self.ctl.state.get(p.directory) or {}
+            tab = next((t for t in st.get("tabs") or [] if t.get("active") and (t.get("url") or "").split("#")[0] == send_url), None)
+            if tab is None:
+                return {"ok": False, "err": "No Hark chat open in this tile"}
+            rec = self.ctl.send_prompt(p.tag, tab.get("id"), send_url, text, alias=f"phone {p.name}",
+                                       key_extra=secrets.token_hex(6), allow_chat=True)
+            if not rec:
+                return {"ok": False, "err": "This chat can't take a message from the phone"}
+            self.texts[rec["id"]] = {"tile": tile, "t": time.time()}
+            log(f"phone link: text for {p.tag} queued ({len(text)} chars, dispatch {rec['id'][:8]})")
+            return {"ok": True, "did": rec["id"], "msg": "Sending to " + p.name + (f" · {title}" if title else "") + "…"}
+        return self.ui(run)
+
+    def tile_send_status(self, did):
+        rec = (getattr(self.ctl, "dispatches", None) or {}).get(did)
+        if rec is None or did not in self.texts:
+            return {"ok": False, "state": "error", "err": "Message not found"}
+        st = rec.get("status") or "queued"
+        msgs = {"queued": "Sending…", "picked": "Sending…", "sent": "Sent ✓", "unconfirmed": "Sent, but Hark didn't confirm yet",
+                "blocked": "Not sent: " + (rec.get("reason") or "the chat changed"), "expired": "Not sent: the profile didn't answer",
+                "duplicate": "Already sent"}
+        return {"ok": st not in ("blocked", "expired"), "state": st, "msg": msgs.get(st, st)}
+
     # ---------- Update from GitHub (v1.0.29) ----------
     def _upd(self):
         return getattr(self.ctl, "updates", None)
@@ -734,6 +932,9 @@ class PhoneLink(QObject):
             time.sleep(0.03)
 
     def focus(self, tile):
+        off = self._control_off()
+        if off:
+            return off
         def run():
             mv, info = self._mv(), self._tile(tile)
             if info is None:
@@ -760,6 +961,9 @@ class PhoneLink(QObject):
         return self.ui(run)
 
     def voice_begin(self, tile):
+        off = self._control_off()
+        if off:
+            return off
         def run():
             info = self._tile(tile)
             p = self.ctl.profile(info["dir"]) if info else None
@@ -781,6 +985,9 @@ class PhoneLink(QObject):
         return self.ui(run)
 
     def voice_upload(self, vid, data, kind):
+        off = self._control_off()
+        if off:
+            return off
         def run():
             j = self.jobs.get(vid)
             if j is None:

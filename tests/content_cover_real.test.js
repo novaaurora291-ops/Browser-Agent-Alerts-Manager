@@ -1,6 +1,8 @@
 // node tests/content_cover_real.test.js  (needs: npm i jsdom@24) -- v1.0.32 fix check on REAL Hark Get Cover replies:
 // content.js `cover` on the saved DOM of two real replies (tests/fixtures/cover_real_T1.json: everything inline in one
 // paragraph; cover_real_T2.json: title on its own line), and sw.js fileUrlAllowed on the real artifact URL. No Hark send.
+// v1.0.33: these are replies to the OLD prompt (they still say "Current UI unavailable"); content.js reads them
+// unchanged and test_cover_parse.py checks that the Manager ignores the Current UI part.
 const { JSDOM } = require("jsdom");
 const fs = require("fs");
 const path = require("path");

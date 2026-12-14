@@ -4,8 +4,8 @@ Strip: the cover saved for the chat this profile's active Hark tab is on (profil
 title on the left, the visual centred, "Get Cover" and "⤢" (Full View) on the right. While a Get Cover runs the
 button is busy and the strip says "Generating cover…" (over the old cover, which stays). A failed Get Cover shows its
 reason and Retry in the same strip; the old cover stays.
-Full View: the whole cover on top with its title and × Close; below, left "Project ka khulasa" (Hark's two Roman Urdu
-lines), right "Current UI" at its own aspect ratio with its capture time, or "Current UI unavailable"."""
+Full View: the whole cover on top with its title and × Close; below it, full width, "Project ka khulasa" (Hark's two
+Roman Urdu lines). v1.0.33: no Current UI panel any more (Get Cover no longer asks for a screenshot)."""
 import os
 
 from PySide6.QtCore import Qt, QRectF, QSize, Signal
@@ -14,7 +14,6 @@ from PySide6.QtWidgets import (QFrame, QHBoxLayout, QVBoxLayout, QLabel, QPushBu
                                QSizePolicy, QApplication)
 
 from . import icons
-from ..cover import capture_text
 
 STRIP_RATIO = 6.0
 MSG_CSS = ("QLabel#coverMsg{{color:#FFFFFF;background:{bg};border-radius:7px;padding:3px 9px;font-size:13px;}}")
@@ -108,7 +107,7 @@ class CoverStrip(QFrame):
         self.b_get = StripButton("Get Cover", "coverGet")
         self.b_get.setIcon(icons.icon("refresh", 16, "#FFFFFF"))
         self.b_get.setAccessibleName("Get Cover")
-        self.b_get.setToolTip("Get Cover: is project chat se Hark se cover, title, khulasa aur Current UI lo")
+        self.b_get.setToolTip("Get Cover: is project chat se Hark se cover, title aur khulasa lo")
         self.b_get.clicked.connect(self.get_cover.emit)
         h.addWidget(self.b_get, 0, Qt.AlignVCenter)
         self.b_full = StripButton("", "coverFull")
@@ -181,9 +180,9 @@ class CoverStrip(QFrame):
 
 
 class CoverFullView(QDialog):
-    """Full View popup of one chat's saved cover."""
+    """Full View popup of one chat's saved cover: the cover (title + × Close) and, full width below it, the summary."""
 
-    def __init__(self, parent, name, rec, cover_path, ui_path):
+    def __init__(self, parent, name, rec, cover_path):
         super().__init__(parent)
         self.setObjectName("coverFullView")
         self.setWindowTitle(f"Project Cover \u2014 {name}")
@@ -191,10 +190,9 @@ class CoverFullView(QDialog):
         self.setStyleSheet("QDialog#coverFullView{background:#FFFFFF;}")
         self.rec = rec or {}
         self.cover_pix = _pix(cover_path)
-        self.ui_pix = _pix(ui_path)
         v = QVBoxLayout(self)
         v.setContentsMargins(18, 18, 18, 18)
-        v.setSpacing(16)
+        v.setSpacing(18)
         self.banner = CoverBanner(self.cover_pix, self.rec.get("title") or self.rec.get("chat_title") or "")
         v.addWidget(self.banner)
         self.b_close = QPushButton("\u00d7", self.banner)
@@ -208,14 +206,15 @@ class CoverFullView(QDialog):
                                    "QPushButton#coverClose:hover{background:rgba(10,16,28,220);}")
         self.b_close.clicked.connect(self.close)
         self.banner.close_btn = self.b_close
-        body = QHBoxLayout()
-        body.setSpacing(22)
-        left = QVBoxLayout()
-        left.setSpacing(18)
+        self.summary = QWidget()
+        self.summary.setObjectName("coverSummary")
+        sv = QVBoxLayout(self.summary)
+        sv.setContentsMargins(6, 0, 6, 0)
+        sv.setSpacing(16)
         h1 = QLabel("Project ka khulasa")
         h1.setObjectName("coverSumHead")
         h1.setStyleSheet("font-size:28px;font-weight:700;color:#14181F;")
-        left.addWidget(h1)
+        sv.addWidget(h1)
         self.sum_labels = []
         for line in [x for x in (self.rec.get("lines") or []) if x] or ["\u2014"]:
             l = QLabel(line)
@@ -223,42 +222,13 @@ class CoverFullView(QDialog):
             l.setObjectName("coverSumLine")
             l.setStyleSheet("font-size:24px;color:#22272E;")
             l.setTextInteractionFlags(Qt.TextSelectableByMouse)
-            left.addWidget(l)
+            sv.addWidget(l)
             self.sum_labels.append(l)
-        left.addStretch(1)
-        lw = QWidget()
-        lw.setLayout(left)
-        lw.setMinimumWidth(260)
-        body.addWidget(lw, 1)
-        rf = QFrame()
-        rf.setObjectName("coverUiBox")
-        rf.setStyleSheet("QFrame#coverUiBox{border:1px solid #E1E5EA;border-radius:12px;background:#FAFBFC;}")
-        rv = QVBoxLayout(rf)
-        rv.setContentsMargins(16, 12, 16, 14)
-        rv.setSpacing(8)
-        hr = QHBoxLayout()
-        h2 = QLabel("Current UI")
-        h2.setStyleSheet("font-size:28px;font-weight:700;color:#14181F;border:none;background:transparent;")
-        hr.addWidget(h2)
-        hr.addStretch(1)
-        self.cap = QLabel(capture_text(self.rec.get("ui_at")) if not self.ui_pix.isNull() else "")
-        self.cap.setObjectName("coverUiTime")
-        self.cap.setStyleSheet("font-size:15px;color:#6B7380;border:none;background:transparent;")
-        hr.addWidget(self.cap)
-        rv.addLayout(hr)
-        self.ui_view = AspectImage(self.ui_pix)
-        rv.addWidget(self.ui_view, 1)
-        self.ui_na = QLabel("Current UI unavailable")
-        self.ui_na.setObjectName("coverUiNa")
-        self.ui_na.setAlignment(Qt.AlignCenter)
-        self.ui_na.setStyleSheet("font-size:18px;color:#6B7380;border:none;background:transparent;")
-        rv.addWidget(self.ui_na, 1)
-        self.ui_view.setVisible(not self.ui_pix.isNull())
-        self.ui_na.setVisible(self.ui_pix.isNull())
-        body.addWidget(rf, 2)
-        v.addLayout(body, 1)
+        sv.addStretch(1)
+        v.addWidget(self.summary, 1)
         scr = (parent.screen() if parent is not None else QApplication.primaryScreen()).availableGeometry()
-        self.resize(int(scr.width() * 0.78), int(scr.height() * 0.82))
+        w = int(scr.width() * 0.78)
+        self.resize(w, min(int(scr.height() * 0.82), max(420, int(min(260, w / STRIP_RATIO)) + 340)))
 
     def keyPressEvent(self, e):
         if e.key() == Qt.Key_Escape:
@@ -292,28 +262,4 @@ class CoverBanner(QWidget):
         p.setRenderHint(QPainter.SmoothPixmapTransform)
         r = QRectF(self.rect())
         _cover_paint(p, r, self.pix, self.title, radius=14.0, title_px=max(22, min(56, r.height() * 0.32)))
-        p.end()
-
-
-class AspectImage(QWidget):
-    """A picture drawn at its original aspect ratio, as large as the box allows (centred)."""
-
-    def __init__(self, pix):
-        super().__init__()
-        self.pix = pix
-        self.setMinimumSize(200, 140)
-        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
-
-    def shown_rect(self):
-        if self.pix.isNull():
-            return QRectF()
-        s = self.pix.size().scaled(self.size(), Qt.KeepAspectRatio)
-        return QRectF((self.width() - s.width()) / 2, (self.height() - s.height()) / 2, s.width(), s.height())
-
-    def paintEvent(self, e):
-        if self.pix.isNull():
-            return
-        p = QPainter(self)
-        p.setRenderHint(QPainter.SmoothPixmapTransform)
-        p.drawPixmap(self.shown_rect().toRect(), self.pix)
         p.end()

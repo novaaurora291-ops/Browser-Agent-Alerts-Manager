@@ -605,7 +605,7 @@ class Pane(QFrame):
         if not rec.get("cover"):
             return None
         from .cover_ui import CoverFullView
-        dlg = CoverFullView(self.mv, p.name, rec, cv.store.file(p.tag, rec.get("cover")), cv.store.file(p.tag, rec.get("ui")))
+        dlg = CoverFullView(self.mv, p.name, rec, cv.store.file(p.tag, rec.get("cover")))
         self.mv.cover_dialog = dlg
         dlg.setAttribute(Qt.WA_DeleteOnClose, True)
         dlg.open()

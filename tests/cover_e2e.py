@@ -3,7 +3,9 @@
 Real Hark sends: ONE Get Cover per test case (A project 1, B chat, A project 2 + switch), never retried.
 usage: python cover_e2e.py <code_root> <out_dir> <phase1|phase1b|phase1c|phase2> <shots_dir> [src_profiles_dir]
 phase1b (v1.0.32 fix check): ONE real Get Cover in the umb001 copy made by phase1 (no copy, no other send).
-phase1c: NO send; re-reads phase1b's real reply (download + save + Full View + refresh/reopen)."""
+phase1c: NO send; re-reads phase1b's real reply (download + save + Full View + refresh/reopen).
+v1.0.33: the prompt no longer asks for a Current UI screenshot and Full View has no Current UI panel; the checks
+expect cover + title + 2 lines only (an old reply's Current UI image is ignored)."""
 import json, os, sys, time, shutil, re, urllib.request
 sys.stdout.reconfigure(encoding="utf-8")
 ROOT, OUT, PHASE, SHOTS = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
@@ -203,13 +205,10 @@ def after_sends(mv, recs):
         rec = ctl.cover.cover_for(fv_tag, recs[fv_tag].get("url_final") or recs[fv_tag]["url"])
         ok = dlg is not None and dlg.isVisible() and dlg.banner.title == (rec.get("title") or rec.get("chat_title") or "") and \
             [l.text() for l in dlg.sum_labels] == ([x for x in rec.get("lines") or [] if x] or ["\u2014"]) and \
-            (dlg.ui_view.isVisible() if rec.get("ui") else dlg.ui_na.isVisible())
+            not hasattr(dlg, "ui_view") and not any(k in rec for k in ("ui", "ui_at", "ui_unavailable"))
         info = {"title": dlg.banner.title if dlg else None, "lines": [l.text() for l in dlg.sum_labels] if dlg else None,
-                "ui": rec.get("ui"), "cap": dlg.cap.text() if dlg else None, "na": dlg.ui_na.isVisible() if dlg else None}
-        if dlg and rec.get("ui"):
-            sr = dlg.ui_view.shown_rect(); ar = dlg.ui_pix.width() / dlg.ui_pix.height()
-            info["aspect"] = (round(sr.width() / sr.height(), 3), round(ar, 3)); ok = ok and abs(sr.width() / sr.height() - ar) < 0.02 and dlg.cap.text().startswith("Captured")
-        check(f"Full View ({fv_tag}): cover + title, 'Project ka khulasa', Current UI (or unavailable) + capture time", ok, info)
+                "rec_keys": sorted(rec)}
+        check(f"Full View ({fv_tag}): cover + title + x, 'Project ka khulasa' full width, no Current UI (v1.0.33)", ok, info)
         grab(dlg, "04_full_view")
         dlg.b_close.click(); pump(1)
     else:
