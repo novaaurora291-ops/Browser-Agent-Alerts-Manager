@@ -322,7 +322,7 @@ for rel in SRC:
 check("no Roman Urdu words left in the Phone Link sources", not left, left[:20])
 with open(os.path.join(ROOT, "hark_manager/phone_web/index.html"), encoding="utf-8") as f:
     page = f.read()
-need = ['lang="en"', "Hold to talk", "▶ Play", "✈ Send", "🔍 Focus on PC", "🔄 Check usage", "Sent ✓", "Uploading…",
+need = ['lang="en"', "Hold to talk", "▶ Play", "✈ Send", "Focus on PC", "🔄 Check usage", "Sent ✓", "Uploading…",
         "Already sent", "Tile hidden", "Can't reach your PC", "Enter the PIN from Settings"]
 check("phone page: the English labels", all(n in page for n in need), [n for n in need if n not in page])
 check("phone page: the two-column buttons never wrap (white-space:nowrap)", re.search(r"\.btn\{[^}]*white-space:nowrap", page), "")

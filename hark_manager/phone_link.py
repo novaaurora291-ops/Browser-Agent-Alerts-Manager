@@ -25,6 +25,8 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 
+from .phone_screens import validate_input
+
 PIN_LEN = 6
 MAX_TRIES = 5                 # wrong PINs in a row before the lockout
 LOCK_S = 300                  # lockout: 5 minutes
@@ -336,6 +338,15 @@ class PhoneServer:
         self.tokens.rotate(self.store.rotate_secret())
         self.log("phone link: all phones logged out (new session secret)")
 
+    def count(self, n, kind="jpeg"):
+        """Bytes sent to a phone, for the data-used meter (backend.count, when it has one)."""
+        c = getattr(self.backend, "count", None)
+        if c:
+            try:
+                c(n, kind)
+            except Exception:
+                pass
+
     def authed(self, headers):
         return self.tokens.valid(cookie_token(headers.get("Cookie", "")))
 
@@ -432,6 +443,7 @@ class PhoneServer:
                         if f.get("jpeg") and f["n"] != n:
                             t0 = time.time()
                             put(1, f["jpeg"])
+                            srv.count(len(f["jpeg"]), "jpeg")
                             dt = time.time() - t0
                             n = f["n"]
                             # adaptive: a phone that takes a picture slower than half the frame time gets smaller ones
@@ -453,6 +465,47 @@ class PhoneServer:
                     pass
                 except Exception as e:
                     srv.log(f"phone link: stream {tile} failed: {e!r}")
+
+            def _stream_screen(self, mon, q):
+                """v1.0.32 Screens, JPEG fallback (WebRTC did not connect / is off): the same records as _stream
+                ([1][len][JPEG] pictures, [2][len][JSON] state), changed pictures only, at the phone's fps / quality."""
+                self.close_connection = True
+                self.send_response(200)
+                self.send_header("Content-Type", "application/octet-stream")
+                self.send_header("Transfer-Encoding", "chunked")
+                self.send_header("Cache-Control", "no-store, no-transform")
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.send_header("X-Accel-Buffering", "no")
+                self.send_header("Connection", "close")
+                self.end_headers()
+                st = {"t_auth": time.time(), "t_end": time.time() + STREAM_MAX_S, "ok": True}
+
+                def alive():
+                    if srv.httpd is None or time.time() > st["t_end"] or not st["ok"]:
+                        return False
+                    if time.time() - st["t_auth"] > 10:
+                        st["t_auth"] = time.time()
+                        if not srv.authed(self.headers):
+                            return False               # logged out / PIN changed: the stream ends
+                    return True
+
+                def put(kind, payload):
+                    rec = bytes([kind]) + len(payload).to_bytes(4, "big") + payload
+                    self.wfile.write(b"%x\r\n" % len(rec) + rec + b"\r\n")
+                    self.wfile.flush()
+                try:
+                    for kind, val in srv.backend.screen_stream(mon, q.get("fps"), q.get("q"), alive):
+                        if kind == "jpeg":
+                            put(1, val)
+                            srv.count(len(val), "jpeg")
+                        else:
+                            put(2, json.dumps(val).encode())
+                    self.wfile.write(b"0\r\n\r\n")
+                    self.wfile.flush()
+                except (BrokenPipeError, ConnectionError, OSError):
+                    pass
+                except Exception as e:
+                    srv.log(f"phone link: screen stream {mon} failed: {e!r}")
 
             def _deny(self):
                 srv.hits["auth_fail"] += 1
@@ -489,6 +542,7 @@ class PhoneServer:
                             return self._json({"error": "bad tile"}, 400)
                         r = srv.backend.frame(t)
                         if r.get("jpeg"):
+                            srv.count(len(r["jpeg"]), "thumb")
                             return self._send(200, r["jpeg"], "image/jpeg", {"X-HBM-Frame-At": str(r.get("at", 0))})
                         return self._json({"hidden": True, "why": r.get("why") or "Tile hidden"})
                     if path == "/api/stream":
@@ -496,6 +550,20 @@ class PhoneServer:
                         if not TILE_RE.match(t):
                             return self._json({"error": "bad tile"}, 400)
                         return self._stream(t, q)
+                    if path == "/api/screens" and hasattr(srv.backend, "screens"):
+                        return self._json(srv.backend.screens())
+                    if path == "/api/screen/stream" and hasattr(srv.backend, "screen_stream"):
+                        m = q.get("mon", "")
+                        if not m.isdigit() or not 1 <= int(m) <= 16:
+                            return self._json({"error": "bad monitor"}, 400)
+                        return self._stream_screen(int(m), q)
+                    if path == "/api/data" and hasattr(srv.backend, "data_info"):
+                        return self._json(srv.backend.data_info())
+                    if path == "/api/tile/send/status" and hasattr(srv.backend, "tile_send_status"):
+                        d = q.get("did", "")
+                        if not re.match(r"^[a-f0-9]{8,40}$", d):
+                            return self._json({"error": "bad id"}, 400)
+                        return self._json(srv.backend.tile_send_status(d))
                     if path == "/api/update":
                         return self._json(srv.backend.update_info() if hasattr(srv.backend, "update_info") else {"state": "idle"})
                     if path == "/api/voice/status":
@@ -565,6 +633,29 @@ class PhoneServer:
                         return self._json({"ok": False, "err": "Tile not found"}, 400)
                     if path == "/api/focus":
                         return self._json(srv.backend.focus(t))
+                    # v1.0.32 Screens + Control: remote input, WebRTC signalling, the tile composer. All of them are
+                    # below the session check above: without the PIN login nothing reaches the PC's mouse / keyboard.
+                    if path == "/api/input" and hasattr(srv.backend, "input"):
+                        try:
+                            cmd = validate_input(body)
+                        except ValueError as e:
+                            return self._json({"ok": False, "err": str(e)}, 400)
+                        srv.hits["input"] = srv.hits.get("input", 0) + 1
+                        return self._json(srv.backend.input(cmd))
+                    if path == "/api/rtc/offer" and hasattr(srv.backend, "rtc_offer"):
+                        try:
+                            return self._json(srv.backend.rtc_offer(body))
+                        except ValueError as e:
+                            return self._json({"ok": False, "err": str(e)}, 400)
+                    if path == "/api/rtc/close" and hasattr(srv.backend, "rtc_close"):
+                        return self._json(srv.backend.rtc_close(str(body.get("pc") or "")[:40]))
+                    if path == "/api/tile/send" and hasattr(srv.backend, "tile_send"):
+                        if not TILE_RE.match(t):
+                            return self._json({"ok": False, "err": "Tile not found"}, 400)
+                        txt = body.get("text")
+                        if not isinstance(txt, str) or not txt.strip() or len(txt) > 8000:
+                            return self._json({"ok": False, "err": "Type a message first"}, 400)
+                        return self._json(srv.backend.tile_send(t, txt))
                     if path == "/api/usage":
                         return self._json(srv.backend.usage(t))
                     if path == "/api/voice/begin":

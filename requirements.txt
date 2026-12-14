@@ -12,3 +12,8 @@ pyperclip
 websocket-client
 # optional since v1.0.28: the Phone Link QR is drawn by the vendored qrcodegen (hark_manager/vendor) without it
 qrcode
+# v1.0.32-phone Phone Link Screens + Control: WebRTC video peer to peer (aiortc + PyAV), screen capture (mss).
+# Wheels for Python 3.12 on Windows (no compiler needed); SYNC / RUN install them automatically.
+aiortc>=1.9
+av>=12
+mss>=9
