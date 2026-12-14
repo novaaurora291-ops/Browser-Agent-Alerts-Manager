@@ -11,6 +11,9 @@ Phases:
      clicks the right spot, Live mode taps don't click, the composer's text reaches the profile's send path once
   C  fallback, WebRTC forced off (HBM_PHONE_NO_RTC=1): JPEG pictures over the link; fps / KB/s; a tap still clicks
   D  fallback after a WebRTC that never connects (answer without candidates): pictures after ~8 s
+  E  Allow phone control OFF on the PC (v1.0.32-phone), live with no reload: the phone shows "Control is turned off
+     on the PC", hides the keyboard / scroll buttons / composer, disables Control; video keeps playing; a tap clicks
+     nothing, /api/input and /api/tile/send answer 403; ON again -> taps click again
   screenshots of the Screens tab and the tile Control mode (412 px wide) -> <shots>
 usage: python tests/phone_screens_e2e.py <code_root> <out_dir> <shots_dir> [port]"""
 import ctypes
@@ -63,7 +66,8 @@ def check(name, ok, info=""):
 
 # ---------------- fake controller (one profile = the test window) ----------------
 class Settings(dict):
-    pass
+    def save(self):
+        pass
 
 
 class Prof:
@@ -426,6 +430,77 @@ def run_phone(page, ctx):
     check("D WebRTC without a path: falls back to pictures after ~8 s", t is not None and 7 <= RES["fallback_after_s"] <= 16 and "8 s" in note,
           (RES["fallback_after_s"], note))
     phone_rtc.RtcHub._offer = orig
+
+    # ---------- E: Allow phone control OFF (applies live, no reload) ----------
+    page.click("#tabs button[data-tab=screens]")
+    page.wait_for_function("() => window.__hbm.views.screen.frames > 0", timeout=20000)
+    page.evaluate("() => { const m = document.getElementById('smsg'); m.textContent = ''; m.className = 'msg'; }")
+    check("E control ON: no 'turned off' banner, keyboard + scroll buttons shown", page.is_hidden("#ctlOff") and page.is_visible("#kbB") and page.is_visible("#scUp"))
+    ph.set_control_allowed(False)
+    t0 = time.time()
+    try:
+        page.wait_for_selector("#ctlOff:not([hidden])", timeout=8000)
+        RES["control_off_seen_s"] = round(time.time() - t0, 1)
+    except Exception:
+        RES["control_off_seen_s"] = None
+    check("E OFF on the PC: the phone picks it up on its next status poll (no reload), shows 'Control is turned off on the PC'",
+          RES["control_off_seen_s"] is not None and "Control is turned off on the PC" in page.inner_text("#ctlOff"), RES["control_off_seen_s"])
+    check("E OFF: keyboard button, scroll buttons and keyboard sheet hidden; Focus on PC disabled",
+          page.is_hidden("#kbB") and page.is_hidden("#scUp") and page.is_hidden("#kb") and page.is_disabled("#sfocus"))
+    f0 = page.evaluate("() => window.__hbm.views.screen.frames")
+    anim(True)
+    time.sleep(3)
+    anim(False)
+    f1 = page.evaluate("() => window.__hbm.views.screen.frames")
+    check("E OFF: the Screens video keeps playing (view-only)", f1 > f0, (f0, f1))
+    n0 = n_events("click")
+    tx, ty = st["targets"][0]
+    tap_pixel(page, "s", tx, ty, rect)
+    time.sleep(1.5)
+    check("E OFF: a tap on the Screens picture clicks nothing on the PC and says why",
+          n_events("click") == n0 and "Control is turned off on the PC" in page.inner_text("#smsg"), (n_events("click"), n0, page.inner_text("#smsg")))
+    raw = page.evaluate("""() => Promise.all([
+        fetch('/api/input', {method: 'POST', headers: {'X-HBM-Phone': '1', 'Content-Type': 'application/json'},
+              body: JSON.stringify({action: 'click', target: {kind: 'monitor', id: 1}, x: 0.3, y: 0.3})}).then(async r => [r.status, await r.json()]),
+        fetch('/api/tile/send', {method: 'POST', headers: {'X-HBM-Phone': '1', 'Content-Type': 'application/json'},
+              body: JSON.stringify({tile: 'lvT', text: 'should not go'})}).then(async r => [r.status, await r.json()])])""")
+    time.sleep(1.0)
+    check("E OFF: /api/input and /api/tile/send from the signed-in phone -> 403 control_off, nothing clicked or sent",
+          all(x[0] == 403 and x[1].get("error") == "control_off" for x in raw) and n_events("click") == n0 and len(ctl.sent) == 1, (raw, len(ctl.sent)))
+    page.evaluate("() => { const m = document.getElementById('smsg'); m.textContent = ''; m.className = 'msg'; }")
+    time.sleep(0.5)
+    page.screenshot(path=os.path.join(SHOTS, "phone_control_off.png"))
+    page.click("#tabs button[data-tab=grid]")
+    page.click("#tiles .tile[data-id=lvT]")
+    page.wait_for_selector("#tab-tile:not([hidden])")
+    page.click("#modeCtl", force=True)
+    time.sleep(0.4)
+    tst = {"ctl_disabled": page.is_disabled("#modeCtl"), "live_on": "on" in (page.get_attribute("#modeLive", "class") or ""),
+           "ctext_hidden": page.is_hidden("#ctext"), "mic_hidden": page.is_hidden("#mic"), "sstrip_hidden": page.is_hidden("#sstrip"),
+           "focus_disabled": page.is_disabled("#focus")}
+    check("E OFF tile page: Control disabled (stays Live), composer + scroll strip hidden, Focus on PC disabled", all(tst.values()), tst)
+    n0 = n_events("click")
+    tap_pixel(page, "t", st["targets"][1][0], st["targets"][1][1], (WX, WY, WW, WH))
+    time.sleep(1.5)
+    check("E OFF tile page: a tap clicks nothing", n_events("click") == n0)
+    page.evaluate("() => { const m = document.getElementById('msg'); m.textContent = ''; m.className = 'msg'; }")
+    time.sleep(0.8)
+    page.screenshot(path=os.path.join(SHOTS, "phone_control_off_tile.png"))
+    ph.set_control_allowed(True)
+    t0 = time.time()
+    try:
+        page.wait_for_selector("#ctlOff", state="hidden", timeout=8000)
+        ok_on = True
+    except Exception:
+        ok_on = False
+    RES["control_on_seen_s"] = round(time.time() - t0, 1)
+    check("E ON again on the PC: banner gone on the next poll, Control + composer back", ok_on and not page.is_disabled("#modeCtl") and page.is_visible("#ctext"))
+    page.click("#tabs button[data-tab=screens]")
+    page.wait_for_function("() => window.__hbm.views.screen.frames > 0", timeout=20000)
+    n0 = n_events("click")
+    tap_pixel(page, "s", tx, ty, rect)
+    e = wait_event("click", n0)
+    check("E ON again: a tap clicks the PC again", e is not None, e)
     page.click("#tabs button[data-tab=settings]")
 
 

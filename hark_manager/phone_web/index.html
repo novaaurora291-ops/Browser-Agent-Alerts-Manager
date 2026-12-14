@@ -118,6 +118,14 @@ button{font:inherit}
 .btn.go{background:var(--lime);border-color:var(--lime)}
 .btn:disabled{opacity:.45}
 .draft{margin-top:8px;font-size:14px;color:var(--dim);text-align:center;min-height:0}
+/* v1.0.32-phone: Allow phone control OFF on the PC -> view-only: no Control mode, keyboard, scroll buttons or composer */
+.ctloff{display:flex;align-items:center;gap:10px;background:#fff7ed;border:1px solid #fdba74;color:#9a3412;border-radius:16px;padding:11px 14px;
+ font-size:15.5px;font-weight:700;margin-bottom:12px;box-shadow:var(--shadow)}
+.ctloff svg.i{width:22px;height:22px;flex:0 0 auto}
+.ctloff small{display:block;font-weight:500;color:#9a3412;opacity:.85;font-size:13px;margin-top:1px}
+body.viewonly .composer,body.viewonly #kbB,body.viewonly .fab.sc,body.viewonly #kb,body.viewonly #sstrip,body.viewonly #hintT,
+body.viewonly #hintS,body.viewonly #draftRow,body.viewonly #lockHint,body.viewonly #draft{display:none!important}
+.seg button:disabled,.chip:disabled{opacity:.45}
 .msg{margin-top:10px;border-radius:14px;padding:10px 12px;font-size:15px;font-weight:600;background:#fff;border:1px solid var(--line)}
 .msg.ok{background:#ecfdf3;border-color:#86efac;color:#166534}
 .msg.err{background:#fef2f2;border-color:#fca5a5;color:#991b1b}
@@ -216,6 +224,7 @@ footer button{background:#fff;border:1px solid var(--line);color:var(--text);bor
     <div class="row" id="updCloseRow" hidden><button id="updClose" class="btn" type="button">Close</button><span></span></div>
   </div>
 
+  <div id="ctlOff" class="ctloff" role="status" hidden><svg class="i"><use href="#i-hand"/></svg><div>Control is turned off on the PC<small>You can watch, but taps, keys and messages are off. Turn on Allow phone control in the Manager's Settings &gt; Phone Link.</small></div></div>
   <nav id="tabs" class="tabs" role="tablist" aria-label="Sections">
     <button type="button" data-tab="grid" class="on"><svg class="i"><use href="#i-mon"/></svg>Live grid</button>
     <button type="button" data-tab="screens"><svg class="i"><use href="#i-layers"/></svg>Screens</button>
@@ -332,7 +341,7 @@ const $ = s => document.querySelector(s);
 const S = { tiles: [], sel: localStorage.getItem("hbm_sel") || "", draft: null, rec: null, holding: false, stream: null,
             frameT: 0, frameUrl: "", lastFrame: 0, polls: 0, authed: false, usageWait: null, tab: "grid",
             screens: [], mon: +(localStorage.getItem("hbm_mon") || 1), rtc: false, stun: "stun:stun.l.google.com:19302",
-            mode: localStorage.getItem("hbm_mode") || "live" };
+            mode: localStorage.getItem("hbm_mode") || "live", control: true };
 const CFG = Object.assign({ video: "auto", fps: 5, q: "medium", thumb: 6 }, JSON.parse(localStorage.getItem("hbm_cfg") || "{}"));
 function saveCfg() { localStorage.setItem("hbm_cfg", JSON.stringify(CFG)); }
 function sayIn(sel, text, kind) { const m = $(sel); m.textContent = text || ""; m.className = "msg " + (kind || "info"); }
@@ -350,7 +359,23 @@ async function api(path, opt) {
   setLive(true);
   return r;
 }
-const post = (path, obj) => api(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(obj || {}) }).then(r => r.json());
+const post = (path, obj) => api(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(obj || {}) })
+  .then(r => r.json()).then(j => { if (j && j.error === "control_off") setControl(false); return j; });
+// v1.0.32-phone: Allow phone control (PC Settings > Phone Link). OFF = view-only: the live grid, Screens video and usage
+// keep working; Control mode, keyboard, scroll buttons, Focus on PC and the composer are hidden / disabled. The flag comes
+// with every status poll (/api/tiles every 3 s, /api/screens, /api/data) and with any refused input (403 control_off).
+const CTL_OFF = "Control is turned off on the PC";
+function setControl(on) {
+  on = on !== false;
+  const was = S.control; S.control = on;
+  document.body.classList.toggle("viewonly", !on);
+  $("#ctlOff").hidden = on;
+  $("#modeCtl").disabled = !on; $("#focus").disabled = !on; $("#sfocus").disabled = !on;
+  $("#modeCtl").title = on ? "" : CTL_OFF;
+  if (!on && S.rec) releaseMic();
+  if (was !== on) setMode(S.mode);
+}
+function ctlOk(msgSel) { if (S.control) return true; if (msgSel) sayIn(msgSel, CTL_OFF, "err"); else say(CTL_OFF, "err"); return false; }
 const fmtMB = b => (b >= 1073741824 ? (b / 1073741824).toFixed(2) + " GB" : (b / 1048576).toFixed(b < 10485760 ? 2 : 1) + " MB");
 
 // ---------- login ----------
@@ -436,6 +461,7 @@ function renderTiles() {
   $("#pvName").textContent = cur ? cur.name : "—";
   $("#usageTxt").textContent = cur && cur.usage ? cur.usage.text : "";
   ["#focus", "#usage", "#mic"].forEach(s => $(s).disabled = !cur);
+  if (!S.control) { $("#focus").disabled = true; $("#mic").disabled = true; }   // view-only (Allow phone control OFF)
   if (S.tab === "tile" && !cur) showTab("grid");
   if (S.tab === "agents") renderAgents();
 }
@@ -455,6 +481,7 @@ async function loadTiles() {
   try {
     const j = await api("/api/tiles").then(r => r.json());
     S.tiles = j.tiles || []; $("#ver").textContent = j.version ? "v" + j.version : "";
+    if ("control" in j) setControl(j.control);
     renderTiles();
     if (j.update) updRender(j.update);
     if (S.usageWait) {
@@ -752,14 +779,16 @@ const GT = Gest({ view: $("#pv"), stage: $("#stageT"), zoomSel: $("#zoomT"), med
   onTap: (cx, cy) => tileTap(cx, cy, "click"), onLong: (cx, cy) => tileTap(cx, cy, "rclick") });
 function setMode(m) {
   S.mode = m === "control" ? "control" : "live"; localStorage.setItem("hbm_mode", S.mode);
-  $("#modeLive").classList.toggle("on", S.mode === "live"); $("#modeCtl").classList.toggle("on", S.mode === "control");
-  $("#sstrip").hidden = S.mode !== "control"; $("#hintT").hidden = S.mode !== "control";
-  if (S.mode === "control") hintFade($("#hintT"));
+  const ctl = S.mode === "control" && S.control;          // control OFF on the PC: shown as Live, the choice is kept
+  $("#modeLive").classList.toggle("on", !ctl); $("#modeCtl").classList.toggle("on", ctl);
+  $("#sstrip").hidden = !ctl; $("#hintT").hidden = !ctl;
+  if (ctl) hintFade($("#hintT"));
 }
 $("#modeLive").onclick = () => setMode("live");
-$("#modeCtl").onclick = () => setMode("control");
+$("#modeCtl").onclick = () => { if (ctlOk()) setMode("control"); };
 function hintFade(h) { h.classList.remove("fade"); }      // shown until the first tap on the picture
 async function sendInput(target, action, extra, msgSel) {
+  if (!ctlOk(msgSel)) return { ok: false, err: CTL_OFF };
   try {
     const j = await post("/api/input", Object.assign({ target, action }, extra || {}));
     if (!j.ok) sayIn(msgSel, j.err || "The PC didn't take it", "err");
@@ -768,6 +797,7 @@ async function sendInput(target, action, extra, msgSel) {
   } catch (e) { if (e.message !== "auth") sayIn(msgSel, "Can't reach your PC", "err"); return { ok: false }; }
 }
 function tileTap(cx, cy, action) {
+  if (!ctlOk("#msg")) return;
   if (S.mode !== "control") { say("Switch to Control to click in this tile", "info"); return; }
   const p = normPoint(cx, cy, ($("#vidT").hidden ? $("#frame") : $("#vidT")).getBoundingClientRect());
   if (!p) return;
@@ -797,6 +827,7 @@ const GS = Gest({ view: $("#sview"), stage: $("#stageS"), zoomSel: $("#zoomS"), 
   onTap: (cx, cy) => screenTap(cx, cy, "click"), onLong: (cx, cy) => screenTap(cx, cy, "rclick") });
 function screenMedia() { return $("#vidS").hidden ? $("#sframe") : $("#vidS"); }
 function screenTap(cx, cy, action) {
+  if (!ctlOk("#smsg")) return;
   const p = normPoint(cx, cy, screenMedia().getBoundingClientRect());
   if (!p) return;
   ring($("#ringS"), $("#sview"), cx, cy);
@@ -825,7 +856,7 @@ function screenScroll(dy) {
 }
 $("#scUp").onclick = () => screenScroll(-3);
 $("#scDown").onclick = () => screenScroll(3);
-$("#kbB").onclick = () => { $("#kb").hidden = !$("#kb").hidden; if (!$("#kb").hidden) $("#kbText").focus(); };
+$("#kbB").onclick = () => { if (!ctlOk("#smsg")) return; $("#kb").hidden = !$("#kb").hidden; if (!$("#kb").hidden) $("#kbText").focus(); };
 $("#kbClose").onclick = () => { $("#kb").hidden = true; };
 $("#kbSend").onclick = async () => {
   const t = $("#kbText").value; if (!t) return sayIn("#smsg", "Type something first", "err");
@@ -850,6 +881,7 @@ async function loadScreens() {
   try {
     const j = await api("/api/screens").then(r => r.json());
     S.screens = j.screens || []; S.rtc = !!j.rtc; if (j.stun) S.stun = j.stun;
+    if ("control" in j) setControl(j.control);
     if (j.data) showData(j.data);
     renderMonitors();
     if (!S.screens.length) { SV.ph("No screen found", j.err || ""); return; }
@@ -865,7 +897,7 @@ function showData(d) {
   const k = d.by_kind || {};
   $("#dKind").textContent = Object.keys(k).length ? "This session: " + Object.entries(k).map(([a, b]) => ({ webrtc: "direct video", jpeg: "pictures", thumb: "thumbnails" }[a] || a) + " " + fmtMB(b)).join(" · ") : "";
 }
-async function loadData() { try { const j = await api("/api/data").then(r => r.json()); if (j.data) showData(j.data); } catch (e) {} }
+async function loadData() { try { const j = await api("/api/data").then(r => r.json()); if (j.data) showData(j.data); if ("control" in j) setControl(j.control); } catch (e) {} }
 setInterval(() => { if (!document.hidden && S.authed && (S.tab === "settings" || S.tab === "screens")) loadData(); }, 5000);
 
 // ---------- Settings ----------
@@ -886,6 +918,7 @@ ct.addEventListener("input", ctUi);
 ct.addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); sendText(); } });
 $("#ctSend").onclick = sendText;
 async function sendText() {
+  if (!ctlOk()) return;
   const t = tileById(S.sel), text = ct.value.trim();
   if (!t || !text) return;
   $("#ctSend").disabled = true;
@@ -906,6 +939,7 @@ async function sendText() {
 }
 
 async function focusTile(id) {
+  if (!ctlOk()) return;
   const t = tileById(id); if (!t) return say("Open a tile in the Live grid first", "err");
   say("Focusing on PC…", "info");
   try { const j = await post("/api/focus", { tile: t.id }); say(j.ok ? (j.msg || "Focus ✓") : (j.err || "Focus failed"), j.ok ? "ok" : "err"); } catch (e) {}
@@ -954,6 +988,7 @@ async function startRec(e) {
   if (S.rec && S.rec.locked) { e && e.preventDefault(); return stopRec(); }   // locked: a tap stops it
   if (e) { e.preventDefault(); micY0 = e.clientY; try { e.target.setPointerCapture(e.pointerId); } catch (x) {} }
   if (S.rec || S.holding) return;
+  if (!ctlOk()) return;
   if (S.draft && S.draft.busy) return say("The last note is still sending…", "info");
   const tile = S.sel, t = tileById(tile);
   if (!t) return say("Pick a tile in the Live grid first", "err");
@@ -1037,6 +1072,7 @@ function upload(d) {
 async function send() {
   const d = S.draft;
   if (!d || d.busy) return;
+  if (!ctlOk()) return;
   if (d.sent) return say("Already sent", "ok");
   d.busy = true; renderDraft();
   say("Uploading…", "info");

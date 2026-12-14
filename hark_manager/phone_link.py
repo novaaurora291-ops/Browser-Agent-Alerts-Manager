@@ -40,6 +40,10 @@ URL_RE = re.compile(r"https://([a-z0-9]+(?:-[a-z0-9]+)+)\.trycloudflare\.com\b")
 CF_DOWNLOAD = "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-windows-amd64.exe"
 CF_API = "https://api.github.com/repos/cloudflare/cloudflared/releases/latest"
 CF_NAME = "cloudflared.exe"
+# v1.0.32-phone: Settings > Phone Link > Allow phone control. While it is OFF every route that acts on the PC answers
+# 403 control_off and the backend is never called; watching (tiles, frames, streams, Screens, WebRTC video, usage) stays.
+CONTROL_OFF_MSG = "Control is turned off on the PC"
+CONTROL_ROUTES = ("/api/input", "/api/focus", "/api/tile/send", "/api/voice/begin", "/api/voice/upload")
 STEPS = [
     "Scan with phone camera (or open the link)",
     "Enter the PIN",
@@ -331,6 +335,27 @@ class PhoneServer:
         self.port = 0
         self.hits = {"auth_fail": 0, "login_ok": 0, "login_bad": 0}
         self.sid = secrets.token_hex(8)        # v1.0.29: /healthz answers it, so a fixed link is checked to reach THIS server
+        self._off_logged = 0.0
+
+    # ---- v1.0.32-phone: Allow phone control ----
+    def control_allowed(self):
+        """Read live on every request (no restart): backend.control_allowed() when it has one, else ON. A backend that
+        fails to answer counts as OFF (never let input through by accident)."""
+        fn = getattr(self.backend, "control_allowed", None)
+        if fn is None:
+            return True
+        try:
+            return bool(fn())
+        except Exception:
+            return False
+
+    def control_off(self, path):
+        self.hits["control_off"] = self.hits.get("control_off", 0) + 1
+        now = time.time()
+        if now - self._off_logged > 30:        # a scroll drag sends many: log once per 30 s
+            self._off_logged = now
+            self.log(f"phone link: {path} refused, Allow phone control is OFF")
+        return {"ok": False, "error": "control_off", "err": CONTROL_OFF_MSG, "control": False}
 
     # ---- auth ----
     def logout_all(self):
@@ -535,7 +560,7 @@ class PhoneServer:
                     return self._deny()
                 try:
                     if path == "/api/tiles":
-                        return self._json(srv.backend.tiles())
+                        return self._json(dict(srv.backend.tiles(), control=srv.control_allowed()))
                     if path == "/api/frame":
                         t = q.get("tile", "")
                         if not TILE_RE.match(t):
@@ -551,14 +576,14 @@ class PhoneServer:
                             return self._json({"error": "bad tile"}, 400)
                         return self._stream(t, q)
                     if path == "/api/screens" and hasattr(srv.backend, "screens"):
-                        return self._json(srv.backend.screens())
+                        return self._json(dict(srv.backend.screens(), control=srv.control_allowed()))
                     if path == "/api/screen/stream" and hasattr(srv.backend, "screen_stream"):
                         m = q.get("mon", "")
                         if not m.isdigit() or not 1 <= int(m) <= 16:
                             return self._json({"error": "bad monitor"}, 400)
                         return self._stream_screen(int(m), q)
                     if path == "/api/data" and hasattr(srv.backend, "data_info"):
-                        return self._json(srv.backend.data_info())
+                        return self._json(dict(srv.backend.data_info(), control=srv.control_allowed()))
                     if path == "/api/tile/send/status" and hasattr(srv.backend, "tile_send_status"):
                         d = q.get("did", "")
                         if not re.match(r"^[a-f0-9]{8,40}$", d):
@@ -585,6 +610,8 @@ class PhoneServer:
                 path, q = self._route()
                 if path == "/api/voice/upload" and not srv.authed(self.headers):
                     return self._deny()                # never read 20 MB for a stranger: refused, connection closed
+                if path == "/api/voice/upload" and not srv.control_allowed():
+                    return self._json(srv.control_off(path), 403)   # Allow phone control OFF: body not read, connection closed
                 raw, err = self._body(MAX_AUDIO if path == "/api/voice/upload" else MAX_JSON)
                 if err:
                     if err == 413 and path == "/api/voice/upload":
@@ -617,6 +644,8 @@ class PhoneServer:
                     return self._deny()
                 if path == "/api/logout":
                     return self._json({"ok": True}, 200, {"Set-Cookie": f"{COOKIE}=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Strict"})
+                if path in CONTROL_ROUTES and not srv.control_allowed():
+                    return self._json(srv.control_off(path), 403)
                 try:
                     if path == "/api/voice/upload":
                         v = q.get("vid", "")
@@ -636,7 +665,8 @@ class PhoneServer:
                     if path == "/api/focus":
                         return self._json(srv.backend.focus(t))
                     # v1.0.32 Screens + Control: remote input, WebRTC signalling, the tile composer. All of them are
-                    # below the session check above: without the PIN login nothing reaches the PC's mouse / keyboard.
+                    # below the session check above: without the PIN login nothing reaches the PC's mouse / keyboard, and
+                    # with Allow phone control OFF (CONTROL_ROUTES check above) nothing does either.
                     if path == "/api/input" and hasattr(srv.backend, "input"):
                         try:
                             cmd = validate_input(body)

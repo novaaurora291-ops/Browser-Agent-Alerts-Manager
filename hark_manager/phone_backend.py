@@ -159,6 +159,23 @@ class PhoneLink(QObject):
         else:
             self.stop()
 
+    # ---------- Allow phone control (v1.0.32-phone) ----------
+    def control_allowed(self):
+        """Settings > Phone Link > Allow phone control (default ON). Read live by the server on every request."""
+        return bool(self.ctl.settings.get("phone_control", True))
+
+    def set_control_allowed(self, on):
+        on = bool(on)
+        if self.control_allowed() != on:
+            self.ctl.settings["phone_control"] = on
+            self.ctl.settings.save()
+        log(f"phone link: Allow phone control {'ON' if on else 'OFF (view only)'}")
+        self.changed.emit()
+
+    def _control_off(self):
+        # second line of defence: the server already refuses these routes while control is OFF
+        return None if self.control_allowed() else {"ok": False, "error": "control_off", "err": phone_link.CONTROL_OFF_MSG}
+
     # ---------- link type (v1.0.29) ----------
     def link_type(self):
         t = self.ctl.settings.get("phone_link_type", ngrok_link.LINK_QUICK)
@@ -769,6 +786,9 @@ class PhoneLink(QObject):
 
     def input(self, cmd):
         """A tap / scroll / key / text from the phone (validated, PIN session checked by the server)."""
+        off = self._control_off()
+        if off:
+            return off
         phone_screens.dpi_aware_thread()
         inp = self._input()
         mons = self.monitors()
@@ -808,6 +828,9 @@ class PhoneLink(QObject):
     def tile_send(self, tile, text):
         """The tile's composer from the phone: the text goes to that profile's active Hark chat once (its own
         dispatch ID, the existing send path of Get Note), confirmed by the posted message."""
+        off = self._control_off()
+        if off:
+            return off
         def run():
             info = self._tile(tile)
             p = self.ctl.profile(info["dir"]) if info else None
@@ -909,6 +932,9 @@ class PhoneLink(QObject):
             time.sleep(0.03)
 
     def focus(self, tile):
+        off = self._control_off()
+        if off:
+            return off
         def run():
             mv, info = self._mv(), self._tile(tile)
             if info is None:
@@ -935,6 +961,9 @@ class PhoneLink(QObject):
         return self.ui(run)
 
     def voice_begin(self, tile):
+        off = self._control_off()
+        if off:
+            return off
         def run():
             info = self._tile(tile)
             p = self.ctl.profile(info["dir"]) if info else None
@@ -956,6 +985,9 @@ class PhoneLink(QObject):
         return self.ui(run)
 
     def voice_upload(self, vid, data, kind):
+        off = self._control_off()
+        if off:
+            return off
         def run():
             j = self.jobs.get(vid)
             if j is None:
