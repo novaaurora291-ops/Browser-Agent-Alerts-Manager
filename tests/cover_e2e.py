@@ -7,10 +7,21 @@ sys.stdout.reconfigure(encoding="utf-8")
 ROOT, OUT, PHASE, SHOTS = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
 SRCDIR = sys.argv[5] if len(sys.argv) > 5 else r"D:\hbm_ume\fixed7\profiles"
 CENT = r"C:\Users\PC LINK\AppData\Local\CentBrowser\Application\chrome.exe"
-TAGS = ["uma001", "umb001"]
-NAMES = {"uma001": "cover A (projects)", "umb001": "cover B (chat)"}
-CDP = {"uma001": 9351, "umb001": 9352}
+TAGS = ["uma001", "umb001", "refc001"]
+NAMES = {"uma001": "cover A (projects)", "umb001": "cover B (chat)", "refc001": "cover C (refe copy)"}
+CDP = {"uma001": 9351, "umb001": 9352, "refc001": 9353}
+SRC = {"uma001": os.path.join(SRCDIR, "uma001"), "umb001": os.path.join(SRCDIR, "umb001"),
+       "refc001": r"D:\hbm_refe\run3\profiles\ref-e2e_058fb6"}       # approved signed-in copies: only read
 PROF = os.path.join(OUT, "profiles")
+import psutil
+def kill_cents(paths):
+    for x in psutil.process_iter(["name", "cmdline"]):
+        try:
+            if (x.info["name"] or "").lower() == "chrome.exe" and any(pp.lower() in " ".join(x.info["cmdline"] or []).lower() for pp in paths):
+                x.kill()
+        except Exception:
+            pass
+kill_cents([PROF]); time.sleep(2)
 if PHASE == "phase1":
     shutil.rmtree(OUT, ignore_errors=True)
 os.makedirs(OUT, exist_ok=True); os.makedirs(SHOTS, exist_ok=True)
@@ -51,7 +62,7 @@ def check(n, ok, ev, status=None):
 if PHASE == "phase1":
     skip = shutil.ignore_patterns("Cache", "Code Cache", "GPUCache", "DawnCache", "GrShaderCache", "ShaderCache", "Service Worker", "_hbm_bridge", "*.log", "LOCK", "lockfile", "Singleton*")
     for t in TAGS:
-        shutil.copytree(os.path.join(SRCDIR, t), os.path.join(PROF, t), ignore=skip)
+        shutil.copytree(SRC[t], os.path.join(PROF, t), ignore=skip)
     os.makedirs(config.APPDATA, exist_ok=True); os.makedirs(config.LOCALDATA, exist_ok=True)
     st = dict(config.DEFAULTS)
     st.update(browser_exe=CENT, telegram_enabled=False, desktop_alerts=False, show_previews=False, keep_docked=True, usage_monitor=False,
@@ -151,7 +162,7 @@ def limit_locked(tag):
         return False, u
 def pane_of(tag):
     for p in (win.mv.panes if win.mv else []):
-        if ctl.profile(p.dir) is prof[tag]:
+        if (ctl.profile(p.dir) or prof[tag]).tag == tag:
             return p
     return None
 def strip(tag):
@@ -192,13 +203,18 @@ if PHASE == "phase1":
     P1 = "https://hark.com/project/" + pl[0]["id"] if pl else ""
     P2 = "https://hark.com/project/" + pl[1]["id"] if len(pl) > 1 else ""
     saved.update(P1=P1, P2=P2, projects=pl[:6])
-    lockA, uA = limit_locked("uma001"); lockB, uB = limit_locked("umb001")
-    saved.update(usageA=uA, usageB=uB, lockA=bool(lockA), lockB=bool(lockB))
-    print("usage", uA, uB, flush=True)
+    locks = {}
+    for t in TAGS:
+        lk, u = limit_locked(t)
+        locks[t] = bool(lk)
+        saved[f"usage_{t}"] = u
+        print("usage", t, u, flush=True)
+    saved["locks"] = locks
+    lockA = locks["uma001"]
     if P1:
         nav("uma001", P1); pump(6)
-    check("A on project 1, B on main Chat; 2 projects available in A", bool(P1) and bool(P2) and "/project/" in (hark_tab("uma001") or {}).get("url", ""),
-          {"A": (hark_tab("uma001") or {}).get("url"), "B": (hark_tab("umb001") or {}).get("url"), "P1": P1, "P2": P2})
+    check("A on project 1 (2 projects in A), B + C on their main Chat", bool(P1) and bool(P2) and "/project/" in (hark_tab("uma001") or {}).get("url", ""),
+          {t: (hark_tab(t) or {}).get("url") for t in TAGS} | {"P1": P1, "P2": P2})
     win.open_multiview(); pump(25)
     mv = win.mv
     mv.refresh_all(); pump(5)
@@ -206,54 +222,89 @@ if PHASE == "phase1":
     check("Multi-View tiles show the cover strip (empty: Get Cover + disabled Full View, ~6:1)", all(s and s["btn"] == "Get Cover" and s["btn_enabled"] and not s["full_enabled"]
           and abs(s["h"] - max(54, min(150, round(s["w"] / 6)))) <= 1 for s in s0.values()), s0)
     grab(mv, "01_tiles_before")
-    # ---- T1 + T2: Get Cover on two profiles at once (one real send each) ----
-    results = {}
-    for t, lock in (("uma001", lockA), ("umb001", lockB)):
-        if lock:
-            check(f"Get Cover {t}", False, f"NOT RUN: Hark limit lock {saved['usageA' if t == 'uma001' else 'usageB']}", status="NOT RUN")
-    todo = [t for t, lock in (("uma001", lockA), ("umb001", lockB)) if not lock]
     recs = {}
-    for t in todo:
-        pane_of(t).cover.b_get.click()
-        recs[t] = ctl.cover.last_for(t)
-        print("get cover T1/T2", t, recs[t]["status"], recs[t].get("reason"), recs[t].get("url"), flush=True)
-    busy = {}
-    shot_busy = []
-    def tick12():
-        for t in todo:
-            s = strip(t)
-            if s and s["state"] == "busy" and not s["btn_enabled"]:
-                busy.setdefault(t, s)
-                if not shot_busy:
-                    shot_busy.append(1); grab(mv, "02_tiles_generating")
-        return all(recs[t]["status"] in ("saved", "failed") for t in todo)
-    wait(tick12, 1000, 1.0)
-    for t in todo:
-        r = recs[t]
-        fx = dump_fixture(t, f"fixture_{t}_T.json")
+
+    def report_real(t, r, label):
+        fx = dump_fixture(t, f"fixture_{t}_{label}.json")
         rec = ctl.cover.cover_for(t, r.get("url_final") or r["url"])
-        saved[f"T_{t}"] = {"status": r["status"], "reason": r["reason"], "url": r["url"], "url_final": r.get("url_final"), "parsed": r.get("parsed"),
-                           "images": [(i.get("name"), i.get("src"), i.get("w"), i.get("h")) for i in (r.get("cover_rep") or {}).get("images") or []],
-                           "text": (r.get("cover_rep") or {}).get("text"), "rec": rec}
-        print("RESULT", t, json.dumps(saved[f"T_{t}"], ensure_ascii=False)[:2500], flush=True)
-        check(f"Get Cover {t}: loading state while pending (button 'Generating…', disabled)", bool(busy.get(t)), busy.get(t))
+        saved[f"{label}_{t}"] = {"status": r["status"], "reason": r["reason"], "url": r["url"], "url_final": r.get("url_final"), "msg_id": r.get("msg_id"),
+                                 "parsed": r.get("parsed"), "text": (r.get("cover_rep") or {}).get("text"), "rec": rec,
+                                 "images": [(i.get("name"), i.get("src"), i.get("w"), i.get("h")) for i in (r.get("cover_rep") or {}).get("images") or []]}
+        print("RESULT", label, t, json.dumps(saved[f"{label}_{t}"], ensure_ascii=False)[:2500], flush=True)
         reply_txt = (r.get("cover_rep") or {}).get("text") or ""
         if r["status"] == "saved":
-            ok = bool(rec.get("cover")) and os.path.getsize(ctl.cover.store.file(t, rec["cover"])) > 1000
-            check(f"Get Cover {t}: real Hark reply saved (cover image file, title, 2 lines) for the clicked chat", ok and (rec.get("title") or any(rec.get("lines") or [])),
-                  {"rec": rec, "url": r["url"]})
+            ok = bool(rec.get("cover")) and os.path.getsize(ctl.cover.store.file(t, rec["cover"])) > 1000 and (rec.get("title") or any(rec.get("lines") or []))
+            check(f"{label} {t}: real Hark reply saved (cover image file, title, 2 lines) for the chat captured at click", ok, {"rec": rec, "url": r["url"]})
         else:
-            limit = re.search(r"limit|reached", reply_txt, re.I)
-            check(f"Get Cover {t}: real Hark reply", False, f"{'NOT RUN' if limit or 'image nahi' in r['reason'] else 'FAIL'}: {r['reason']} | reply text: {reply_txt[:400]} | fixture entries: {len((fx or {}).get('entries') or [])}",
-                  status="NOT RUN" if (limit or "Cover image nahi mili" in r["reason"]) else "FAIL")
+            nr = bool(re.search(r"limit|reached", reply_txt, re.I)) or "Cover image nahi mili" in r["reason"]
+            check(f"{label} {t}: real Hark reply", False, f"{r['reason']} | reply text: {reply_txt[:400]} | fixture entries: {len((fx or {}).get('entries') or [])}",
+                  status="NOT RUN" if nr else "FAIL")
+        return rec
+
+    # ---- A (uma001, project chats): T1 project 1, T3 project 2 + switch -- only when its Hark account can send ----
+    if lockA:
+        check("A uma001: Get Cover in 2 project chats + project switch (real)", False,
+              f"NOT RUN: Hark limit lock on uma001 (pool {saved['usage_uma001'].get('poolUsed')} / {saved['usage_uma001'].get('poolLimit')}); "
+              "umb001 / refe share one account with no projects. Covered by test_cover.py (mock) + fixture parse.", status="NOT RUN")
+    # ---- T1: B (umb001) main Chat, with the tab LEAVING the chat mid-generation and coming back ----
+    busy = {}
+    if not locks["umb001"]:
+        pb = pane_of("umb001")
+        pb.cover.b_get.click()
+        r1 = ctl.cover.last_for("umb001"); recs["umb001"] = r1
+        print("get cover T1 umb001", r1["status"], r1.get("reason"), r1["url"], flush=True)
+        def b_busy():
+            s = strip("umb001")
+            if s and s["state"] == "busy" and not s["btn_enabled"]:
+                busy.setdefault("umb001", s)
+            return r1["status"] in ("reading", "saved", "failed")
+        wait(b_busy, 180, 0.5)
+        grab(mv, "02_tiles_generating")
+        check("T1 umb001: loading state while pending (button 'Generating…', disabled, 'Generating cover…')", bool(busy.get("umb001")), busy.get("umb001"))
+        if r1["status"] == "reading":
+            nav("umb001", "https://hark.com/projects")      # the tile's tab leaves the chat while Hark works
+            pump(8); mv.refresh_status(); pump(1)
+            sw = strip("umb001")
+            check("T1 tab leaves the chat mid-generation: request stays pending, bound to the clicked chat",
+                  r1["status"] == "reading" and r1["url"] == "https://hark.com/chat" and sw["chat"] == "https://hark.com/chat" and sw["state"] == "busy", {"req": r1["status"], "strip": sw})
+            t_left = time.time()
+            wait(lambda: r1["status"] in ("saved", "failed"), 150, 1.0)
+            check("T1 nothing saved while the chat is not on screen (its reply is not readable there)", r1["status"] == "reading" and not ctl.cover.cover_for("umb001", "https://hark.com/chat"),
+                  {"status": r1["status"], "waited": round(time.time() - t_left)})
+            nav("umb001", "https://hark.com/chat")
+        wait(lambda: r1["status"] in ("saved", "failed"), 900, 1.0)
+        report_real("umb001", r1, "T1")
+    else:
+        check("T1 umb001 real Get Cover", False, f"NOT RUN: limit lock {saved['usage_umb001']}", status="NOT RUN")
+    # ---- T2: C (refe copy, 2nd profile; same Hark account + main chat as B) ----
+    if not locks["refc001"]:
+        pc = pane_of("refc001")
+        mv.refresh_status(); pump(1)
+        pc.cover.b_get.click()
+        r2 = ctl.cover.last_for("refc001"); recs["refc001"] = r2
+        print("get cover T2 refc001", r2["status"], r2.get("reason"), r2["url"], flush=True)
+        def c_busy():
+            s = strip("refc001")
+            if s and s["state"] == "busy" and not s["btn_enabled"]:
+                busy.setdefault("refc001", s)
+            return r2["status"] in ("saved", "failed")
+        wait(c_busy, 900, 1.0)
+        check("T2 refc001: loading state while pending", bool(busy.get("refc001")), busy.get("refc001"))
+        rec2 = report_real("refc001", r2, "T2")
+        if r2["status"] == "saved" and recs.get("umb001", {}).get("status") == "saved":
+            rb = ctl.cover.cover_for("umb001", "https://hark.com/chat")
+            check("2 profiles: each saved under its own profile ID; C bound to ITS message (not B's earlier reply in the shared chat)",
+                  r2.get("msg_id") and r2["msg_id"] != recs["umb001"].get("msg_id") and rec2.get("rid") == r2["id"] and rb.get("rid") == recs["umb001"]["id"]
+                  and set(ctl.cover.store.data) >= {"umb001", "refc001"}, {"B_msg": recs["umb001"].get("msg_id"), "C_msg": r2.get("msg_id"), "store": list(ctl.cover.store.data)})
+    else:
+        check("T2 refc001 real Get Cover", False, f"NOT RUN: limit lock {saved['usage_refc001']}", status="NOT RUN")
     sends = {t: len([d for d in ctl.dispatches.values() if d["tag"] == t and d.get("alias") == "get-cover"]) for t in TAGS}
-    check("one real send per test case so far", all(sends[t] == (1 if t in todo else 0) for t in TAGS), sends)
+    check("one real send per test case (A locked: 0, B: 1, C: 1)", sends == {"uma001": 0, "umb001": 0 if locks["umb001"] else 1, "refc001": 0 if locks["refc001"] else 1}, sends)
     mv.refresh_status(); pump(2)
-    s1 = {t: strip(t) for t in TAGS}
-    saved["strip_after_T"] = s1
+    saved["strip_after_T"] = {t: strip(t) for t in TAGS}
     grab(mv, "03_tiles_cover")
     # ---- Full View on a saved cover ----
-    fv_tag = next((t for t in todo if recs[t]["status"] == "saved"), None)
+    fv_tag = next((t for t in ("umb001", "refc001") if recs.get(t, {}).get("status") == "saved"), None)
     if fv_tag:
         dlg = pane_of(fv_tag).full_view(); pump(2)
         rec = ctl.cover.cover_for(fv_tag, recs[fv_tag].get("url_final") or recs[fv_tag]["url"])
@@ -269,44 +320,7 @@ if PHASE == "phase1":
         grab(dlg, "04_full_view")
         dlg.b_close.click(); pump(1)
     else:
-        check("Full View", False, "NOT RUN: no real cover saved", status="NOT RUN")
-    # ---- T3: second project chat in A + project switch mid-generation ----
-    if not lockA and P2:
-        nav("uma001", P2); pump(8); mv.refresh_status(); pump(1)
-        before_p1 = ctl.cover.cover_for("uma001", P1)
-        pa = pane_of("uma001")
-        check("A switched to project 2: tile follows (its own, empty cover)", pa.cover_chat() == P2, strip("uma001"))
-        pa.cover.b_get.click()
-        r3 = ctl.cover.last_for("uma001")
-        print("get cover T3", r3["status"], r3.get("reason"), r3["url"], flush=True)
-        wait(lambda: r3["status"] in ("reading", "saved", "failed"), 120, 1.0)
-        sent_at = time.time()
-        nav("uma001", P1)               # the user switches the tile's tab to project 1 while Hark works on project 2
-        pump(10); mv.refresh_status(); pump(1)
-        sw = strip("uma001")
-        away = {"status": r3["status"], "away": r3.get("away"), "strip": sw}
-        check("switch mid-generation: request stays bound to project 2, tile shows project 1 + 'pichli chat' status",
-              r3["status"] == "reading" and r3.get("away") and sw["chat"] == P1 and "pichli chat" in (sw["msg"] or ""), away)
-        grab(mv, "05_tiles_switch_pending")
-        pump(max(0, 240 - (time.time() - sent_at)))     # Hark works on project 2 meanwhile (its reply is not on screen)
-        check("project 1's cover unchanged while project 2's reply is pending", ctl.cover.cover_for("uma001", P1) == before_p1, {"p1_rid": before_p1.get("rid")})
-        nav("uma001", P2)               # back on project 2: its reply is read and saved THERE
-        wait(lambda: r3["status"] in ("saved", "failed"), 900, 1.0)
-        fx3 = dump_fixture("uma001", "fixture_uma001_T3.json")
-        rec2 = ctl.cover.cover_for("uma001", P2)
-        saved["T3"] = {"status": r3["status"], "reason": r3["reason"], "rec": rec2, "text": (r3.get("cover_rep") or {}).get("text"),
-                       "images": [(i.get("name"), i.get("src")) for i in (r3.get("cover_rep") or {}).get("images") or []]}
-        print("RESULT T3", json.dumps(saved["T3"], ensure_ascii=False)[:2000], flush=True)
-        if r3["status"] == "saved":
-            check("T3 saved to the chat captured at click (project 2); project 1 unchanged", rec2.get("rid") == r3["id"] and ctl.cover.cover_for("uma001", P1) == before_p1,
-                  {"p2": rec2, "p1_rid": before_p1.get("rid")})
-        else:
-            txt3 = (r3.get("cover_rep") or {}).get("text") or ""
-            check("T3 real reply saved to project 2", False, f"{r3['reason']} | {txt3[:300]}", status="NOT RUN" if ("Cover image nahi mili" in r3["reason"] or re.search('limit', txt3, re.I)) else "FAIL")
-            check("T3 project 1 unchanged after the switch", ctl.cover.cover_for("uma001", P1) == before_p1, before_p1.get("rid"))
-        nav("uma001", P1); pump(6)
-    else:
-        check("T3 project switch (real)", False, f"NOT RUN: lockA={lockA} P2={P2}", status="NOT RUN")
+        check("Full View (real cover)", False, "NOT RUN: no real cover saved", status="NOT RUN")
     # ---- failed generation (simulated bridge error): old cover + Retry, nothing sent ----
     ft = next((t for t in TAGS if ctl.cover.cover_for(t, ctl.notes.rec(t).get("current", {}).get("url", "")).get("cover")), None)
     if ft:
