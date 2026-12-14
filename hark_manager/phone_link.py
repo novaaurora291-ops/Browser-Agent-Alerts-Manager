@@ -571,6 +571,8 @@ class PhoneServer:
                         if not VID_RE.match(v):
                             return self._json({"error": "bad vid"}, 400)
                         return self._json(srv.backend.voice_status(v))
+                except (BrokenPipeError, ConnectionError):
+                    return                             # the phone went away (page reload / tab switch): nothing to answer
                 except Exception as e:
                     srv.log(f"phone link: GET {path} failed: {e!r}")
                     return self._json({"error": "server", "msg": "Manager error: " + str(e)[:120]}, 500)

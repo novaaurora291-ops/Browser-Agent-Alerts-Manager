@@ -224,6 +224,10 @@ class RtcHub:
             await self._close(pid)
         if self.meter:
             self.meter.flush()
+        me = asyncio.current_task()
+        for t in asyncio.all_tasks():
+            if t is not me:
+                t.cancel()
 
     async def _count(self, r):
         try:
