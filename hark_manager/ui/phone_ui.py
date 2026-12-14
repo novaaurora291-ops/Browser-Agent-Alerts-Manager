@@ -20,6 +20,8 @@ STATE_TEXT = {
 FIXED_NOTE = ("Fixed link: it stays the same after restarts, so the Home-screen shortcut keeps working. "
               "The first visit may show ngrok's \"You are about to visit\" page once: tap Visit Site.")
 QUICK_NOTE = "The link changes when the Manager restarts. Scan the new QR here."
+CONTROL_NOTE = ("Screens + Control (v1.0.32): after the PIN, the phone can watch your monitors and tiles and click, scroll and "
+                "type on this PC. Video goes straight from this PC to the phone (WebRTC) when it can, else as pictures over the link.")
 NGROK_HELP = ("Free at dashboard.ngrok.com: sign up, copy Your Authtoken, and under Domains copy your free static domain "
               "(xyz.ngrok-free.app). The token is kept in Windows Credential Manager.")
 
@@ -235,6 +237,9 @@ class PhoneLinkSection(QWidget):
         self.msg.setWordWrap(True)
         self.msg.setTextInteractionFlags(Qt.TextSelectableByMouse)
         v.addWidget(self.msg)
+        ctl_note = label(CONTROL_NOTE, size=13, color="#5B616B")
+        ctl_note.setWordWrap(True)
+        v.addWidget(ctl_note)
         # ---- v1.0.29 link type ----
         r4 = QHBoxLayout()
         r4.addWidget(label("Link type", size=18))
