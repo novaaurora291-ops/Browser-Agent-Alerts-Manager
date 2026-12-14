@@ -223,7 +223,9 @@ async function sendText(c) {
 }
 // v1.0.26 Phone Link: a voice note the user recorded on his phone for THIS profile's chat. Handed once (dispatch ID)
 // to the Hark tab showing exactly that chat; the page converts + delivers it and reports voice_result.phone_vid.
-async function phoneVoice(c) {
+// v1.0.34: a phone MESSAGE (text + attachments + optional voice note, type phone_msg) takes the same hand-over to the
+// tab of exactly that chat; the page attaches every file, waits for every upload, then sends ONE message.
+async function phoneVoice(c, kind) {
   const fail = async err => postReport(Object.assign(await baseBody(), { voice_result: { ok: false, err, phone: true, phone_vid: c.vid || "", tag: c.tag || "", url: c.url || "", at: Date.now() } }));
   if (!c.dispatch_id || !c.vid) return;
   if (await seenDispatch(c.dispatch_id)) return;           // the same hand-over never runs twice
@@ -233,7 +235,9 @@ async function phoneVoice(c) {
   const tabs = await chrome.tabs.query({ url: "https://hark.com/*" });
   const t = tabs.find(x => (x.url || "").split("#")[0] === want);
   if (!t) return fail("Chat changed: the chat this note was recorded for (" + want.replace("https://hark.com", "") + ") is not open in this profile any more. Nothing sent");
-  const msg = { type: "hbm_phone_voice", vid: c.vid, b64: c.b64, mime: c.mime, url: want, title: c.title || "", tag: c.tag || "" };
+  const msg = kind === "hbm_phone_msg"
+    ? { type: "hbm_phone_msg", vid: c.vid, text: c.text || "", files: c.files || [], voice: c.voice || null, url: want, title: c.title || "", tag: c.tag || "" }
+    : { type: "hbm_phone_voice", vid: c.vid, b64: c.b64, mime: c.mime, url: want, title: c.title || "", tag: c.tag || "" };
   let r = await chrome.tabs.sendMessage(t.id, msg).catch(e => ({ noscript: true, err: String(e) }));
   if (r && r.noscript) {
     try { await chrome.scripting.executeScript({ target: { tabId: t.id }, files: ["content.js"] }); } catch (e) {}
@@ -393,6 +397,8 @@ async function runCommands(cmds) {
         await castCmd(c);
       } else if (c.type === "phone_voice") {
         await phoneVoice(c);
+      } else if (c.type === "phone_msg") {
+        await phoneVoice(c, "hbm_phone_msg");
       } else if (c.type === "fetch_file") {
         await fetchFile(c);
       } else if (c.type === "bot") {
@@ -492,6 +498,21 @@ function ipCountryOnce() {
   if (!ipBusy) ipBusy = Promise.race([ipCountry(), sleep(30000).then(() => "")]).finally(() => { ipBusy = null; });
   return ipBusy;
 }
+// v1.0.34: the last country a lookup really got is kept in chrome.storage.local per EXACT proxy setup (mode + the
+// PAC / server it points at). MV3 ends this service worker after ~30 s idle, which used to wipe the in-memory
+// result; the next lookup through a busy shared VPN exit often fails (IP services rate-limit or time out), so the
+// badge fell to "VPN unknown" while Browsec stayed connected. Same proxy setup held by the VPN = same exit: keep it.
+function vpnSig(ps) {
+  const v = ps.value || {}, pac = v.pacScript || {}, r = v.rules || {};
+  const raw = (pac.url || "") + "|" + (pac.data || "") + "|" + JSON.stringify(r.singleProxy || r.proxyForHttps || r.proxyForHttp || "");
+  let h = 0; for (let i = 0; i < raw.length; i++) h = (h * 31 + raw.charCodeAt(i)) | 0;
+  return String(h >>> 0);
+}
+async function vpnGoodLoad(key) {
+  if (vpnGood.key === key && vpnGood.country) return;
+  try { const g = ((await chrome.storage.local.get("hbm_vpn_good")) || {}).hbm_vpn_good; if (g && g.key === key && g.country) vpnGood = g; } catch (e) {}
+}
+function vpnGoodSave() { try { chrome.storage.local.set({ hbm_vpn_good: vpnGood }); } catch (e) {} }
 async function vpnState(force) {
   let ps;
   try { ps = await chrome.proxy.settings.get({ incognito: false }); } catch (e) { return { state: "unknown", why: "proxy api" }; }
@@ -501,7 +522,8 @@ async function vpnState(force) {
   // bridge was (re)loaded after the VPN: Chrome ranks the newest-installed extension first.
   const held = lvl === "controlled_by_other_extensions" || lvl === "controllable_by_this_extension" || lvl === "controlled_by_this_extension";
   if (!held || !(mode === "pac_script" || mode === "fixed_servers")) { vpnCache = { key: "", country: "", at: 0 }; vpnGood = { key: "", country: "", at: 0 }; return { state: "off", lvl, mode, at: Date.now() }; }
-  const key = lvl + "|" + mode;
+  const key = lvl + "|" + mode + "|" + vpnSig(ps);
+  await vpnGoodLoad(key);
   if (force || vpnCache.key !== key || Date.now() - vpnCache.at > 180000 || !vpnCache.country) {
     // a failed re-check right after a good one (one IP service timing out through the VPN) must not flip
     // the badge to Unknown and back: retry soon, keep the last good country (same proxy key, < 5 min old).
@@ -509,12 +531,15 @@ async function vpnState(force) {
     if (!force && vpnCache.key === key && !vpnCache.country && Date.now() - vpnCache.at < 20000 && vpnGood.key === key) {
       // a failed lookup a moment ago: do not hammer the IP services on every report
     } else {
-      vpnCache = { key, country: await ipCountryOnce(), at: Date.now() };
-      if (vpnCache.country) vpnGood = { key, country: vpnCache.country, at: vpnCache.at };
+      let c = await ipCountryOnce();
+      if (!c && (force || vpnGood.key !== key)) { await sleep(2500); c = await ipCountryOnce(); }   // one retry before anything shows Unknown
+      vpnCache = { key, country: c, at: Date.now() };
+      if (vpnCache.country) { vpnGood = { key, country: vpnCache.country, at: vpnCache.at }; vpnGoodSave(); }
     }
   }
   if (vpnCache.country) return { state: "on", country: vpnCache.country, lvl, mode, at: vpnCache.at };
-  if (!force && vpnGood.key === key && vpnGood.country && Date.now() - vpnGood.at < 300000)
+  // the lookup failed but the VPN still holds exactly the proxy setup a lookup verified before: that exit is on
+  if (vpnGood.key === key && vpnGood.country)
     return { state: "on", country: vpnGood.country, lvl, mode, at: vpnGood.at, held_last: true };
   return { state: "unknown", why: "ip check failed", lvl, mode, at: vpnCache.at };
 }

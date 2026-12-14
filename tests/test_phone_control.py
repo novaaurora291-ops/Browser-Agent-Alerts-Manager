@@ -70,6 +70,9 @@ class FakePL:
     tile_send = pb.PhoneLink.tile_send
     voice_begin = pb.PhoneLink.voice_begin
     voice_upload = pb.PhoneLink.voice_upload
+    msg_begin = pb.PhoneLink.msg_begin
+    msg_file = pb.PhoneLink.msg_file
+    msg_send = pb.PhoneLink.msg_send
 
     def __init__(self, s):
         self.ctl = types.SimpleNamespace(settings=s)
@@ -98,8 +101,9 @@ check("backend: set OFF saves phone_control=False once and tells the Settings se
 ph.set_control_allowed(False)
 check("backend: setting the same value again does not write settings.json again", fs.saves == 1, fs.saves)
 outs = [ph.input({"action": "click", "kind": "monitor", "id": 1, "x": .5, "y": .5}), ph.focus("lvA"), ph.tile_send("lvA", "hi"),
-        ph.voice_begin("lvA"), ph.voice_upload("abcdef0123456789", b"x", "webm")]
-check("backend second line of defence: input / focus / tile_send / voice_begin / voice_upload refuse while OFF, nothing touched",
+        ph.voice_begin("lvA"), ph.voice_upload("abcdef0123456789", b"x", "webm"), ph.msg_begin("lvA"),
+        ph.msg_file("abcdef0123456789", "a.png", "image/png", b"x"), ph.msg_send("abcdef0123456789", "hi")]
+check("backend second line of defence: input / focus / tile_send / voice / phone message (begin, file, send) refuse while OFF, nothing touched",
       all(o.get("ok") is False and o.get("error") == "control_off" and o.get("err") == pl.CONTROL_OFF_MSG for o in outs) and not ph.touched,
       (outs, ph.touched))
 ph.set_control_allowed(True)
@@ -161,6 +165,18 @@ class FB:
     def voice_upload(self, v, data, kind):
         self.calls.append("upload"); return {"ok": True, "state": "queued"}
 
+    def msg_begin(self, t):
+        self.calls.append("msg_begin"); return {"ok": True, "mid": "abcdef0123456789"}
+
+    def msg_file(self, m, name, mime, data, voice):
+        self.calls.append(("msg_file", name, mime, len(data), voice)); return {"ok": True}
+
+    def msg_send(self, m, text):
+        self.calls.append(("msg_send", len(text))); return {"ok": True, "state": "queued"}
+
+    def thumbs(self):
+        self.calls.append("thumbs"); return [{"id": "lvA", "jpeg": b"\xff\xd8A"}, {"id": "lvB", "jpeg": b"\xff\xd8BB"}]
+
     def count(self, n, kind):
         pass
 
@@ -203,13 +219,47 @@ INPUT = [
     ("message agent (composer send)", "/api/tile/send", {"tile": "lvA", "text": "Status please"}),
     ("phone voice: begin", "/api/voice/begin", {"tile": "lvA"}),
     ("phone voice: send (upload)", "/api/voice/upload?vid=abcdef0123456789", AUDIO),
+    ("phone message: begin", "/api/msg/begin", {"tile": "lvA"}),
+    ("phone message: attachment upload", "/api/msg/file?mid=abcdef0123456789&name=photo%201.png", b"\x89PNG\r\n" + b"0" * 2048),
+    ("phone message: send", "/api/msg/send", {"mid": "abcdef0123456789", "text": "with files"}),
 ]
 
 # ON (default): everything reaches the backend
 fb.calls.clear()
 on_res = [(name, req("POST", path, body, C)[0]) for name, path, body in INPUT]
 check("ON (default): every input route answers 200", all(s == 200 for _, s in on_res), on_res)
-check("ON: every input reached the backend (11 calls)", len(fb.calls) == len(INPUT), fb.calls)
+check("ON: every input reached the backend (14 calls)", len(fb.calls) == len(INPUT), fb.calls)
+check("ON: the attachment name is URL-decoded and its type passed on", ("msg_file", "photo 1.png", "application/octet-stream", 2054, False) in fb.calls
+      or any(c[0] == "msg_file" and c[1] == "photo 1.png" for c in fb.calls if isinstance(c, tuple)), fb.calls)
+# v1.0.34 limits: long text, big files, one answer with every tile's picture
+fb.calls.clear()
+s, _, j = req("POST", "/api/tile/send", {"tile": "lvA", "text": "x" * 20000}, C)
+check("long prompt: 20 000 characters accepted by /api/tile/send (was cut at 8 000: 'Type a message first')", s == 200 and ("send" in fb.calls), (s, j))
+s, _, j = req("POST", "/api/msg/send", {"mid": "abcdef0123456789", "text": "y" * 150000}, C)
+check("long prompt: 150 000 characters accepted by /api/msg/send", s == 200 and ("msg_send", 150000) in fb.calls, (s, j))
+s, _, j = req("POST", "/api/tile/send", {"tile": "lvA", "text": "x" * (pl.MAX_TEXT + 1)}, C)
+check("over the limit (200 000 characters) -> 413 with a clear message", s == 413 and "too long" in j.get("err", ""), (s, j))
+def req_big(path, n):
+    """a request that announces n bytes (over the limit) and sends only 1 KB: the server must refuse it unread"""
+    h = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+    h.putrequest("POST", path)
+    for k, v in C.items():
+        h.putheader(k, v)
+    h.putheader("Content-Length", str(n))
+    h.endheaders(b"0" * 1024)
+    r = h.getresponse(); data = r.read(); hd = dict(r.getheaders()); h.close()
+    return r.status, hd, json.loads(data)
+
+
+s, hdrs, j = req_big("/api/msg/file?mid=abcdef0123456789&name=big.mov", pl.MSG_MAX_FILE + 1)
+check("attachment over 25 MB -> 413 'File too big (25 MB max per file)', body not read (connection closed)",
+      s == 413 and j.get("err") == "File too big (25 MB max per file)" and hdrs.get("Connection", "").lower() == "close", (s, j))
+s, hdrs, body = req("GET", "/api/thumbs", None, C)
+recs, i = [], 0
+while isinstance(body, bytes) and i + 5 <= len(body):
+    n = int.from_bytes(body[i + 1:i + 5], "big"); pl_ = body[i + 5:i + 5 + n]; recs.append((body[i], pl_[1:1 + pl_[0]].decode(), pl_[1 + pl_[0]:])); i += 5 + n
+check("/api/thumbs: every tile's picture in ONE answer (records type 4: id + jpeg)", s == 200 and hdrs.get("Content-Type") == "application/octet-stream"
+      and recs == [(4, "lvA", b"\xff\xd8A"), (4, "lvB", b"\xff\xd8BB")], (s, recs))
 s, _, j = req("GET", "/api/tiles", None, C)
 check("ON: status poll (/api/tiles) says control=true", s == 200 and j.get("control") is True, j)
 
@@ -224,6 +274,8 @@ for name, path, body in INPUT:
 check("OFF: nothing reached the backend (no input / focus / send / voice call)", fb.calls == [], fb.calls)
 s, hdrs, j = req("POST", "/api/voice/upload?vid=abcdef0123456789", AUDIO, C)
 check("OFF: voice upload is refused before its body is read (connection closed)", s == 403 and hdrs.get("Connection", "").lower() == "close", hdrs)
+s, hdrs, j = req("POST", "/api/msg/file?mid=abcdef0123456789&name=a.png", b"0" * 4096, C)
+check("OFF: attachment upload is refused before its body is read (connection closed)", s == 403 and hdrs.get("Connection", "").lower() == "close", hdrs)
 check("OFF: refusals are counted and logged (not per tap: once per 30 s)",
       srv.hits.get("control_off", 0) >= len(INPUT) and sum("Allow phone control is OFF" in m for m in LOG) == 1, (srv.hits, LOG[-3:]))
 s, _, _ = req("POST", "/api/input", {"action": "click", "target": MON, "x": .4, "y": .6}, {"Cookie": C["Cookie"]})
@@ -279,6 +331,77 @@ class Old:                                    # a backend without control_allowe
 ob = Old()
 srv2 = pl.PhoneServer(ob, pl.PhoneStore(os.path.join(TMP, "srv2.json")), os.path.join(ROOT, "hark_manager", "phone_web"))
 check("a backend without control_allowed = control ON", srv2.control_allowed() is True)
+
+# ---------- v1.0.34 phone message on the real backend methods: one hand-over with every file + the text ----------
+class Br:
+    def __init__(self):
+        self.cmds = []
+        self.picked = {}
+
+    def queue_command(self, key, c):
+        self.cmds.append((key, c))
+
+    def drop_command(self, key, pred):
+        n = len(self.cmds); self.cmds = [(k, c) for k, c in self.cmds if not (k == key and pred(c))]; return n - len(self.cmds)
+
+
+class Prof2:
+    tag, directory, name = "lvA", "dirA", "Cent 1"
+
+
+class GN:
+    def active_chat(self, p):
+        return "https://hark.com/chat/x", "Chat X", "https://hark.com/chat/x"
+
+
+class MsgPL:
+    _control_off = pb.PhoneLink._control_off
+    control_allowed = pb.PhoneLink.control_allowed
+    voice_begin = pb.PhoneLink.voice_begin
+    msg_begin = pb.PhoneLink.msg_begin
+    msg_file = pb.PhoneLink.msg_file
+    msg_send = pb.PhoneLink.msg_send
+    _status = pb.PhoneLink._status
+    on_voice_result = pb.PhoneLink.on_voice_result
+    voice_status = pb.PhoneLink.voice_status
+
+    def __init__(self):
+        self.jobs = {}
+        self.ctl = types.SimpleNamespace(settings=FSettings(phone_control=True), bridge=Br(), getnote=GN(), bridge_seen=lambda p, s: True,
+                                         profile=lambda d: Prof2() if d == "dirA" else None, bridge_key=lambda p: p.tag)
+
+    def ui(self, fn):
+        return fn()
+
+    def _tile(self, t):
+        return {"id": "lvA", "dir": "dirA"} if t == "lvA" else None
+
+
+import base64 as _b64   # noqa: E402
+mp = MsgPL()
+b = mp.msg_begin("lvA")
+mid = b.get("mid", "")
+up = [mp.msg_file(mid, "photo1.png", "image/png", b"\x89PNG1" * 10), mp.msg_file(mid, "photo2.jpg", "image/jpeg", b"\xff\xd8JPG" * 10),
+      mp.msg_file(mid, "C:\\fake\\..\\report.pdf", "application/pdf", b"%PDF-1.4"), mp.msg_file(mid, "voice-note", "audio/webm", AUDIO, True)]
+check("message: begin + 3 files + voice accepted (file name stripped of any path)", b.get("ok") and all(u.get("ok") for u in up) and up[2].get("name") == "report.pdf", (b, up))
+r1 = mp.msg_send(mid, "the text " + "z" * 30000)
+r2 = mp.msg_send(mid, "the text " + "z" * 30000)
+cm = [c for k, c in mp.ctl.bridge.cmds if c.get("type") == "phone_msg"]
+check("message: Send (pressed twice) -> exactly ONE phone_msg hand-over to that profile's bridge", len(cm) == 1 and r1.get("state") == "queued" and r2.get("state") == "queued", (len(cm), r1, r2))
+c0 = cm[0] if cm else {}
+check("message: the hand-over carries the 3 files (name, type, bytes), the voice note and the whole text, for the chat fixed at begin",
+      [f["name"] for f in c0.get("files", [])] == ["photo1.png", "photo2.jpg", "report.pdf"] and [f["mime"] for f in c0.get("files", [])] == ["image/png", "image/jpeg", "application/pdf"]
+      and _b64.b64decode(c0["files"][0]["b64"]) == b"\x89PNG1" * 10 and c0.get("voice", {}).get("mime") == "audio/webm" and len(c0.get("text", "")) == 30009
+      and c0.get("url") == "https://hark.com/chat/x" and c0.get("vid") == mid, {k: (v if k not in ("files", "voice") else "...") for k, v in c0.items()})
+check("message: a file after Send is refused (already sent)", mp.msg_file(mid, "late.png", "image/png", b"x").get("ok") is False)
+mp.on_voice_result("lvA", {"phone_vid": mid, "ok": True, "msg": True, "msgId": "m1", "files": 4})
+check("message: the page's result -> 'Sent ✓' for the phone's status poll", mp.voice_status(mid).get("state") == "sent", mp.voice_status(mid))
+b2 = mp.msg_begin("lvA"); m2 = b2["mid"]
+mp.msg_file(m2, "a.bin", "application/octet-stream", b"0" * (30 * 1048576))
+big = mp.msg_file(m2, "b.bin", "application/octet-stream", b"0" * (11 * 1048576))
+check("message: over 40 MB for all files together -> refused naming the file, 413", big.get("ok") is False and big.get("code") == 413 and "b.bin" in big.get("err", "") and "40 MB" in big.get("err", ""), big)
+b3 = mp.msg_begin("lvA"); m3 = b3["mid"]
+check("message: nothing to send (no file, no voice, empty text) -> refused", mp.msg_send(m3, "  ").get("ok") is False)
 
 # ---------- Settings > Phone Link toggle (offscreen Qt) ----------
 try:

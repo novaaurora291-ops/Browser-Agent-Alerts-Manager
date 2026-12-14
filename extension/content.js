@@ -377,6 +377,7 @@
     if (msg && msg.type === "hbm_send") { hbmSend(msg).then(send).catch(e => send({ status: "unconfirmed", reason: "error: " + e })); return true; }
     // v1.0.26 Phone Link: a voice note recorded on the user's phone for THIS profile + chat (the page reports the
     // result itself with voice_result.phone_vid; the answer here only says it was taken)
+    if (msg && msg.type === "hbm_phone_msg") { pmPhone(msg).catch(e => vnPhoneResult(msg, { ok: false, msg: true, err: "Phone message failed: " + String((e && e.message) || e).slice(0, 100) })); send({ accepted: true, ver: HBM_VER }); return; }
     if (msg && msg.type === "hbm_phone_voice") { vnPhone(msg).catch(e => vnPhoneResult(msg, { ok: false, err: "Phone note failed: " + String((e && e.message) || e).slice(0, 100) })); send({ accepted: true, ver: HBM_VER }); return; }
     if (msg && msg.type === "dump") {
       const ids = {}; document.querySelectorAll("[data-testid]").forEach(e => { const k = e.getAttribute("data-testid"); ids[k] = (ids[k] || 0) + 1; });
@@ -603,7 +604,7 @@
     if (t === "send_ok") {
       if (s.st !== "sending" || ev.key !== s.sending) return s0 || s;
       n.sentIds.push(s.sending); n.sentIds = n.sentIds.slice(-50);
-      n.sent = { dur: s.draft.dur, msgId: ev.msgId || "", name: ev.name || "", url: s.draft.url, tag: s.draft.tag, bytes: Number(ev.bytes) || 0 };
+      n.sent = { dur: s.draft.dur, msgId: ev.msgId || "", name: ev.name || "", url: s.draft.url, tag: s.draft.tag, bytes: Number(ev.bytes) || 0, together: !!ev.together };
       n.st = "sent"; n.draft = null; n.sending = ""; n.err = ""; n.restored = false; return n;
     }
     if (t === "send_fail") {
@@ -1417,41 +1418,45 @@
     // the box over a reload) is never attached again; an older version of this draft (resumed since) is replaced.
     const own = "voice-note-" + d.id + "-", base = own + d.segs + ".";
     const chips0 = vnBoxChips(scope);
-    const mine = chips0.find(n => n.startsWith(base));
-    if (mine) return { ok: true, attached: true, already: true, name: mine, bytes: 0 };
-    const stale = chips0.filter(n => n.startsWith(own));
+    const mine = chips0.find(n => n.startsWith(base));            // v1.0.34: already in the box -> not attached again, sent below
+    const stale = chips0.filter(n => n.startsWith(own) && n !== mine);
     for (const n of stale) vnRemoveChip(n);
     for (let i = 0; i < 20 && stale.some(n => vnChip(n, scope)); i++) await vnWait(150);
     const others = chips0.filter(n => !n.startsWith(own)), text = (ed.value || "").trim();
-    // the user is composing (text and / or attachments): only ADD the note to the box, never press Send
-    const attachOnly = others.length > 0 || !!text || stale.length > 0;
+    // v1.0.34: the user's own attachments / text in the box go in the SAME message: the note is added, every upload in
+    // the box must finish, then Hark's Send is pressed once (v1.0.25-v1.0.33 only attached it: "📎 Attached")
+    const together = others.length > 0 || !!text;
     const sendBtn = () => Array.from((pillBox || document).querySelectorAll("button[aria-label]")).find(b => /^send message$/i.test(b.getAttribute("aria-label") || "") && !b.disabled && shown(b)) || null;
-    if (!attachOnly && vnStopBtn(pillBox || document) && !sendBtn()) return { ok: false, err: VN_BUSY };
+    if (vnStopBtn(pillBox || document) && !sendBtn()) return { ok: false, err: VN_BUSY };
     let f = null, at = null;
-    for (const cand of files) {
-      vnStatus("Uploading " + window.__hbmVoiceSize(cand.blob.size) + "…");
-      at = await vnAttach(cand, scope, pillBox);
-      if (at.ok) { f = cand; break; }
-      if (!at.other) return at;                                 // a real upload problem: do not try another format
+    if (mine) f = { name: mine, blob: { size: 0 }, ext: mine.split(".").pop(), had: true };
+    else {
+      for (const cand of files) {
+        vnStatus("Uploading " + window.__hbmVoiceSize(cand.blob.size) + "…");
+        at = await vnAttach(cand, scope, pillBox);
+        if (at.ok) { f = cand; break; }
+        if (!at.other) return at;                               // a real upload problem: do not try another format
+      }
     }
     if (!f) return at || { ok: false, err: "Upload failed" };
-    if (location.href.split("#")[0] !== d.url) { vnRemoveChip(f.name); return { ok: false, err: (attachOnly ? "Chat changed while attaching: nothing attached" : "Chat changed while sending: nothing sent") }; }
-    if (attachOnly) {
-      // check the box: our file + every earlier attachment + the typed text are there, and nothing was posted
+    const takeOut = () => { if (!f.had) vnRemoveChip(f.name); };
+    if (location.href.split("#")[0] !== d.url) { takeOut(); return { ok: false, err: "Chat changed while sending: nothing sent" }; }
+    if (together) {
+      // every upload in the box (the user's own files too) finished before Send; nothing of theirs got lost
+      const pending = () => !!scope.querySelector("[data-testid=carousel] [aria-busy=true], [data-testid=carousel] [role=progressbar], [data-testid=carousel] progress");
+      const tw = Date.now();
+      while (pending() && Date.now() - tw < 600000) { vnStatus("Waiting for the uploads in Hark's box… " + Math.round((Date.now() - tw) / 1000) + " s"); await vnWait(250); }
+      if (pending()) { takeOut(); return { ok: false, err: "Not sent: the other uploads in Hark's message box did not finish in 10 min. Draft kept, press Send to retry" }; }
       await vnWait(300);
       const now = vnBoxChips(scope);
-      if (!now.includes(f.name)) return { ok: false, err: "Not attached: the voice note is not in Hark's message box after the upload. Draft kept, press Send to try again" };
+      if (!now.includes(f.name)) return { ok: false, err: "Not sent: the voice note is not in Hark's message box after the upload. Draft kept, press Send to try again" };
       const lost = others.filter(n => !now.includes(n));
-      const posted = vnInChat(f.name);
-      if (posted) return { ok: true, msgId: posted.getAttribute("data-message-id") || "", name: f.name, bytes: f.blob.size, ext: f.ext };
-      let warn = "";
-      if (lost.length) warn = "Hark's message box dropped " + lost[0] + (lost.length > 1 ? " (+" + (lost.length - 1) + ")" : "") + " when the voice note was added: attach it again before Send";
-      else if (text && (ed.value || "").trim() !== text) warn = "Hark changed the typed text when the voice note was added: check it before Send";
-      return { ok: true, attached: true, name: f.name, bytes: f.blob.size, ext: f.ext, others: others.length, text: !!text, warn };
+      if (lost.length) { takeOut(); return { ok: false, err: "Not sent: Hark's message box dropped " + lost[0] + (lost.length > 1 ? " (+" + (lost.length - 1) + ")" : "") + " when the voice note was added. Attach it again, then press Send (draft kept)" }; }
+      if (text && (ed.value || "").trim() !== text) { takeOut(); return { ok: false, err: "Not sent: Hark changed the typed text when the voice note was added. Check it, then press Send (draft kept)" }; }
     }
     let btn = null;
     for (let i = 0; i < 40 && !btn; i++) { btn = sendBtn(); if (!btn) await vnWait(150); }
-    if (!btn) { vnRemoveChip(f.name); return { ok: false, err: vnStopBtn(pillBox || document) ? VN_BUSY : "Not sent: Hark's Send button did not get ready" }; }
+    if (!btn) { takeOut(); return { ok: false, err: vnStopBtn(pillBox || document) ? VN_BUSY : "Not sent: Hark's Send button did not get ready" }; }
     const list = document.querySelector("[data-testid=message-list]");
     const ids = () => list ? Array.from(list.querySelectorAll("[data-entry-kind]")).map(e => e.getAttribute("data-message-id") || "") : [];
     const beforeIds = new Set(ids());
@@ -1463,7 +1468,7 @@
     while (Date.now() - t1 < TO.confirm) {
       await vnWait(500);
       const e = vnInChat(f.name);
-      if (e && !beforeIds.has(e.getAttribute("data-message-id") || "")) return { ok: true, msgId: e.getAttribute("data-message-id") || "", name: f.name, bytes: f.blob.size, ext: f.ext };
+      if (e && !beforeIds.has(e.getAttribute("data-message-id") || "")) return { ok: true, msgId: e.getAttribute("data-message-id") || "", name: f.name, bytes: f.blob.size, ext: f.ext, together, others: others.length, text: !!text };
       const fresh = ids().filter(x => x && !beforeIds.has(x));
       const inBox = !!vnChip(f.name, scope);
       // Hark ignored the press (file still in the box, nothing new in the chat, no run started): press once more
@@ -1513,13 +1518,13 @@
     } else if (r.ok) {
       const sentF = files.find(x => x.name === r.name) || files[0];
       try { if (vnSentUrl) URL.revokeObjectURL(vnSentUrl); vnSentUrl = URL.createObjectURL(sentF.blob); vnSentAudio = new Audio(vnSentUrl); } catch (e) {}
-      vnDispatch({ t: "send_ok", key, msgId: r.msgId, name: r.name, bytes: r.bytes || (r.already ? 0 : sentF.blob.size) });
+      vnDispatch({ t: "send_ok", key, msgId: r.msgId, name: r.name, bytes: r.bytes || (r.already ? 0 : sentF.blob.size), together: !!r.together });
       vnClearSaved(d);                                         // confirmed in the chat: the saved draft is done
       vnPcm = []; vnDoneT = Date.now() + 12000;
     } else vnDispatch({ t: "send_fail", key, err: r.err });
     try {
       chrome.runtime.sendMessage({ type: "voice_result", result: { ok: !!r.ok, err: r.err || "", msgId: r.msgId || "", name: r.name || "", already: !!r.already,
-        attached: !!r.attached, others: r.others || 0, text: !!r.text, warn: r.warn || "",
+        attached: !!r.attached, together: !!r.together, others: r.others || 0, text: !!r.text, warn: r.warn || "",
         bytes: r.bytes || 0, wav_bytes: wav.blob.size, enc_err: vnEncErr,
         tag: d.tag, url: d.url, key: d.key, dur: d.dur, segs: d.segs, send_key: key, at: Date.now() } });
     } catch (e) {}
@@ -1592,10 +1597,112 @@
       catch (e) { r = { ok: false, err: "Send failed: " + String((e && e.message) || e).slice(0, 80) }; }
       finally { delete window.__hbmVoiceSending[key]; vnSendSub = ""; vnRender(); }
       window.__hbmPhoneLast = { vid, r, dur: dec.dur, rate: dec.rate, at: Date.now() };
-      vnPhoneResult(m, { ok: !!r.ok, err: r.err || "", msgId: r.msgId || "", name: r.name || "", already: !!r.already, attached: !!r.attached,
+      vnPhoneResult(m, { ok: !!r.ok, err: r.err || "", msgId: r.msgId || "", name: r.name || "", already: !!r.already, attached: !!r.attached, together: !!r.together,
         others: r.others || 0, text: !!r.text, warn: r.warn || "", bytes: r.bytes || 0, wav_bytes: wav.size, enc_err: encErr, dur: dec.dur, src_rate: dec.rate });
       if (r.ok && r.attached && r.name) vnPhoneWatch(m, r.name);
     } finally { delete vnPhoneBusy[vid]; }
+  }
+  // ---- v1.0.34 Phone Link: a MESSAGE from the phone's composer: text + attachments (+ the phone's voice note) ----
+  // posted as ONE Hark message: every file goes through this chat's own attach input (vnAttach: waits until Hark has
+  // really uploaded it), the text is put in the box as-is (no length cut), then Hark's Send is pressed once and the new
+  // message is confirmed in the chat. One upload fails -> every file of this message is taken out again, nothing is
+  // sent, the phone gets which file failed. Never twice (a message id is handled once per tab).
+  const pmBusy = {}, pmDone = {};
+  function pmCanon(s) { return (s || "").toLowerCase().replace(/[\s*_`#>\[\]\\|~-]/g, ""); }
+  async function pmDeliver(m, items, text) {
+    const url = String(m.url || "").split("#")[0];
+    if (m.tag && vnTag && m.tag !== vnTag) return { ok: false, err: "Profile changed: this message belongs to another profile" };
+    if (location.href.split("#")[0] !== url) return { ok: false, err: "Chat changed: open " + (m.title || "that chat") + " again on the PC and press Send" };
+    if (/sign-?in|login/i.test(location.pathname)) return { ok: false, err: "Not signed in to Hark" };
+    const ed = document.querySelector("textarea[data-testid=chat-input]");
+    if (!ed) return { ok: false, err: "Chat not found: no Hark message box in this tab" };
+    if (ed.disabled || ed.readOnly || !!ed.closest("[inert],[aria-disabled=true],fieldset[disabled]")) {
+      const lim = /reached your (daily |weekly |monthly |usage )*limit/i.test(document.body.innerText || document.body.textContent || "");
+      return { ok: false, err: lim ? "Hark usage limit reached (message box locked)" : "Hark message box is locked" };
+    }
+    const pillBox = ed.closest("[data-composer-pill]");
+    const scope = (pillBox && pillBox.parentElement) || document;
+    if (vnBoxChips(scope).length || (ed.value || "").trim())
+      return { ok: false, err: "Hark's message box on the PC already has text or files: clear it, then press Send again" };
+    const done = [];
+    const undo = async () => { for (const n of done) vnRemoveChip(n); for (let i = 0; i < 20 && done.some(n => vnChip(n, scope)); i++) await vnWait(150); setValue(ed, ""); };
+    for (const it of items) {
+      let at = null, got = null;
+      for (const f of it.cands) {
+        at = await vnAttach(f, scope, pillBox);
+        if (at.ok) { got = f; break; }
+        if (!at.other) break;                                   // a real upload problem: no other format
+      }
+      if (!got) { await undo(); return { ok: false, file: it.label, err: it.label + ": " + ((at && at.err) || "upload failed") }; }
+      done.push(got.name);
+      if (location.href.split("#")[0] !== url) { await undo(); return { ok: false, err: "Chat changed while attaching: nothing sent" }; }
+    }
+    if (text) {
+      setValue(ed, text);
+      await vnWait(350);
+      if (norm(edValue(ed)) !== norm(text)) { await undo(); return { ok: false, err: "The text could not be put into Hark's message box: nothing sent" }; }
+    }
+    const sendBtn = () => Array.from((pillBox || document).querySelectorAll("button[aria-label]")).find(b => /^send message$/i.test(b.getAttribute("aria-label") || "") && !b.disabled && shown(b)) || null;
+    let btn = null;
+    for (let i = 0; i < 40 && !btn; i++) { btn = sendBtn(); if (!btn) await vnWait(150); }
+    if (!btn) { const busy = !!vnStopBtn(pillBox || document); await undo(); return { ok: false, err: busy ? "Hark is busy: the agent is still running. Nothing sent" : "Hark's Send button did not get ready: nothing sent" }; }
+    const list = document.querySelector("[data-testid=message-list]");
+    const ids = () => list ? Array.from(list.querySelectorAll("[data-entry-kind]")).map(e => e.getAttribute("data-message-id") || "") : [];
+    const before = new Set(ids());
+    window.__hbmPhoneMsgClicks = (window.__hbmPhoneMsgClicks || 0) + 1;
+    btn.click();
+    let clicks = 1;
+    const t1 = Date.now(), TO = Object.assign({ confirm: 90000, reclick: 12000 }, window.__hbmVoiceTimeouts || {}), want = pmCanon(text);
+    while (Date.now() - t1 < TO.confirm) {
+      await vnWait(500);
+      const e = done.length ? vnInChat(done[0]) : null;
+      if (e && !before.has(e.getAttribute("data-message-id") || "")) return { ok: true, msgId: e.getAttribute("data-message-id") || "", files: done.length };
+      if (!done.length && list) {
+        const hit = Array.from(list.querySelectorAll("[data-entry-kind]")).find(x => !before.has(x.getAttribute("data-message-id") || "") && pmCanon(x.textContent).includes(want));
+        if (hit) return { ok: true, msgId: hit.getAttribute("data-message-id") || "", files: 0 };
+      }
+      const inBox = done.length ? !!vnChip(done[0], scope) : norm(edValue(ed)) === norm(text);
+      const fresh = ids().filter(x => x && !before.has(x));
+      if (clicks === 1 && inBox && !fresh.length && Date.now() - t1 > TO.reclick && !vnStopBtn(pillBox || document) && location.href.split("#")[0] === url) {
+        const b2 = sendBtn();
+        if (b2) { clicks = 2; window.__hbmPhoneMsgClicks += 1; b2.click(); }
+      }
+    }
+    return { ok: false, err: "Not confirmed in the chat after " + Math.round(TO.confirm / 1000) + " s (check the chat on the PC)" };
+  }
+  async function pmPhone(m) {
+    const mid = String(m.vid || "");
+    if (!/^[a-f0-9]{8,32}$/.test(mid) || pmBusy[mid]) return;
+    if (pmDone[mid]) return vnPhoneResult(m, { ok: true, msg: true, already: true, msgId: pmDone[mid] });
+    pmBusy[mid] = Date.now();
+    try {
+      for (let i = 0; i < 240 && Object.keys(window.__hbmVoiceSending || {}).length; i++) await vnWait(500);
+      const items = [];
+      for (const f of (m.files || [])) {
+        const nm = String(f.name || "file"), ext = (nm.includes(".") ? nm.split(".").pop() : "").toLowerCase();
+        items.push({ label: nm, cands: [{ blob: new Blob([window.__hbmB64Bytes(f.b64)], { type: f.mime || "application/octet-stream" }), name: nm, type: f.mime || "application/octet-stream", ext }] });
+      }
+      if (m.voice && m.voice.b64) {
+        let dec;
+        try { dec = await vnPhoneDecode(m.voice.b64, m.voice.mime); }
+        catch (e) { return vnPhoneResult(m, { ok: false, msg: true, err: "Could not read the phone recording: " + String((e && e.message) || e).slice(0, 80) }); }
+        const base = "voice-note-ph" + mid + "-1", cands = [];
+        if (vnOpusOk !== false && !window.__hbmVoiceNoOpus) {
+          try { cands.push({ blob: await vnEncodeOpus([dec.pcm]), name: base + ".ogg", type: "audio/ogg", ext: "ogg" }); } catch (e) {}
+        }
+        cands.push({ blob: new Blob([window.__hbmVoiceWav([dec.pcm], VN_RATE)], { type: "audio/wav" }), name: base + ".wav", type: "audio/wav", ext: "wav" });
+        items.push({ label: "voice note", cands });
+      }
+      const key = "pm" + mid;
+      window.__hbmVoiceSending = Object.assign(window.__hbmVoiceSending || {}, { [key]: Date.now() });
+      let r;
+      try { r = await pmDeliver(m, items, String(m.text || "")); }
+      catch (e) { r = { ok: false, err: "Send failed: " + String((e && e.message) || e).slice(0, 80) }; }
+      finally { delete window.__hbmVoiceSending[key]; }
+      if (r.ok) pmDone[mid] = r.msgId || "sent";
+      window.__hbmPhoneMsgLast = { mid, r, at: Date.now() };
+      vnPhoneResult(m, { ok: !!r.ok, msg: true, err: r.err || "", file: r.file || "", msgId: r.msgId || "", files: r.files || 0 });
+    } finally { delete pmBusy[mid]; }
   }
   window.__hbmVoice = function () { return { enabled: vnEnabled, st: vnS.st, draft: vnS.draft, err: vnS.err, tag: vnTag, attached: vnS.attached, samples: vnPcm.reduce((x, c) => x + c.length, 0) }; };
   window.__hbmVoiceSet = function (on) { vnEnabled = !!on; return vnRender(); };     // test hook

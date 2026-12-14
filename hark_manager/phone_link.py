@@ -34,6 +34,11 @@ TOKEN_TTL = 30 * 86400        # a phone stays signed in up to 30 days (the URL c
 COOKIE = "hbm_phone"
 MAX_AUDIO = 20 * 1024 * 1024  # one voice note upload
 MAX_JSON = 64 * 1024
+MAX_TEXT_JSON = 1024 * 1024    # v1.0.34: a long prompt typed / pasted on the phone (no length cut below this)
+MAX_TEXT = 200000              # characters of one phone message
+MSG_MAX_FILE = 25 * 1024 * 1024    # v1.0.34 phone attachments: one file
+MSG_MAX_TOTAL = 40 * 1024 * 1024   # all files + voice of one message (they travel to the profile's page in one hand-over)
+MSG_MAX_FILES = 10
 TILE_RE = re.compile(r"^[A-Za-z0-9_-]{1,80}$")
 VID_RE = re.compile(r"^[a-f0-9]{8,32}$")
 URL_RE = re.compile(r"https://([a-z0-9]+(?:-[a-z0-9]+)+)\.trycloudflare\.com\b")
@@ -43,7 +48,8 @@ CF_NAME = "cloudflared.exe"
 # v1.0.32-phone: Settings > Phone Link > Allow phone control. While it is OFF every route that acts on the PC answers
 # 403 control_off and the backend is never called; watching (tiles, frames, streams, Screens, WebRTC video, usage) stays.
 CONTROL_OFF_MSG = "Control is turned off on the PC"
-CONTROL_ROUTES = ("/api/input", "/api/focus", "/api/tile/send", "/api/voice/begin", "/api/voice/upload")
+CONTROL_ROUTES = ("/api/input", "/api/focus", "/api/tile/send", "/api/voice/begin", "/api/voice/upload",
+                  "/api/msg/begin", "/api/msg/file", "/api/msg/send")
 STEPS = [
     "Scan with phone camera (or open the link)",
     "Enter the PIN",
@@ -584,6 +590,15 @@ class PhoneServer:
                             srv.count(len(r["jpeg"]), "thumb")
                             return self._send(200, r["jpeg"], "image/jpeg", {"X-HBM-Frame-At": str(r.get("at", 0))})
                         return self._json({"hidden": True, "why": r.get("why") or "Tile hidden"})
+                    if path == "/api/thumbs" and hasattr(srv.backend, "thumbs"):
+                        # v1.0.34: every tile's latest picture in one answer, records [4][len 4 B][id len 1 B][id][jpeg]
+                        out = bytearray()
+                        for x in srv.backend.thumbs():
+                            bid = x["id"].encode()[:255]
+                            pl = bytes([len(bid)]) + bid + x["jpeg"]
+                            out += bytes([4]) + len(pl).to_bytes(4, "big") + pl
+                            srv.count(len(x["jpeg"]), "thumb")
+                        return self._send(200, bytes(out), "application/octet-stream")
                     if path == "/api/stream":
                         t = q.get("tile", "")
                         if not TILE_RE.match(t):
@@ -622,14 +637,21 @@ class PhoneServer:
                 # and the body is ALWAYS read first, so a refused request never leaves bytes behind for the next one
                 self._body_read = False
                 path, q = self._route()
-                if path == "/api/voice/upload" and not srv.authed(self.headers):
+                big = path in ("/api/voice/upload", "/api/msg/file")
+                if big and not srv.authed(self.headers):
                     return self._deny()                # never read 20 MB for a stranger: refused, connection closed
-                if path == "/api/voice/upload" and not srv.control_allowed():
+                if big and not srv.control_allowed():
                     return self._json(srv.control_off(path), 403)   # Allow phone control OFF: body not read, connection closed
-                raw, err = self._body(MAX_AUDIO if path == "/api/voice/upload" else MAX_JSON)
+                lim = {"/api/voice/upload": MAX_AUDIO, "/api/msg/file": MSG_MAX_FILE,
+                       "/api/tile/send": MAX_TEXT_JSON, "/api/msg/send": MAX_TEXT_JSON}.get(path, MAX_JSON)
+                raw, err = self._body(lim)
                 if err:
                     if err == 413 and path == "/api/voice/upload":
                         return self._json({"ok": False, "err": "Recording too big (20 MB max)"}, 413)
+                    if err == 413 and path == "/api/msg/file":
+                        return self._json({"ok": False, "err": f"File too big ({MSG_MAX_FILE // 1048576} MB max per file)"}, 413)
+                    if err == 413 and path in ("/api/tile/send", "/api/msg/send"):
+                        return self._json({"ok": False, "err": "Message too long"}, 413)
                     return self._json({"error": "bad request"}, err)
                 if not path.startswith("/api/"):
                     return self._json({"error": "not found"}, 404)
@@ -661,6 +683,16 @@ class PhoneServer:
                 if path in CONTROL_ROUTES and not srv.control_allowed():
                     return self._json(srv.control_off(path), 403)
                 try:
+                    if path == "/api/msg/file" and hasattr(srv.backend, "msg_file"):
+                        # v1.0.34: one attachment (or the voice note) of a phone message, raw bytes
+                        v = q.get("mid", "")
+                        if not VID_RE.match(v):
+                            return self._json({"error": "bad mid"}, 400)
+                        if not raw:
+                            return self._json({"ok": False, "err": "Empty file"}, 400)
+                        r = srv.backend.msg_file(v, q.get("name", "") or "file", self.headers.get("Content-Type") or "",
+                                                 raw, q.get("voice") == "1")
+                        return self._json(r, int(r.pop("code", 200)))
                     if path == "/api/voice/upload":
                         v = q.get("vid", "")
                         if not VID_RE.match(v):
@@ -699,9 +731,22 @@ class PhoneServer:
                         if not TILE_RE.match(t):
                             return self._json({"ok": False, "err": "Tile not found"}, 400)
                         txt = body.get("text")
-                        if not isinstance(txt, str) or not txt.strip() or len(txt) > 8000:
+                        if not isinstance(txt, str) or not txt.strip():
                             return self._json({"ok": False, "err": "Type a message first"}, 400)
+                        if len(txt) > MAX_TEXT:
+                            return self._json({"ok": False, "err": f"Message too long ({MAX_TEXT} characters max)"}, 413)
                         return self._json(srv.backend.tile_send(t, txt))
+                    if path == "/api/msg/begin" and hasattr(srv.backend, "msg_begin"):
+                        if not TILE_RE.match(t):
+                            return self._json({"ok": False, "err": "Tile not found"}, 400)
+                        return self._json(srv.backend.msg_begin(t))
+                    if path == "/api/msg/send" and hasattr(srv.backend, "msg_send"):
+                        m, txt = str(body.get("mid") or ""), body.get("text") or ""
+                        if not VID_RE.match(m) or not isinstance(txt, str):
+                            return self._json({"ok": False, "err": "Message not found"}, 400)
+                        if len(txt) > MAX_TEXT:
+                            return self._json({"ok": False, "err": f"Message too long ({MAX_TEXT} characters max)"}, 413)
+                        return self._json(srv.backend.msg_send(m, txt))
                     if path == "/api/usage":
                         return self._json(srv.backend.usage(t))
                     if path == "/api/voice/begin":

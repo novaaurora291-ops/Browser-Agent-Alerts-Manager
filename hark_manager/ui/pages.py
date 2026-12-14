@@ -10,7 +10,7 @@ from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, Q
                                QSizePolicy, QFileDialog, QRubberBand, QDialog, QGraphicsDropShadowEffect)
 
 from . import icons
-from .widgets import card, label, button, StatusLabel, Toggle, SearchBox, Preview, IconLabel, Dot, VpnBadge, AlertPulse, clear_layout_widgets, UsageBadge
+from .widgets import card, label, button, StatusLabel, Toggle, SearchBox, Preview, IconLabel, Dot, VpnBadge, AlertPulse, clear_layout_widgets, UsageBadge, VpnRefreshButton
 from .style import ORANGE, GREEN, GRAY
 from .. import config, notify, multiselect
 from ..project_notes import last_used_text
@@ -433,6 +433,8 @@ class ProfileCard(Selectable, AlertPulse, QFrame):
         top.addWidget(self.name, 1)
         self.vpn = VpnBadge(13)
         top.addWidget(self.vpn)
+        self.vpn_ref = VpnRefreshButton(page.ctl, lambda: self.p, self.vpn, 13)
+        top.addWidget(self.vpn_ref)
         self.dots = QPushButton("•••")
         self.dots.setObjectName("dots")
         self.dots.setCursor(Qt.PointingHandCursor)
@@ -580,6 +582,8 @@ class ProfileRow(Selectable, AlertPulse, QFrame):
         nh.addWidget(self.name)
         self.vpn = VpnBadge(13)
         nh.addWidget(self.vpn)
+        self.vpn_ref = VpnRefreshButton(page.ctl, lambda: self.p, self.vpn, 13)
+        nh.addWidget(self.vpn_ref)
         nh.addStretch(1)
         col.addLayout(nh)
         col.addWidget(label(p.email or "Not signed in", obj="muted"))

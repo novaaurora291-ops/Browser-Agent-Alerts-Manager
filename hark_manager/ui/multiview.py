@@ -17,7 +17,7 @@ from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QFrame, QLabel
                                QDialogButtonBox, QSizePolicy)
 
 from .browser_view import Host, EmbedFocus
-from .widgets import label, button, Dot, VpnBadge, UsageBadge
+from .widgets import label, button, Dot, VpnBadge, UsageBadge, VpnRefreshButton
 from .style import build_qss, GREEN, LIME
 from . import icons
 from .. import chrome
@@ -495,6 +495,8 @@ class Pane(QFrame):
         h.addWidget(self.usage)
         self.vpn = VpnBadge(14)
         h.addWidget(self.vpn)
+        self.vpn_ref = VpnRefreshButton(mv.ctl, lambda: mv.ctl.profile(self.dir), self.vpn, 14)
+        h.addWidget(self.vpn_ref)
         self.b_exp = button("", "link", "expand", 20)
         self.b_exp.setFixedSize(38, 34)
         self.b_exp.setToolTip("Expand")

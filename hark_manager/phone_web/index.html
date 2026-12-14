@@ -108,6 +108,25 @@ select.chip{appearance:none;-webkit-appearance:none;padding-right:26px;backgroun
 .round.lock{background:var(--red);color:#fff}
 @keyframes ring{0%{box-shadow:0 0 0 0 rgba(239,68,68,.6)}100%{box-shadow:0 0 0 16px rgba(239,68,68,0)}}
 .lockhint{text-align:center;color:var(--text);font-size:15px;margin-top:10px}
+/* v1.0.34: the recording bar above the composer: the hint + Pause / Resume just above the mic */
+.composer{position:relative}
+.recbar{position:absolute;left:0;right:0;bottom:calc(100% + 8px);display:flex;align-items:center;gap:10px;padding:4px 5px 4px 10px;
+ background:rgba(255,255,255,.94);border:1px solid var(--line);border-radius:30px;box-shadow:var(--shadow);z-index:3}
+.recbar .lockhint{flex:1 1 auto;margin-top:0}
+.pauseb{width:50px;height:50px;border-radius:50%;border:2px solid var(--red);background:#fff;color:var(--red);display:flex;align-items:center;
+ justify-content:center;flex:0 0 auto;box-shadow:var(--shadow);touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
+.pauseb.on{background:var(--red);color:#fff}
+.round.paused{background:#fff;color:var(--red);border:2px solid var(--red)}
+.composer .att:disabled{opacity:.35}
+/* v1.0.34: attachments of the next message (chips: name · size · ✕) */
+.chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px}
+.chipf{display:flex;align-items:center;gap:6px;max-width:100%;background:#fff;border:1px solid var(--line);border-radius:12px;padding:5px 6px 5px 10px;font-size:13.5px;box-shadow:var(--shadow)}
+.chipf .n{max-width:170px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600}
+.chipf .z{color:var(--dim);white-space:nowrap}
+.chipf.err{border-color:#fca5a5;background:#fef2f2}.chipf.err .z{color:#b91c1c}
+.chipf button{border:0;background:var(--card2);border-radius:50%;width:24px;height:24px;font-size:13px;line-height:1;color:var(--text);flex:0 0 auto}
+.chipf button:disabled{opacity:.4}
+.round.sm{width:44px;height:44px}
 .lockhint:before{content:"";display:block;width:14px;height:8px;margin:0 auto 2px;border:solid var(--dim);border-width:2px 2px 0 0;transform:rotate(-45deg) translate(-2px,2px)}
 button{font:inherit}
 .big{width:100%;min-height:56px;border:0;border-radius:18px;background:var(--lime);color:var(--text);font-size:19px;font-weight:800;
@@ -124,7 +143,7 @@ button{font:inherit}
 .ctloff svg.i{width:22px;height:22px;flex:0 0 auto}
 .ctloff small{display:block;font-weight:500;color:#9a3412;opacity:.85;font-size:13px;margin-top:1px}
 body.viewonly .composer,body.viewonly #kbB,body.viewonly .fab.sc,body.viewonly #kb,body.viewonly #sstrip,body.viewonly #hintT,
-body.viewonly #hintS,body.viewonly #draftRow,body.viewonly #lockHint,body.viewonly #draft{display:none!important}
+body.viewonly #hintS,body.viewonly #draftRow,body.viewonly #lockHint,body.viewonly #recBar,body.viewonly #chips,body.viewonly #draft{display:none!important}
 .seg button:disabled,.chip:disabled{opacity:.45}
 .msg{margin-top:10px;border-radius:14px;padding:10px 12px;font-size:15px;font-weight:600;background:#fff;border:1px solid var(--line)}
 .msg.ok{background:#ecfdf3;border-color:#86efac;color:#166534}
@@ -196,6 +215,9 @@ footer button{background:#fff;border:1px solid var(--line);color:var(--text);bor
  <symbol id="i-clip" viewBox="0 0 24 24"><path d="m21 11-8.6 8.6a5 5 0 0 1-7-7l8.6-8.6a3.4 3.4 0 0 1 4.8 4.8L10.2 17.4a1.7 1.7 0 0 1-2.4-2.4l8-8"/></symbol>
  <symbol id="i-send" viewBox="0 0 24 24"><path d="M21.5 2.5 10.5 13.5M21.5 2.5l-7 19-4-8-8-4z"/></symbol>
  <symbol id="i-dots" viewBox="0 0 24 24"><circle cx="12" cy="5" r="1.3"/><circle cx="12" cy="12" r="1.3"/><circle cx="12" cy="19" r="1.3"/></symbol>
+ <symbol id="i-reset" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 2.6-6.4L3 8"/><path d="M3 3v5h5"/></symbol>
+ <symbol id="i-pause" viewBox="0 0 24 24"><path d="M9 5v14M15 5v14"/></symbol>
+ <symbol id="i-play" viewBox="0 0 24 24"><path d="M8 5l11 7-11 7z"/></symbol>
  <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-2.6-6.4L21 8"/><path d="M21 3v5h-5"/></symbol>
  <symbol id="i-logo" viewBox="0 0 24 24"><path d="M3 10v4M6.5 7v10M10 4v16M13.5 7v10M17 9.5v5M20.5 11v2" stroke-width="2.4"/></symbol>
 </svg>
@@ -224,6 +246,7 @@ footer button{background:#fff;border:1px solid var(--line);color:var(--text);bor
     <div class="row" id="updCloseRow" hidden><button id="updClose" class="btn" type="button">Close</button><span></span></div>
   </div>
 
+  <div id="linkErr" class="ctloff" role="alert" hidden><svg class="i"><use href="#i-phone"/></svg><div id="linkErrT">Can't reach your PC<small id="linkErrS"></small></div></div>
   <div id="ctlOff" class="ctloff" role="status" hidden><svg class="i"><use href="#i-hand"/></svg><div>Control is turned off on the PC<small>You can watch, but taps, keys and messages are off. Turn on Allow phone control in the Manager's Settings &gt; Phone Link.</small></div></div>
   <nav id="tabs" class="tabs" role="tablist" aria-label="Sections">
     <button type="button" data-tab="grid" class="on"><svg class="i"><use href="#i-mon"/></svg>Live grid</button>
@@ -260,17 +283,25 @@ footer button{background:#fff;border:1px solid var(--line);color:var(--text);bor
       <div id="sstrip" class="sstrip" hidden><button id="sUp" type="button" aria-label="Scroll up"><svg class="i"><use href="#i-up"/></svg></button><div class="grip"></div><button id="sDown" type="button" aria-label="Scroll down"><svg class="i"><use href="#i-down"/></svg></button></div>
     </div>
     <div class="stat"><span id="statT"></span><span id="pvChat"></span></div>
+    <div class="composer">
+      <div id="recBar" class="recbar" hidden>
+        <div id="lockHint" class="lockhint">Slide up to lock</div>
+        <button id="pauseB" class="pauseb" type="button" aria-label="Pause" title="Pause"><svg class="i"><use href="#i-pause"/></svg></button>
+      </div>
+      <button id="attB" class="att" type="button" aria-label="Reset voice" title="Reset voice" disabled><svg class="i"><use href="#i-reset"/></svg></button>
+      <input id="ctext" type="text" placeholder="Message agent…" aria-label="Message agent" enterkeyhint="send" autocomplete="off">
+      <button id="attF" class="att" type="button" aria-label="Attach files" title="Attach files or photos"><svg class="i"><use href="#i-clip"/></svg></button>
+      <input id="fileIn" type="file" multiple hidden>
+      <button id="ctSend" class="round sm" type="button" aria-label="Send message" hidden><svg class="i"><use href="#i-send"/></svg></button>
+      <button id="mic" class="round" type="button" aria-label="Hold to talk"><svg class="i"><use href="#i-mic"/></svg><span id="micT" hidden>Hold to talk</span></button>
+    </div>
+    <!-- v1.0.34: what appears while composing (chips, the voice draft, Play / Send) sits BELOW the composer, so the mic
+         and the Pause button above it never move under the finger -->
+    <div id="chips" class="chips" role="list" aria-label="Attachments" hidden></div>
     <div id="draft" class="draft"></div>
     <div id="draftRow" class="row" hidden>
       <button id="play" class="btn" type="button" disabled>▶ Play</button>
       <button id="send" class="btn" type="button" disabled>✈ Send</button>
-    </div>
-    <div id="lockHint" class="lockhint" hidden>Slide up to lock</div>
-    <div class="composer">
-      <button id="attB" class="att" type="button" aria-label="Check usage" title="🔄 Check usage"><svg class="i"><use href="#i-refresh"/></svg></button>
-      <input id="ctext" type="text" placeholder="Message agent…" aria-label="Message agent" enterkeyhint="send" autocomplete="off">
-      <button id="ctSend" class="round" type="button" aria-label="Send message" hidden><svg class="i"><use href="#i-send"/></svg></button>
-      <button id="mic" class="round" type="button" aria-label="Hold to talk"><svg class="i"><use href="#i-mic"/></svg><span id="micT" hidden>Hold to talk</span></button>
     </div>
     <div class="row"><button id="usage" class="btn" type="button">🔄 Check usage</button><span id="usageTxt" class="btn" style="box-shadow:none;border:0;background:none;font-weight:600"></span></div>
     <div id="msg" class="msg" role="status" aria-live="polite"></div>
@@ -341,7 +372,7 @@ const $ = s => document.querySelector(s);
 const S = { tiles: [], sel: localStorage.getItem("hbm_sel") || "", draft: null, rec: null, holding: false, stream: null,
             frameT: 0, frameUrl: "", lastFrame: 0, polls: 0, authed: false, usageWait: null, tab: "grid",
             screens: [], mon: +(localStorage.getItem("hbm_mon") || 1), rtc: false, stun: "stun:stun.l.google.com:19302",
-            mode: localStorage.getItem("hbm_mode") || "live", control: true };
+            mode: localStorage.getItem("hbm_mode") || "live", control: true, voiceGen: 0, finishing: false };
 const CFG = Object.assign({ video: "auto", fps: 5, q: "medium", thumb: 6 }, JSON.parse(localStorage.getItem("hbm_cfg") || "{}"));
 function saveCfg() { localStorage.setItem("hbm_cfg", JSON.stringify(CFG)); }
 function sayIn(sel, text, kind) { const m = $(sel); m.textContent = text || ""; m.className = "msg " + (kind || "info"); }
@@ -350,13 +381,39 @@ function setLive(on, t) { $("#live").classList.toggle("off", !on); $("#liveT").t
 // v1.0.29: every request carries ngrok-skip-browser-warning, so a Fixed link (ngrok free plan) never answers with
 // ngrok's "You are about to visit" page (only a first page load, before the service worker runs, can show it once)
 const HDR = { "X-HBM-Phone": "1", "ngrok-skip-browser-warning": "1" };
+// v1.0.34: when the link itself fails (network gone, or the tunnel answers with its own error page instead of the PC,
+// e.g. an ngrok ERR_NGROK_... limit page) the page says so in a banner and the tiles say "PC not reachable" instead of
+// silently showing stale states; it clears on the next good answer.
+const LINK = { down: 0, msg: "", sub: "" };
+function linkDown(msg, sub) {
+  if (!LINK.down) LINK.down = Date.now();
+  LINK.msg = msg; LINK.sub = sub || "";
+  setLive(false, "Offline");
+  $("#linkErr").hidden = false; $("#linkErrT").firstChild.textContent = msg; $("#linkErrS").textContent = LINK.sub;
+  if (S.authed) renderTiles();
+}
+function linkUp() {
+  setLive(true);
+  if (!LINK.down) return;
+  LINK.down = 0; $("#linkErr").hidden = true;
+  if (S.authed) renderTiles();
+}
 async function api(path, opt) {
   opt = Object.assign({ credentials: "same-origin", cache: "no-store" }, opt || {});
   opt.headers = Object.assign({}, HDR, opt.headers || {});
   let r;
-  try { r = await fetch(path, opt); } catch (e) { setLive(false); throw e; }
+  try { r = await fetch(path, opt); } catch (e) { linkDown("Can't reach your PC", "No answer over the link (network). Retrying…"); throw e; }
   if (r.status === 401 && path !== "/api/login") { showLogin(); throw new Error("auth"); }
-  setLive(true);
+  const ct = r.headers.get("Content-Type") || "";
+  if (!r.ok && !ct.includes("json") && !ct.startsWith("image/")) {     // not the Manager answering: the tunnel's own page
+    const t = await r.clone().text().catch(() => "");
+    const code = (/ERR_NGROK_\d+/.exec(t) || [""])[0];
+    linkDown("The link isn't reaching your PC (HTTP " + r.status + (code ? " · " + code : "") + ")",
+             code ? "ngrok answered instead of the Manager: the free plan's request or data limit may be used up, or the Manager is closed."
+                  : "The tunnel answered instead of the Manager. Retrying…");
+    throw new Error("link");
+  }
+  linkUp();
   return r;
 }
 const post = (path, obj) => api(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(obj || {}) })
@@ -451,8 +508,9 @@ function renderTiles() {
     b.classList.toggle("sel", t.id === S.sel);
     b.querySelector(".nm").textContent = t.name;
     b.querySelector(".pill").replaceWith(pillOf(t));
-    b.querySelector(".sub .d").classList.toggle("off", !!t.hidden);
-    b.querySelector(".sub .st").textContent = t.hidden ? "Online · Hidden" : (t.bridge ? "Online · Active" : "Online");
+    const away = !!LINK.down && Date.now() - LINK.down > 4000;      // the PC can't be reached: its state is unknown
+    b.querySelector(".sub .d").classList.toggle("off", away);
+    b.querySelector(".sub .st").textContent = away ? "PC not reachable" : t.hidden ? "Online · No picture" : (t.bridge ? "Online · Active" : "Online");
     b.querySelector(".ft").textContent = "Cent · " + (t.mv ? "Multi-View" : "Window");
     const tw = b.querySelector(".tw");
     if (t.hidden && !THUMBS[t.id]) tw.textContent = "Tile hidden";
@@ -508,25 +566,50 @@ function openTile(id) {
   S.sel = id; localStorage.setItem("hbm_sel", id);
   renderTiles(); setMode(S.mode); showTab("tile");
 }
-// grid thumbnails: one small picture per tile, one tile at a time, every CFG.thumb s (0 = off), only on the grid
+function setThumb(id, blob) {
+  const b = $(`#tiles .tile[data-id="${CSS.escape(id)}"]`); if (!b) return;
+  const u = URL.createObjectURL(blob);
+  const im = b.querySelector(".thumb img"); const old = THUMBS[id]; im.src = u; im.hidden = false; b.querySelector(".tw").hidden = true;
+  THUMBS[id] = u; if (old) setTimeout(() => URL.revokeObjectURL(old), 1000);
+}
+// v1.0.34: every tile's latest picture in ONE answer (records [4][len][id length][id][jpeg]): pictures for all
+// profiles at once (a slow one never holds the others back) and N times fewer requests over the link (ngrok counts them)
+async function thumbsAll() {
+  const r = await api("/api/thumbs?t=" + Date.now());
+  if (r.status === 404) { S.thumbsApi = false; return; }
+  if (!(r.headers.get("Content-Type") || "").startsWith("application/octet-stream")) return;
+  S.thumbsApi = true;
+  const buf = new Uint8Array(await r.arrayBuffer());
+  let i = 0;
+  while (i + 5 <= buf.length) {
+    const len = ((buf[i + 1] << 24) | (buf[i + 2] << 16) | (buf[i + 3] << 8) | buf[i + 4]) >>> 0;
+    if (i + 5 + len > buf.length) break;
+    if (buf[i] === 4) {
+      const n = buf[i + 5], id = new TextDecoder().decode(buf.subarray(i + 6, i + 6 + n));
+      setThumb(id, new Blob([buf.slice(i + 6 + n, i + 5 + len)], { type: "image/jpeg" }));
+    }
+    i += 5 + len;
+  }
+}
+// grid thumbnails: every tile's picture every CFG.thumb s (0 = off), only on the grid
 let thumbT = 0, thumbBusy = false;
 async function thumbsNow() {
   clearTimeout(thumbT);
   if (document.hidden || !S.authed || S.tab !== "grid" || !(+CFG.thumb)) return;
   if (!thumbBusy) {
     thumbBusy = true;
-    for (const t of S.tiles.slice()) {
-      if (S.tab !== "grid") break;
-      try {
-        const r = await api("/api/frame?tile=" + encodeURIComponent(t.id) + "&t=" + Date.now());
-        if ((r.headers.get("Content-Type") || "").startsWith("image/jpeg")) {
-          const u = URL.createObjectURL(await r.blob());
-          const b = $(`#tiles .tile[data-id="${CSS.escape(t.id)}"]`);
-          if (b) { const im = b.querySelector(".thumb img"); const old = THUMBS[t.id]; im.src = u; im.hidden = false; b.querySelector(".tw").hidden = true;
-                   THUMBS[t.id] = u; if (old) setTimeout(() => URL.revokeObjectURL(old), 1000); }
+    try {
+      if (S.thumbsApi !== false) await thumbsAll();
+      if (S.thumbsApi === false) {
+        for (const t of S.tiles.slice()) {
+          if (S.tab !== "grid") break;
+          try {
+            const r = await api("/api/frame?tile=" + encodeURIComponent(t.id) + "&t=" + Date.now());
+            if ((r.headers.get("Content-Type") || "").startsWith("image/jpeg")) setThumb(t.id, await r.blob());
+          } catch (e) { if (e.message === "auth" || e.message === "link") break; }
         }
-      } catch (e) { if (e.message === "auth") break; }
-    }
+      }
+    } catch (e) {}
     thumbBusy = false;
   }
   thumbT = setTimeout(thumbsNow, Math.max(2, +CFG.thumb) * 1000);
@@ -661,21 +744,29 @@ function Viewer(o) {
     if (V.pcId) { post("/api/rtc/close", { pc: V.pcId }).catch(() => {}); V.pcId = ""; }
     try { o.video.srcObject = null; } catch (e) {}
   }
-  V.stop = () => { V.gen++; clearTimeout(V.retryT); closePc(); if (V.ac) { V.ac.abort(); V.ac = null; } V.mode = ""; };
+  V.stop = () => { V.gen++; clearTimeout(V.retryT); clearTimeout(V.slowT); closePc(); if (V.ac) { V.ac.abort(); V.ac = null; } V.mode = ""; };
   V.start = async () => {
     V.stop();
     const g = V.gen;
     if (document.hidden || !S.authed || !o.ready()) return;
-    if (o.key() !== V.key) { V.key = o.key(); V.lastFrame = 0; o.img.hidden = true; o.video.hidden = true; ph("Connecting…", ""); }
+    if (o.key() !== V.key) {
+      V.key = o.key(); V.lastFrame = 0; o.video.hidden = true;
+      const last = o.lastPic && o.lastPic();                // v1.0.34: the grid's last picture of it, shown at once
+      if (last) { o.img.src = last; o.img.hidden = false; o.ph.hidden = true; } else { o.img.hidden = true; ph("Connecting…", ""); }
+    }
     V.note = "";
-    if (CFG.video !== "jpeg" && S.rtc && window.RTCPeerConnection) {
-      let ok = false;
-      try { ok = await rtc(g); } catch (e) { V.note = "Direct video failed: " + (e.message || e); }
-      if (g !== V.gen) return;
-      if (ok) return;
-      closePc();
-    } else if (CFG.video === "jpeg") V.note = "Pictures only (Settings)";
-    if (g === V.gen) jpeg(g);
+    // v1.0.34: pictures over the link start at once; WebRTC (when on) is tried at the same time and takes over the
+    // moment its video plays, so the view never waits on a direct connection that a mobile network may never allow
+    const useRtc = CFG.video !== "jpeg" && S.rtc && !!window.RTCPeerConnection;
+    if (CFG.video === "jpeg") V.note = "Pictures only (Settings)";
+    jpeg(g);
+    clearTimeout(V.slowT);
+    V.slowT = setTimeout(() => { if (g === V.gen && !V.lastFrame && o.onSlow) o.onSlow(V); }, 3000);
+    if (!useRtc) return;
+    let ok = false;
+    try { ok = await rtc(g); } catch (e) { V.note = "Direct video failed: " + (e.message || e); }
+    if (g !== V.gen) return;
+    if (!ok) closePc();
   };
   async function rtc(g) {
     const pc = new RTCPeerConnection({ iceServers: [{ urls: S.stun }] });
@@ -703,6 +794,7 @@ function Viewer(o) {
       }, 100);
     });
     if (!ok) { if (g === V.gen) V.note = "Direct video didn't connect in 8 s: pictures over the link"; return false; }
+    clearTimeout(V.retryT); if (V.ac) { V.ac.abort(); V.ac = null; }      // the pictures over the link stop: video took over
     V.mode = "webrtc"; V.rtcMs = Date.now() - t0; o.video.hidden = false; o.img.hidden = true; o.ph.hidden = true; V.lastFrame = Date.now();
     if (o.onPic) o.onPic();
     let lastB = 0, lastF = 0, lastT = 0, badSince = 0;
@@ -728,6 +820,7 @@ function Viewer(o) {
     return true;
   }
   async function jpeg(g) {
+    if (V.mode === "webrtc" || g !== V.gen) return;
     V.mode = "jpeg";
     const ac = new AbortController(); V.ac = ac;
     let any = false;
@@ -748,7 +841,7 @@ function Viewer(o) {
           if (buf.length < 5 + len) break;
           const kind = buf[0], pl = buf.subarray(5, 5 + len);
           buf = buf.slice(5 + len);
-          if (g !== V.gen) { ac.abort(); return; }
+          if (g !== V.gen || V.mode === "webrtc") { ac.abort(); return; }
           if (kind === 1) { any = true; V.fails = 0; V.got.push(Date.now()); V.frames++; showPic(pl.slice()); }
           else if (kind === 2) { try { const st = JSON.parse(new TextDecoder().decode(pl)); V.state = st; o.onState && o.onState(st, V); } catch (e) {} }
         }
@@ -756,9 +849,9 @@ function Viewer(o) {
     } catch (e) {
       if (ac.signal.aborted) return;
     }
-    if (g !== V.gen) return;
+    if (g !== V.gen || V.mode === "webrtc") return;
     if (!any && ++V.fails >= 3 && o.poll) { V.mode = "poll"; return o.poll(); }   // the stream does not get through
-    V.retryT = setTimeout(() => { if (g === V.gen) jpeg(g); }, any ? 200 : 1500);
+    V.retryT = setTimeout(() => { if (g === V.gen && V.mode !== "webrtc") jpeg(g); }, any ? 200 : 1500);
   }
   setInterval(() => { if (V.mode && !document.hidden) stat(); }, 1000);
   return V;
@@ -769,8 +862,24 @@ function tileLvl() { return { high: 0, medium: 1, low: 3 }[CFG.q] || 1; }
 const TV = Viewer({ name: "tile", stage: $("#stageT"), video: $("#vidT"), img: $("#frame"), ph: $("#ph"), phT: $("#phT"), phS: $("#phS"),
   age: $("#age"), stat: $("#statT"), key: () => S.sel, ready: () => !!tileById(S.sel), src: () => ({ kind: "tile", id: S.sel }),
   jpegPath: () => "/api/stream?tile=" + encodeURIComponent(S.sel) + "&fps=" + Math.min(8, +CFG.fps) + "&lvl=" + tileLvl() + "&t=" + Date.now(),
-  onState: st => { if (st.why && (!TV.lastFrame || Date.now() - TV.lastFrame > 8000)) TV.ph(st.src === "starting" ? "Connecting live view…" : "Tile hidden", st.why); },
+  lastPic: () => THUMBS[S.sel] || "",
+  onState: st => {
+    if (!st.why || (TV.lastFrame && Date.now() - TV.lastFrame <= 8000)) return;
+    if (!$("#frame").hidden || !$("#vidT").hidden) { TV.note = st.why; return; }    // a picture is up: keep it, say why below
+    TV.ph(st.src === "starting" ? "Connecting live view…" : "Tile hidden", st.why);
+  },
+  onSlow: () => frameOnce(),
   poll: () => frameNow() });
+// v1.0.34: no picture 3 s after opening: one plain picture (the PC answers with its last one), else the reason
+async function frameOnce() {
+  const id = S.sel; if (!id || !tileById(id) || TV.lastFrame) return;
+  try {
+    const r = await api("/api/frame?tile=" + encodeURIComponent(id) + "&t=" + Date.now());
+    if (id !== S.sel || TV.lastFrame) return;
+    if ((r.headers.get("Content-Type") || "").startsWith("image/jpeg")) TV.showPic(new Uint8Array(await r.arrayBuffer()));
+    else { const j = await r.json().catch(() => ({})); if ($("#frame").hidden && $("#vidT").hidden) TV.ph("Tile hidden", j.why || "No picture of this profile yet"); }
+  } catch (e) {}
+}
 function liveRun() { TV.start(); }
 // old browsers / a stream that never gets through: one picture per ~1.2 s
 async function frameNow() {
@@ -924,14 +1033,122 @@ document.addEventListener("visibilitychange", () => {
   else if (S.authed) { loadTiles(); restartViews(); }
 });
 
+// ---------- v1.0.34 attachments: files / photos from the phone, sent with the text (+ voice) as ONE message ----------
+const MSG_MAX_FILE = 25 * 1048576, MSG_MAX_TOTAL = 40 * 1048576, MSG_MAX_FILES = 10;   // the PC checks the same
+const ATT = { files: [], n: 0 };
+function fmtSize(b) { return b >= 1048576 ? (b / 1048576).toFixed(1) + " MB" : Math.max(1, Math.round(b / 1024)) + " KB"; }
+function renderChips() {
+  const box = $("#chips"); box.innerHTML = ""; box.hidden = !ATT.files.length;
+  for (const a of ATT.files) {
+    const c = el("span", "chipf" + (a.err ? " err" : "")); c.setAttribute("role", "listitem"); c.dataset.id = a.id;
+    const n = el("span", "n", a.name); n.title = a.name;
+    const z = el("span", "z", a.err ? a.err : a.pct != null ? "Uploading " + a.pct + "%" : fmtSize(a.size));
+    const x = el("button", "", "✕"); x.type = "button"; x.setAttribute("aria-label", "Remove " + a.name); x.disabled = !!S.msgBusy;
+    x.onclick = () => { ATT.files = ATT.files.filter(f => f.id !== a.id); renderChips(); };
+    c.append(n, z, x); box.append(c);
+  }
+  ctUi();
+}
+function addFiles(list) {
+  const errs = [];
+  for (const f of Array.from(list || [])) {
+    const total = ATT.files.reduce((x, a) => x + a.size, 0);
+    if (ATT.files.length >= MSG_MAX_FILES) { errs.push("At most " + MSG_MAX_FILES + " files per message"); break; }
+    if (f.size > MSG_MAX_FILE) { errs.push(f.name + " is too big (" + fmtSize(f.size) + ", 25 MB max per file)"); continue; }
+    if (total + f.size > MSG_MAX_TOTAL) { errs.push(f.name + " doesn't fit: 40 MB max for all files of one message"); continue; }
+    if (!f.size) { errs.push(f.name + " is empty"); continue; }
+    ATT.files.push({ id: "a" + (++ATT.n), file: f, name: f.name || "file", size: f.size, type: f.type || "application/octet-stream", err: "", pct: null });
+  }
+  renderChips();
+  if (errs.length) say(errs.join(" · "), "err");
+}
+$("#attF").onclick = () => { if (!ctlOk() || S.msgBusy) return; $("#fileIn").click(); };
+$("#fileIn").addEventListener("change", e => { addFiles(e.target.files); e.target.value = ""; });
+function voiceReady() { return !!((S.draft && !S.draft.sent && !S.draft.busy) || (S.rec && S.rec.paused)); }
+// raw upload with progress; resolves with the PC's JSON answer (also for 4xx answers that carry one)
+function xhrPost(url, blob, type, onPct) {
+  return new Promise((res, rej) => {
+    const x = new XMLHttpRequest();
+    x.open("POST", url);
+    x.setRequestHeader("X-HBM-Phone", "1");
+    x.setRequestHeader("ngrok-skip-browser-warning", "1");
+    x.setRequestHeader("Content-Type", type || "application/octet-stream");
+    x.upload.onprogress = e => { if (e.lengthComputable && onPct) onPct(Math.round(100 * e.loaded / e.total)); };
+    x.onload = () => {
+      if (x.status === 401) { showLogin(); return rej(new Error("auth")); }
+      let j = null; try { j = JSON.parse(x.responseText); } catch (e) {}
+      if (j) { if (j.error === "control_off") setControl(false); return res(j); }
+      rej(new Error("HTTP " + x.status));
+    };
+    x.onerror = () => rej(new Error("network"));
+    x.send(blob);
+  });
+}
+// Send with attachments: text + every file + the voice note (recorded / paused) -> ONE Hark message. Every upload must
+// get through first; a failed one is named on its chip and nothing is sent. Pressed twice: still one message.
+async function sendMsg() {
+  if (!ctlOk() || S.msgBusy) return;
+  const t = tileById(S.sel);
+  if (!t) return say("Pick a tile in the Live grid first", "err");
+  S.msgBusy = true; $("#ctSend").disabled = true; $("#send").disabled = true; renderChips();
+  try {
+    if (S.rec) {                                            // a recording in progress goes into this message
+      if (!S.rec.paused) pauseRec();
+      S.finishing = true;
+      try { await stopRec(); } finally { S.finishing = false; }
+    }
+    const d = S.draft && !S.draft.sent ? S.draft : null;
+    const text = ct.value;
+    if (!ATT.files.length && !d && !text.trim()) return say("Type a message, attach a file or record a voice note first", "err");
+    const total = ATT.files.reduce((x, a) => x + a.size, 0) + (d ? d.blob.size : 0);
+    if (total > MSG_MAX_TOTAL) return say("Too big for one message: " + fmtSize(total) + " (40 MB max). Remove a file.", "err");
+    ATT.files.forEach(a => { a.err = ""; a.pct = null; });
+    say("Uploading…", "info");
+    const b = await post("/api/msg/begin", { tile: t.id });
+    if (!b.ok) return say(b.err || "Not sent", "err");
+    const mid = b.mid;
+    for (const a of ATT.files) {
+      a.pct = 0; renderChips();
+      let j;
+      try { j = await xhrPost("/api/msg/file?mid=" + mid + "&name=" + encodeURIComponent(a.name), a.file, a.type, p => { a.pct = p; renderChips(); }); }
+      catch (e) { j = { ok: false, err: e.message === "auth" ? "signed out" : "upload failed (" + e.message + ")" }; }
+      a.pct = null;
+      if (!j.ok) { a.err = j.err || "upload failed"; renderChips(); return say("Not sent: " + a.name + ": " + a.err + ". Nothing was sent.", "err"); }
+      renderChips();
+    }
+    if (d) {
+      let j;
+      try { j = await xhrPost("/api/msg/file?mid=" + mid + "&voice=1&name=voice-note", d.blob, d.blob.type || "audio/webm"); }
+      catch (e) { j = { ok: false, err: "upload failed (" + e.message + ")" }; }
+      if (!j.ok) return say("Not sent: voice note: " + (j.err || "upload failed") + ". Nothing was sent.", "err");
+    }
+    let j = await post("/api/msg/send", { mid, text });
+    const t0 = Date.now();
+    while (true) {
+      if (j.state === "sent") {
+        ATT.files = []; renderChips(); ct.value = ""; ctUi();
+        if (d) { d.sent = true; renderDraft(); }
+        return say(j.msg || "Sent ✓", "ok");
+      }
+      if (j.state === "error" || j.ok === false) return say(j.err || j.msg || "Not sent", "err");
+      say(j.msg || "Sending…", "info");
+      if (Date.now() - t0 > 600000) return say("Hark didn't confirm. Check the chat on the PC.", "err");
+      await new Promise(r => setTimeout(r, 1000));
+      try { j = await api("/api/voice/status?vid=" + mid).then(r => r.json()); } catch (e) { if (e.message === "auth") return; }
+    }
+  } catch (e) { if (e.message !== "auth") say("Can't reach your PC", "err"); }
+  finally { S.msgBusy = false; $("#ctSend").disabled = false; renderChips(); renderDraft(); }
+}
 // ---------- the tile's composer: type to the agent ----------
 const ct = $("#ctext");
-function ctUi() { const has = !!ct.value.trim(); $("#ctSend").hidden = !has; $("#mic").hidden = has; }
+// v1.0.34: Send shows for text and / or attachments; the mic stays, so a voice note can go in the same message
+function ctUi() { const has = !!ct.value.trim() || ATT.files.length > 0; $("#ctSend").hidden = !has; }
 ct.addEventListener("input", ctUi);
 ct.addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); sendText(); } });
 $("#ctSend").onclick = sendText;
 async function sendText() {
   if (!ctlOk()) return;
+  if (ATT.files.length || voiceReady()) return sendMsg();      // text + files (+ voice) as ONE message
   const t = tileById(S.sel), text = ct.value.trim();
   if (!t || !text) return;
   $("#ctSend").disabled = true;
@@ -969,7 +1186,6 @@ async function checkUsage(id) {
   } catch (e) {}
 }
 $("#usage").onclick = () => checkUsage(S.sel);
-$("#attB").onclick = () => checkUsage(S.sel);
 const doLogout = async () => { try { await post("/api/logout", {}); } catch (e) {} showLogin(); };
 $("#logout").onclick = doLogout; $("#mLogout").onclick = doLogout;
 
@@ -982,19 +1198,35 @@ function pickMime() {
   return "";
 }
 function releaseMic() { if (S.rec) stopRec(); if (S.stream) { S.stream.getTracks().forEach(t => t.stop()); S.stream = null; } }
+// v1.0.34: a note can pause (the clock stops) and resume into the SAME note; its length counts recording time only
+function recSecs(r) { return r ? (r.acc + (r.paused ? 0 : Date.now() - r.seg0)) / 1000 : 0; }
+let player = null;
+function stopPlayer() { if (player) { try { player.pause(); } catch (x) {} player = null; } $("#play").textContent = "▶ Play"; }
+// the composer's left icon: Reset voice (enabled only while there is a recording or a voice draft to throw away)
+function voiceUi() {
+  const d = S.draft;
+  $("#attB").disabled = S.finishing || !(S.rec || S.holding || (d && !d.busy));
+}
 async function getMic() {
   if (S.stream && S.stream.active) return S.stream;
   S.stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
   return S.stream;
 }
 function micUi() {
-  const b = $("#mic");
-  b.classList.toggle("rec", !!S.rec && !S.rec.locked); b.classList.toggle("lock", !!S.rec && !!S.rec.locked);
-  $("#micT").textContent = S.rec ? "Recording " + fmt((Date.now() - S.rec.t0) / 1000) + " — release" : "Hold to talk";
-  const h = $("#lockHint");
-  h.hidden = !S.rec;
-  if (S.rec) h.textContent = S.rec.locked ? "Locked · Recording " + fmt((Date.now() - S.rec.t0) / 1000) + " · tap the mic to stop"
-                                          : "Slide up to lock · " + fmt((Date.now() - S.rec.t0) / 1000);
+  const b = $("#mic"), r = S.rec;
+  b.classList.toggle("rec", !!r && !r.locked && !r.paused); b.classList.toggle("lock", !!r && !!r.locked && !r.paused);
+  b.classList.toggle("paused", !!r && !!r.paused);
+  $("#micT").textContent = r ? (r.paused ? "Paused " : "Recording ") + fmt(recSecs(r)) + (r.locked ? "" : " — release") : "Hold to talk";
+  $("#recBar").hidden = !r;
+  if (r) {
+    $("#lockHint").textContent = r.paused ? "Paused · " + fmt(recSecs(r)) + " · Resume, ▶ Play or ✈ Send"
+                               : r.locked ? "Locked · Recording " + fmt(recSecs(r)) + " · tap the mic to stop"
+                               : "Slide up to lock · " + fmt(recSecs(r));
+    const pb = $("#pauseB"), w = r.paused ? "Resume" : "Pause";
+    pb.setAttribute("aria-label", w); pb.title = w; pb.classList.toggle("on", !!r.paused);
+    pb.querySelector("use").setAttribute("href", r.paused ? "#i-play" : "#i-pause");
+  }
+  voiceUi();
 }
 let micY0 = 0;
 async function startRec(e) {
@@ -1002,69 +1234,135 @@ async function startRec(e) {
   if (e) { e.preventDefault(); micY0 = e.clientY; try { e.target.setPointerCapture(e.pointerId); } catch (x) {} }
   if (S.rec || S.holding) return;
   if (!ctlOk()) return;
+  const gen = S.voiceGen;                       // Reset voice while the mic / the PC is still answering: drop this start
   if (S.draft && S.draft.busy) return say("The last note is still sending…", "info");
   const tile = S.sel, t = tileById(tile);
   if (!t) return say("Pick a tile in the Live grid first", "err");
   if (!navigator.mediaDevices || !window.isSecureContext) return say("The mic needs the https link (open the QR link)", "err");
   const mime = pickMime();
   if (mime === null) return say("This browser can't record. Use Chrome or Safari.", "err");
-  S.holding = true;
+  S.holding = true; voiceUi();
   let stream;
   try { stream = await getMic(); }
-  catch (x) { S.holding = false; return say("Mic not allowed (" + (x.name || x) + "). Allow the microphone in browser settings.", "err"); }
-  if (!S.holding) return say("Mic ready ✓ Now hold the button and talk", "ok");
+  catch (x) { S.holding = false; voiceUi(); return say("Mic not allowed (" + (x.name || x) + "). Allow the microphone in browser settings.", "err"); }
+  if (gen !== S.voiceGen) return;
+  if (!S.holding) { voiceUi(); return say("Mic ready ✓ Now hold the button and talk", "ok"); }
   let b;
   try { b = await post("/api/voice/begin", { tile }); }
-  catch (x) { S.holding = false; return say("Can't reach your PC", "err"); }
-  if (!b.ok) { S.holding = false; return say(b.err || "Recording didn't start", "err"); }
-  if (!S.holding) return say("Too short. Hold the button while you talk.", "err");
+  catch (x) { S.holding = false; voiceUi(); return say("Can't reach your PC", "err"); }
+  if (gen !== S.voiceGen) return;
+  if (!b.ok) { S.holding = false; voiceUi(); return say(b.err || "Recording didn't start", "err"); }
+  if (!S.holding) { voiceUi(); return say("Too short. Hold the button while you talk.", "err"); }
   const chunks = [];
   let mr;
   try { mr = new MediaRecorder(stream, mime ? { mimeType: mime, audioBitsPerSecond: 32000 } : undefined); }
-  catch (x) { S.holding = false; return say("Recorder didn't start: " + (x.message || x), "err"); }
+  catch (x) { S.holding = false; voiceUi(); return say("Recorder didn't start: " + (x.message || x), "err"); }
   mr.ondataavailable = ev => { if (ev.data && ev.data.size) chunks.push(ev.data); };
-  S.rec = { mr, chunks, tile, vid: b.vid, name: b.name, title: b.title, t0: Date.now(), iv: setInterval(micUi, 250), locked: false };
+  const now = Date.now();
+  S.rec = { mr, chunks, tile, vid: b.vid, name: b.name, title: b.title, t0: now, seg0: now, acc: 0, paused: false,
+            iv: setInterval(micUi, 250), locked: false };
+  stopPlayer();
   if (S.draft) { try { URL.revokeObjectURL(S.draft.url); } catch (x) {} S.draft = null; renderDraft(); }
   mr.start(250);
   micUi();
   say("Recording: " + b.name + (b.title ? " · " + b.title : ""), "info");
   if (navigator.vibrate) navigator.vibrate(30);
 }
+// ends the recording (a paused one too) and makes the draft from ALL its parts; resolves with the draft (or null)
 function stopRec() {
   S.holding = false;
-  const r = S.rec; if (!r) return;
-  S.rec = null; clearInterval(r.iv); micUi();
-  const dur = (Date.now() - r.t0) / 1000;
-  r.mr.onstop = () => {
-    const blob = new Blob(r.chunks, { type: (r.mr.mimeType || "audio/webm").split(";")[0] });
-    if (dur < 0.6 || !blob.size) return say("Too short. Hold the button while you talk.", "err");
-    S.draft = { blob, url: URL.createObjectURL(blob), vid: r.vid, tile: r.tile, name: r.name, title: r.title, dur, sent: false, busy: false };
-    renderDraft();
-    say("Draft ready (Paused): ▶ Play or ✈ Send", "info");
-  };
-  try { r.mr.stop(); } catch (x) {}
+  const r = S.rec; if (!r) { voiceUi(); return Promise.resolve(null); }
+  const dur = recSecs(r);
+  S.rec = null; clearInterval(r.iv); stopPlayer(); micUi(); renderDraft();
+  if (r.pvUrl) { try { URL.revokeObjectURL(r.pvUrl); } catch (x) {} }
+  return new Promise(res => {
+    r.mr.onstop = () => {
+      const blob = new Blob(r.chunks, { type: (r.mr.mimeType || "audio/webm").split(";")[0] });
+      if (dur < 0.6 || !blob.size) { renderDraft(); say("Too short. Hold the button while you talk.", "err"); return res(null); }
+      S.draft = { blob, url: URL.createObjectURL(blob), vid: r.vid, tile: r.tile, name: r.name, title: r.title, dur, sent: false, busy: false };
+      renderDraft();
+      say("Draft ready (Paused): ▶ Play or ✈ Send", "info");
+      res(S.draft);
+    };
+    try { r.mr.stop(); } catch (x) { res(null); }
+  });
 }
+// v1.0.34 Pause / Resume (the round button just above the mic, shown while recording, hold or locked). A paused note
+// stays open: lifting the finger off the mic afterwards neither sends nor throws it away. Resume records on into the
+// same note; ✈ Send (or a tap on the mic) finishes it and Send uploads the whole note once.
+function pauseRec(e) {
+  if (e) { e.preventDefault(); e.stopPropagation(); }
+  const r = S.rec; if (!r) return;
+  if (!r.paused) {
+    try { r.mr.pause(); } catch (x) { return say("Can't pause: " + (x.message || x), "err"); }
+    r.acc += Date.now() - r.seg0; r.paused = true; r.locked = true; S.holding = false;
+    try { r.mr.requestData(); } catch (x) {}            // the parts so far, for ▶ Play
+    say("Paused " + fmt(recSecs(r)) + ": Resume, ▶ Play or ✈ Send", "info");
+  } else {
+    stopPlayer();
+    try { r.mr.resume(); } catch (x) { return say("Can't resume: " + (x.message || x), "err"); }
+    r.seg0 = Date.now(); r.paused = false;
+    say("Recording again: " + r.name + (r.title ? " · " + r.title : ""), "info");
+  }
+  micUi(); renderDraft();
+  if (navigator.vibrate) navigator.vibrate(20);
+}
+$("#pauseB").addEventListener("pointerdown", e => { S.pauseTapT = Date.now(); pauseRec(e); });
+// keyboard / screen reader: a click that is NOT the tail of a tap just handled (a touch tap also fires click,
+// with detail 0 on some devices: acting on it too would resume and pause again at once)
+$("#pauseB").addEventListener("click", e => { if (Date.now() - (S.pauseTapT || 0) < 800) { e.preventDefault(); return; } pauseRec(e); });
+$("#pauseB").addEventListener("contextmenu", e => e.preventDefault());
+// Reset voice: throws the recording (recording, paused or locked) or the unsent draft away and leaves the mic ready
+// for a new note at once. Sends nothing, asks the PC nothing (no usage check).
+function resetVoice(e) {
+  if (e) e.preventDefault();
+  if (S.draft && S.draft.busy) return say("The note is sending. Wait for it to finish.", "info");
+  if (S.finishing) return;
+  const had = !!(S.rec || S.holding || S.draft);
+  S.voiceGen++; S.holding = false;
+  const r = S.rec;
+  if (r) {
+    S.rec = null; clearInterval(r.iv);
+    r.mr.ondataavailable = null; r.mr.onstop = null;
+    try { if (r.mr.state !== "inactive") r.mr.stop(); } catch (x) {}
+    if (r.pvUrl) { try { URL.revokeObjectURL(r.pvUrl); } catch (x) {} }
+  }
+  stopPlayer();
+  if (S.draft) { try { URL.revokeObjectURL(S.draft.url); } catch (x) {} S.draft = null; }
+  micUi(); renderDraft();
+  if (had) say("Voice reset. Hold the mic to record a new note.", "info");
+}
+$("#attB").onclick = resetVoice;
 function renderDraft() {
-  const d = S.draft;
-  $("#draft").textContent = d ? ("Draft " + fmt(d.dur) + " · " + (d.blob.size / 1048576).toFixed(2) + " MB → " + d.name + (d.title ? " · " + d.title : "") + (d.sent ? " · already sent" : "")) : "";
-  $("#draftRow").hidden = !d;
-  $("#play").disabled = !d;
-  $("#send").disabled = !d || d.busy || d.sent;
-  $("#send").classList.toggle("go", !!d && !d.busy && !d.sent);
+  const d = S.draft, r = S.rec, pz = !!(r && r.paused);
+  $("#draft").textContent = d ? ("Draft " + fmt(d.dur) + " · " + (d.blob.size / 1048576).toFixed(2) + " MB → " + d.name + (d.title ? " · " + d.title : "") + (d.sent ? " · already sent" : ""))
+                          : pz ? ("Paused " + fmt(recSecs(r)) + " → " + r.name + (r.title ? " · " + r.title : "")) : "";
+  $("#draftRow").hidden = !d && !pz;
+  $("#play").disabled = pz ? !r.chunks.length : !d;
+  const can = !S.msgBusy && (pz ? !S.finishing : (!!d && !d.busy && !d.sent && !S.finishing));
+  $("#send").disabled = !can;
+  $("#send").classList.toggle("go", can);
+  voiceUi();
 }
 const mic = $("#mic");
 mic.addEventListener("pointerdown", startRec);
 mic.addEventListener("pointermove", e => {
   if (S.rec && !S.rec.locked && micY0 - e.clientY > 70) { S.rec.locked = true; micUi(); if (navigator.vibrate) navigator.vibrate(20); }
 });
-["pointerup", "pointercancel", "lostpointercapture"].forEach(ev => mic.addEventListener(ev, () => { if (!(S.rec && S.rec.locked)) stopRec(); }));
+["pointerup", "pointercancel", "lostpointercapture"].forEach(ev => mic.addEventListener(ev, () => { if (!(S.rec && (S.rec.locked || S.rec.paused))) stopRec(); }));
 mic.addEventListener("contextmenu", e => e.preventDefault());
 
-let player = null;
 $("#play").onclick = () => {
-  const d = S.draft; if (!d) return;
-  if (player && !player.paused) { player.pause(); $("#play").textContent = "▶ Play"; return; }
-  player = new Audio(d.url);
+  const r = S.rec, d = S.draft;
+  let url = "";
+  if (r && r.paused) {                                   // preview of the paused note so far
+    if (!r.chunks.length) return;
+    if (r.pvUrl) { try { URL.revokeObjectURL(r.pvUrl); } catch (x) {} }
+    r.pvUrl = URL.createObjectURL(new Blob(r.chunks, { type: (r.mr.mimeType || "audio/webm").split(";")[0] })); url = r.pvUrl;
+  } else if (d) url = d.url;
+  else return;
+  if (player && !player.paused) { stopPlayer(); return; }
+  player = new Audio(url);
   player.onended = () => { $("#play").textContent = "▶ Play"; };
   player.play().then(() => { $("#play").textContent = "⏸ Pause"; }).catch(x => say("Can't play: " + (x.message || x), "err"));
 };
@@ -1083,6 +1381,14 @@ function upload(d) {
   });
 }
 async function send() {
+  if (ATT.files.length || ct.value.trim()) return sendMsg();   // voice + text / files: ONE message
+  if (S.rec && S.rec.paused) {                           // Send from Paused: finish the note (all parts), then send it once
+    if (S.finishing || !ctlOk()) return;
+    S.finishing = true; renderDraft();
+    try { await stopRec(); } finally { S.finishing = false; }
+    renderDraft();
+    if (!S.draft) return;
+  }
   const d = S.draft;
   if (!d || d.busy) return;
   if (!ctlOk()) return;
@@ -1104,6 +1410,10 @@ async function send() {
   }
 }
 $("#send").onclick = send;
+// test hook (read only): the voice state the e2e / unit tests look at
+window.__hbm.voice = () => ({ rec: !!S.rec, paused: !!(S.rec && S.rec.paused), locked: !!(S.rec && S.rec.locked), holding: S.holding,
+  secs: recSecs(S.rec), vid: S.rec ? S.rec.vid : (S.draft ? S.draft.vid : ""), draft: !!S.draft, dur: S.draft ? S.draft.dur : 0,
+  sent: !!(S.draft && S.draft.sent), busy: !!(S.draft && S.draft.busy), gen: S.voiceGen, reset: !$("#attB").disabled });
 
 
 // ---------- Update from GitHub (v1.0.29; v1.0.31 source mode: Pull / Install / Restart, no Build) ----------

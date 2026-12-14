@@ -549,10 +549,37 @@ class PhoneLink(QObject):
             if not hw and wins:
                 vis = [w for w in wins if not w[3]]
                 hw = int((vis or wins)[0][0])
-            if hw or self.ctl.bridge_seen(p, 75):
+            if hw or self.ctl.bridge_seen(p, 75) or self._proc_running(p):
                 tiles.append(self._tile_rec(p, hw, False))
         with self.lock:
             self.snap = {"tiles": tiles, "mv_open": mv_open, "t": time.time()}
+
+    def _proc_running(self, p):
+        """v1.0.34: the profile's Cent runs (a process with its --user-data-dir): a running profile is Online on the phone
+        even while its bridge is slow and no window of it is seen. The process list is read off the UI thread, at most
+        every 5 s; until the first read finishes the answer is False (the window / bridge checks still apply)."""
+        now = time.time()
+        if now - getattr(self, "_procs_t", 0) > 5.0 and not getattr(self, "_procs_busy", False):
+            self._procs_busy, self._procs_t = True, now
+            profs = list(self.ctl.profiles)
+
+            def run():
+                try:
+                    from . import multiselect
+                    snap = multiselect.snapshot()
+                    st = {}
+                    for q in profs:
+                        try:
+                            st[q.directory] = bool(self.ctl.profile_state(q, snap))
+                        except Exception:
+                            st[q.directory] = False
+                    self._procs = st
+                except Exception as e:
+                    log(f"phone link: process check failed: {e!r}")
+                finally:
+                    self._procs_busy = False
+            threading.Thread(target=run, daemon=True, name="phone-link-procs").start()
+        return bool((getattr(self, "_procs", None) or {}).get(p.directory))
 
     def _tile_rec(self, p, hw, in_mv):
         d, m = self.ctl.usage.left(p.tag)
@@ -687,7 +714,7 @@ class PhoneLink(QObject):
                 # 'hidden' only when no picture can be made (not while a live view is starting)
                 hidden = f.get("why", "") if (f.get("why") and f.get("src") != "starting"
                                               and (not f.get("jpeg") or now - f.get("t", 0) > 8)) else ""
-                out.append({"id": t["id"], "name": t["name"], "usage": t["usage"], "hidden": hidden,
+                out.append({"id": t["id"], "name": t["name"], "usage": t["usage"], "hidden": hidden, "online": True,
                             "checked": t["checked"], "bridge": t["bridge"], "mv": t["mv"]})
             r = {"ok": True, "mv_open": s["mv_open"], "version": _version(), "tiles": out}
         u = self._update_brief()
@@ -910,9 +937,28 @@ class PhoneLink(QObject):
             if f.get("jpeg") and time.time() - f["t"] < 6.0:
                 return {"jpeg": f["jpeg"], "at": f["t"], "why": ""}
             if f.get("why") and f.get("src") != "starting" and time.time() - f.get("tc", 0) < 2.0:
-                return {"why": f["why"]}
+                # v1.0.34: no new picture can be made right now: the last one (if any) beats an empty view
+                return {"jpeg": f["jpeg"], "at": f["t"], "why": ""} if f.get("jpeg") else {"why": f["why"]}
+            if f.get("jpeg") and time.time() > t_end - 2.0:
+                return {"jpeg": f["jpeg"], "at": f["t"], "why": ""}      # 1 s with nothing newer: the last picture
             time.sleep(0.05)
         return {"why": "No picture of this profile yet"}
+
+    def thumbs(self, wait=1.5):
+        """v1.0.34 grid: the latest picture of EVERY listed tile in one go (the phone asks once per refresh instead of
+        once per tile). Waits up to `wait` s only for tiles that have no picture yet."""
+        with self.lock:
+            ids = [t["id"] for t in self.snap["tiles"]]
+        for t in ids:
+            self._want(t, FPS_POLL, 3)
+        t_end = time.time() + wait
+        while True:
+            with self.lock:
+                fr = {t: (self.frames.get(t) or {}) for t in ids}
+                out = [{"id": t, "jpeg": f["jpeg"], "at": f.get("t", 0)} for t, f in fr.items() if f.get("jpeg")]
+            if len(out) == len(ids) or time.time() >= t_end:
+                return out
+            time.sleep(0.05)
 
     def stream_next(self, tile, after_n, fps, lvl, timeout=2.5):
         """Live stream (phone_link /api/stream): the next new picture after frame number after_n, or the current
@@ -1010,6 +1056,86 @@ class PhoneLink(QObject):
             return self._status(j)
         return self.ui(run)
 
+    # ---------- v1.0.34 phone message: text + attachments (+ the voice note) as ONE Hark message ----------
+    def msg_begin(self, tile):
+        """Start a phone message for the tile's profile + its active Hark chat (fixed now, like a voice note)."""
+        r = self.voice_begin(tile)
+        if not r.get("ok"):
+            return r
+        j = self.jobs[r["vid"]]
+        j.update(is_msg=True, state="collecting", files=[], voice=None, text="")
+        return {"ok": True, "mid": r["vid"], "name": r["name"], "title": r["title"]}
+
+    def msg_file(self, mid, name, mime, data, voice=False):
+        """One attachment (or the voice recording) of a phone message, kept until Send. Size limits: per file (server)
+        and per message (here); {ok:false, err, code} names the file that did not fit."""
+        off = self._control_off()
+        if off:
+            return dict(off, code=403)
+        def run():
+            j = self.jobs.get(mid)
+            if j is None or not j.get("is_msg"):
+                return {"ok": False, "err": "Message not found (Manager restarted?). Press Send again.", "code": 404}
+            if j["state"] != "collecting":
+                return {"ok": False, "err": "This message was already sent", "code": 409}
+            nm = os.path.basename(str(name).replace("\\", "/")).strip()
+            nm = "".join(ch for ch in nm if ch >= " " and ch not in '<>:"|?*')[:120] or "file"
+            total = sum(len(f["data"]) for f in j["files"]) + (len(j["voice"]["data"]) if j["voice"] else 0) + len(data)
+            if total > phone_link.MSG_MAX_TOTAL:
+                return {"ok": False, "err": f"{nm}: too big for one message ({phone_link.MSG_MAX_TOTAL // 1048576} MB max for all files together)", "code": 413}
+            if voice:
+                kind = phone_link.audio_kind(data)
+                if not kind:
+                    return {"ok": False, "err": "The voice note is not a recognised audio file", "code": 415}
+                j["voice"] = {"mime": phone_link.AUDIO_MIME[kind], "data": data}
+            else:
+                if len(j["files"]) >= phone_link.MSG_MAX_FILES:
+                    return {"ok": False, "err": f"{nm}: at most {phone_link.MSG_MAX_FILES} files per message", "code": 413}
+                mt = str(mime or "").split(";")[0].strip().lower()
+                if not mt or "/" not in mt or len(mt) > 100:
+                    mt = "application/octet-stream"
+                j["files"].append({"name": nm, "mime": mt, "data": data})
+            j["bytes"] = total
+            return {"ok": True, "n": len(j["files"]), "voice": bool(j["voice"]), "bytes": total, "name": nm}
+        return self.ui(run)
+
+    def msg_send(self, mid, text):
+        """Hand the whole message (text + files + voice) ONCE to the profile's bridge: its page attaches every file
+        through Hark's own attach input, waits until each upload is finished, then presses Send (nothing is sent when
+        an upload fails). Pressed twice: the state answers, never a second hand-over."""
+        off = self._control_off()
+        if off:
+            return off
+        def run():
+            j = self.jobs.get(mid)
+            if j is None or not j.get("is_msg"):
+                return {"ok": False, "state": "error", "err": "Message not found (Manager restarted?). Press Send again."}
+            if j["state"] in ("queued", "delivering", "sent", "attached"):
+                return self._status(j)
+            if j["state"] != "collecting":
+                return self._status(j)
+            if not j["files"] and not j["voice"] and not str(text).strip():
+                return {"ok": False, "state": "error", "err": "Nothing to send"}
+            p = self.ctl.profile(j["dir"])
+            if p is None:
+                j.update(state="error", msg="Profile no longer exists")
+                return self._status(j)
+            j.update(state="queued", text=text, tries=j["tries"] + 1, msg="", queued=time.time(), picked=0)
+            j["dispatch"] = f"pm{mid}-{j['tries']}"
+            key = self.ctl.bridge_key(p)
+            self.ctl.bridge.drop_command(key, lambda c: c.get("type") == "phone_msg" and c.get("vid") == mid)
+            self.ctl.bridge.queue_command(key, {
+                "type": "phone_msg", "vid": mid, "dispatch_id": j["dispatch"], "url": j["url"], "title": j["title"], "tag": p.tag,
+                "text": text, "files": [{"name": f["name"], "mime": f["mime"], "b64": base64.b64encode(f["data"]).decode()} for f in j["files"]],
+                "voice": ({"mime": j["voice"]["mime"], "b64": base64.b64encode(j["voice"]["data"]).decode()} if j["voice"] else None),
+                "expires_ms": int((time.time() + PICK_WAIT + 30) * 1000)})
+            log(f"phone link: message {mid} for {p.tag}: {len(text)} chars, {len(j['files'])} file(s), "
+                f"{'voice, ' if j['voice'] else ''}{j['bytes'] / 1048576:.2f} MB, queued (try {j['tries']})")
+            j["files"] = [{"name": f["name"], "mime": f["mime"], "data": b""} for f in j["files"]]   # handed over: memory freed
+            j["voice"] = {"mime": j["voice"]["mime"], "data": b""} if j["voice"] else None
+            return self._status(j)
+        return self.ui(run)
+
     def voice_status(self, vid):
         j = self.jobs.get(vid)
         if j is None:
@@ -1017,7 +1143,7 @@ class PhoneLink(QObject):
         return self._status(j)
 
     def _status(self, j):
-        msgs = {"recording": "Recording…", "queued": "Uploading… sending to the profile on the PC",
+        msgs = {"recording": "Recording…", "collecting": "Uploading…", "queued": "Uploading… sending to the profile on the PC",
                 "delivering": "Sending to Hark…", "sent": "Sent ✓",
                 "attached": "Added to Hark's message box (it already had text or a file). Press Send in Hark on the PC"}
         ok = j["state"] != "error"

@@ -531,7 +531,7 @@ function page(opts) {
   ok("orphan: UI shown while the extension is alive", !!Or.host() && Or.host().style.display === "block");
   delete Or.w.chrome.runtime.id; await sleep(1800);
   ok("orphan: extension context gone -> this copy stops and removes its voice UI", !Or.d.querySelector("[id^=hbm-vnote]"));
-  // ================= v1.0.25: Send with the user's attachment(s) / text already in the box = ADD only =================
+  // ================= v1.0.34: Send with the user's attachment(s) / text already in the box = ONE message with all of it (v1.0.25-33: add only) =================
   {
     let a = R(R(R(R(null, {}), { t: "press", id: "z1", tag: "umb001", url: "https://hark.com/chat" }), { t: "started" }), { t: "release", seg: 2 });
     const as = R(a, { t: "send" });
@@ -551,7 +551,7 @@ function page(opts) {
   const imgFile = (w, name) => new w.File([new Uint8Array(500)], name || "photo.png", { type: "image/png" });
   const userAttach = async (P, name) => { const dt = new P.w.DataTransfer(); dt.items.add(imgFile(P.w, name)); P.file.files = dt.files; P.file.dispatchEvent(new P.w.Event("change", { bubbles: true })); await sleep(200); };
   const boxNames = P => P.hark.box.map(f => f.name);
-  // (a) an image already in the box, then voice Send
+  // (a) an image already in the box, then voice Send -> v1.0.34: ONE message with the image + the note (auto-send)
   const ST25 = {}, K25 = "hbmvn:umb001|https://hark.com/chat";
   const A5 = page({ before: fakeEnc, store: ST25 }); await sleep(60);
   await userAttach(A5, "photo.png");
@@ -559,88 +559,93 @@ function page(opts) {
   await A5.until(() => ST25[K25] && ST25[K25].nseg === 1);
   const clicks0 = A5.w.__hbmVoiceClicks || 0;
   A5.q(".pill .send").click(); A5.q(".pill .send") && A5.q(".pill .send").click();        // double press
-  await A5.until(() => A5.A("data-state") === "attached" || !!A5.A("data-err"), 8000);
-  const nm5 = A5.A("data-attached");
-  ok("25a: image in the box + Send -> voice note ADDED next to it (both chips), NOT posted, Hark's Send never pressed", A5.A("data-state") === "attached" && boxNames(A5).length === 2
-     && boxNames(A5)[0] === "photo.png" && /^voice-note-.+-1\.ogg$/.test(boxNames(A5)[1]) && nm5 === boxNames(A5)[1] && A5.hark.posts.length === 0 && (A5.w.__hbmVoiceClicks || 0) === clicks0
-     && !A5.hark.dictation && A5.hark.ignored === 0, [A5.A("data-state"), boxNames(A5), A5.A("data-err"), A5.hark.posts.length]);
-  ok("25a: double press attached the voice note ONCE (2 file changes total: image + 1 voice)", A5.hark.attaches === 2, A5.hark.attaches);
-  ok("25a: tile shows '📎 Attached' + 'Press Send in Hark to post it', ✕ to take it out, real size, no Send / Restart", /Attached/.test(A5.q(".tagok").textContent) && A5.q(".pill .sub").textContent === "Press Send in Hark to post it"
-     && !!A5.q(".pill .detach") && !A5.q(".pill .send") && !A5.q(".pill .restart") && !/≈/.test(A5.q(".pill .size").textContent) && !A5.A("data-err"), [A5.q(".pill").textContent]);
-  ok("25a: the draft stays saved while only attached (not posted yet)", !!ST25[K25] && ST25[K25].nseg === 1);
-  const vr5 = A5.msgs.filter(m => m.type === "voice_result").pop();
-  ok("25a: bridge told: ok + attached (1 other attachment), not posted", vr5 && vr5.result.ok && vr5.result.attached && vr5.result.others === 1 && !vr5.result.msgId, vr5 && vr5.result);
-  A5.w.__hbmVoiceSendCall = true; A5.q(".mic").dispatchEvent(new A5.w.Event("pointerdown", { bubbles: true })); await sleep(100);
-  ok("25a: holding the mic while attached does nothing (no new recording)", A5.A("data-state") === "attached" && A5.mic.opened === 1, [A5.A("data-state"), A5.mic.opened]);
-  A5.d.getElementById("sendb").click();                                         // the user's own Hark Send
-  await A5.until(() => A5.A("data-state") === "sent", 4000);
-  ok("25a: the user's Hark Send posts ONE message with BOTH files -> tile 'Sent' (msg id), saved draft deleted", A5.hark.posts.length === 1 && A5.hark.posts[0].names.length === 2
-     && A5.hark.posts[0].names[0] === "photo.png" && A5.hark.posts[0].names[1] === nm5 && A5.A("data-state") === "sent" && A5.A("data-sent-msg") === "m1" && A5.A("data-together") === "1",
-     [A5.hark.posts, A5.A("data-state")]);
+  await A5.until(() => A5.A("data-state") === "sent" || !!A5.A("data-err"), 8000);
+  ok("34a: image in the box + voice Send -> ONE Hark Send, the message holds the image + the voice note, tile Sent (msg id)",
+     A5.A("data-state") === "sent" && A5.hark.posts.length === 1 && A5.hark.posts[0].names.length === 2 && A5.hark.posts[0].names[0] === "photo.png"
+     && /^voice-note-.+-1\.ogg$/.test(A5.hark.posts[0].names[1]) && (A5.w.__hbmVoiceClicks || 0) === clicks0 + 1 && A5.A("data-sent-msg") === "m1" && A5.A("data-together") === "1"
+     && !A5.hark.dictation && A5.hark.ignored === 0, [A5.A("data-state"), A5.A("data-err"), A5.hark.posts, A5.w.__hbmVoiceClicks]);
+  ok("34a: double press attached the voice note ONCE (2 file changes total: image + 1 voice)", A5.hark.attaches === 2, A5.hark.attaches);
   await A5.until(() => !ST25[K25], 2000);
-  ok("25a: saved draft gone after the post; bridge told 'posted'", !ST25[K25] && A5.msgs.some(m => m.type === "voice_result" && m.result.posted && m.result.msgId === "m1"));
+  const vr5 = A5.msgs.filter(m => m.type === "voice_result").pop();
+  ok("34a: saved draft deleted only after the post was seen; bridge told ok + together (1 other attachment) + msg id", !ST25[K25] && vr5 && vr5.result.ok && vr5.result.together
+     && vr5.result.others === 1 && vr5.result.msgId === "m1" && !vr5.result.attached, vr5 && vr5.result);
+  ok("34a: no '📎 Attached' (attach-only) state any more", !/Attached/.test((A5.q(".pill") || { textContent: "" }).textContent));
   await sleep(600);
-  ok("25a: nothing more posted later", A5.hark.posts.length === 1);
-  // (b) typed text, no attachment
+  ok("34a: nothing more posted later", A5.hark.posts.length === 1);
+  // (b) typed text, no attachment -> the text + the note in one message
   const B5 = page({ before: fakeEnc, textEnablesSend: true }); await sleep(60);
   B5.d.querySelector("textarea").value = "hello with a note"; B5.hark.drawBox();
   await B5.hold(); B5.mic.feed(12); await sleep(120); await B5.release();
-  B5.q(".pill .send").click(); await B5.until(() => B5.A("data-state") === "attached" || !!B5.A("data-err"), 8000);
-  ok("25b: text typed (no attachment) + Send -> note attached, text kept, NOT sent", B5.A("data-state") === "attached" && boxNames(B5).length === 1 && /\.ogg$/.test(boxNames(B5)[0])
-     && B5.d.querySelector("textarea").value === "hello with a note" && B5.hark.posts.length === 0, [B5.A("data-state"), B5.A("data-err"), B5.hark.posts.length]);
-  B5.d.getElementById("sendb").click(); await B5.until(() => B5.A("data-state") === "sent", 4000);
-  ok("25b: the user's Send -> one message with the text + the note; tile Sent", B5.hark.posts.length === 1 && B5.hark.posts[0].text === "hello with a note" && B5.hark.posts[0].names.length === 1 && B5.A("data-state") === "sent");
-  // (c) empty box: unchanged auto-send (also covered above), once
+  B5.q(".pill .send").click(); await B5.until(() => B5.A("data-state") === "sent" || !!B5.A("data-err"), 8000);
+  ok("34b: text typed + voice Send -> one message with the text + the note, tile Sent", B5.A("data-state") === "sent" && B5.hark.posts.length === 1 && B5.hark.posts[0].text === "hello with a note"
+     && B5.hark.posts[0].names.length === 1 && /\.ogg$/.test(B5.hark.posts[0].names[0]), [B5.A("data-state"), B5.A("data-err"), B5.hark.posts]);
+  // (c) empty box: unchanged auto-send, once
   const C5 = page({ before: fakeEnc }); await sleep(60);
   await C5.hold(); C5.mic.feed(12); await sleep(120); await C5.release();
   C5.q(".pill .send").click(); C5.q(".pill .send") && C5.q(".pill .send").click();
   await C5.until(() => C5.A("data-state") === "sent", 8000); await sleep(500);
   ok("25c: empty box -> auto-sent ONCE, confirmed by message id", C5.hark.posts.length === 1 && C5.A("data-sent-msg") === "m1" && C5.hark.attaches === 1, [C5.hark.posts.length, C5.hark.attaches]);
-  // ✕ takes it out -> Paused, then Send attaches again (once)
-  const X5 = page({ before: fakeEnc }); await sleep(60);
-  await userAttach(X5, "doc.pdf");
-  await X5.hold(); X5.mic.feed(12); await sleep(120); await X5.release();
-  X5.q(".pill .send").click(); await X5.until(() => X5.A("data-state") === "attached", 8000);
-  X5.q(".pill .detach").click(); await sleep(100);
-  ok("25 ✕: take it out -> Paused (draft kept), only the user's file stays in the box", X5.A("data-state") === "paused" && boxNames(X5).join() === "doc.pdf" && X5.A("data-dur") === "1.024" && !X5.A("data-err"), [X5.A("data-state"), boxNames(X5)]);
-  X5.q(".pill .send").click(); await X5.until(() => X5.A("data-state") === "attached", 8000);
-  ok("25 ✕: Send again -> attached again, exactly one voice chip", X5.A("data-state") === "attached" && boxNames(X5).length === 2 && X5.hark.posts.length === 0);
-  // the user removes our chip with Hark's own x -> after 10 s Paused + specific message, draft kept
-  X5.d.querySelector(`[aria-label="Remove ${X5.A("data-attached")}"]`).click();
-  await X5.until(() => X5.A("data-state") === "paused", 13000);
-  ok("25 removed in Hark: -> Paused with 'taken out of Hark's message box (not posted)', draft kept", X5.A("data-state") === "paused" && /taken out of Hark's message box \(not posted\)/.test(X5.A("data-err")) && X5.A("data-samples") === "16384", X5.A("data-err"));
-  // reload with our file still in the box (Hark kept it): restored -> Attached, Send never attaches twice
+  // (d) NEW v1.0.34: 2 images + a long text prompt in the box -> voice Send -> exactly ONE Hark Send with 3 attachments + the text
+  const N5 = page({ before: fakeEnc }); await sleep(60);
+  const LONGP = "Build the landing page like this: " + "lorem ipsum ".repeat(900);
+  await userAttach(N5, "shot1.png"); await userAttach(N5, "shot2.png");
+  N5.d.querySelector("textarea").value = LONGP; N5.hark.drawBox();
+  await N5.hold(); N5.mic.feed(24); await sleep(120); await N5.release();
+  const nc0 = N5.w.__hbmVoiceClicks || 0;
+  N5.q(".pill .send").click(); await N5.until(() => N5.A("data-state") === "sent" || !!N5.A("data-err"), 8000);
+  const np = N5.hark.posts[0] || {};
+  ok("34d: 2 images + long text + voice Send -> exactly ONE Hark Send: 3 attachments (2 images + .ogg) + the whole text",
+     N5.hark.posts.length === 1 && (N5.w.__hbmVoiceClicks || 0) === nc0 + 1 && (np.names || []).length === 3 && np.names[0] === "shot1.png" && np.names[1] === "shot2.png"
+     && /\.ogg$/.test(np.names[2]) && np.text === LONGP && N5.hark.ignored === 0 && N5.A("data-state") === "sent", [N5.hark.posts.length, np.names, (np.text || "").length, N5.A("data-err")]);
+  // (e) NEW: an upload of the user's still running in the box -> Send waits for it, then presses once
+  const W5 = page({ before: fakeEnc }); await sleep(60);
+  await userAttach(W5, "big.png");
+  const busyEl = W5.d.createElement("div"); busyEl.setAttribute("data-testid", "carousel"); busyEl.innerHTML = "<div aria-busy='true'>uploading big.png</div>";
+  W5.d.getElementById("cwrap").appendChild(busyEl);
+  await W5.hold(); W5.mic.feed(12); await sleep(120); await W5.release();
+  W5.q(".pill .send").click();
+  await sleep(1500);
+  const waited = W5.hark.posts.length === 0 && W5.A("data-state") === "sending" && /Waiting for the uploads/.test(W5.A("data-sending") || "");
+  busyEl.remove(); const tFree = Date.now();
+  await W5.until(() => W5.A("data-state") === "sent" || !!W5.A("data-err"), 8000);
+  ok("34e: another upload still running in Hark's box -> no Send until it finished, then ONE message with both files", waited && W5.hark.posts.length === 1 && W5.hark.posts[0].names.length === 2,
+     [waited, W5.A("data-sending"), W5.hark.posts.length, Date.now() - tFree]);
+  // reload with our file still in the box (Hark kept it, e.g. a draft attached by an older version): restored ->
+  // Attached found by NAME, nothing attached again; the user's Hark Send posts it; taking it out -> Paused
   const ST2 = {};
   const Y1 = page({ before: fakeEnc, store: ST2 }); await sleep(60);
-  await userAttach(Y1, "photo.png");
   await Y1.hold(); Y1.mic.feed(12); await sleep(120); await Y1.release(); await Y1.until(() => ST2[K25]);
-  Y1.q(".pill .send").click(); await Y1.until(() => Y1.A("data-state") === "attached", 8000);
-  const keep = Y1.hark.box.slice();
+  const idY = Y1.w.__hbmVoice().draft.id;
   const Y2 = page({ before: (w, d) => { fakeEnc(w); }, store: ST2 }); await sleep(30);
-  keep.forEach(f => Y2.hark.box.push(f)); Y2.hark.drawBox();
+  Y2.hark.box.push(imgFile(Y2.w, "photo.png"), new Y2.w.File([new Uint8Array(10)], "voice-note-" + idY + "-1.ogg", { type: "audio/ogg" })); Y2.hark.drawBox();
   await Y2.until(() => Y2.A("data-state") === "attached", 4000);
-  ok("25 twice: our file already in the box after a reload -> 'Attached' found by NAME, nothing attached again", Y2.A("data-state") === "attached" && Y2.A("data-attached") === keep[1].name && (Y2.hark.attaches || 0) === 0 && Y2.hark.box.length === 2,
-     [Y2.A("data-state"), Y2.hark.attaches]);
-  // Send pressed in the race window (paused, own file in the box): vnDeliver finds it by name -> no second chip
+  ok("25 twice: our file already in the box after a reload -> 'Attached' found by NAME, nothing attached again", Y2.A("data-state") === "attached" && Y2.A("data-attached") === "voice-note-" + idY + "-1.ogg"
+     && (Y2.hark.attaches || 0) === 0 && Y2.hark.box.length === 2, [Y2.A("data-state"), Y2.hark.attaches]);
+  Y2.d.querySelector(`[aria-label="Remove ${Y2.A("data-attached")}"]`).click();
+  await Y2.until(() => Y2.A("data-state") === "paused", 13000);
+  ok("25 removed in Hark: -> Paused with 'taken out of Hark's message box (not posted)', draft kept", Y2.A("data-state") === "paused" && /taken out of Hark's message box \(not posted\)/.test(Y2.A("data-err")), Y2.A("data-err"));
+  // Send pressed in the race window (paused, own file in the box): found by name -> no second chip, sent once
   const Z1 = page({ before: fakeEnc }); await sleep(60);
   await userAttach(Z1, "photo.png");
   await Z1.hold(); Z1.mic.feed(12); await sleep(120); await Z1.release();
   const dz = Z1.w.__hbmVoice().draft;
   Z1.hark.box.push(new Z1.w.File([new Uint8Array(10)], "voice-note-" + dz.id + "-1.ogg", { type: "audio/ogg" })); Z1.hark.drawBox();
-  Z1.q(".pill .send").click(); await Z1.until(() => Z1.A("data-state") === "attached", 4000);
-  ok("25 twice: Send with our own file of this draft already in the box -> attached by name, no second file", Z1.A("data-state") === "attached" && Z1.hark.box.length === 2 && (Z1.hark.attaches || 0) === 1, [Z1.hark.box.map(f => f.name), Z1.hark.attaches]);
-  // a box Hark REPLACES (drops the user's file): specific warning on the tile
+  Z1.q(".pill .send").click(); await Z1.until(() => Z1.A("data-state") === "sent" || !!Z1.A("data-err"), 6000);
+  ok("34 twice: Send with our own file of this draft already in the box -> not attached again, ONE message with both", Z1.A("data-state") === "sent" && (Z1.hark.attaches || 0) === 1
+     && Z1.hark.posts.length === 1 && Z1.hark.posts[0].names.length === 2, [Z1.A("data-err"), Z1.hark.attaches, Z1.hark.posts]);
+  // a box Hark REPLACES (drops the user's file) -> nothing sent, our note taken out, draft kept, specific error
   const Q5 = page({ before: fakeEnc, replaceBox: true }); await sleep(60);
   await userAttach(Q5, "photo.png");
   await Q5.hold(); Q5.mic.feed(12); await sleep(120); await Q5.release();
-  Q5.q(".pill .send").click(); await Q5.until(() => Q5.A("data-state") === "attached" || !!Q5.A("data-err"), 8000);
-  ok("25 warn: Hark dropped the user's file when ours was added -> specific warning (not sent)", Q5.A("data-state") === "attached" && /dropped photo\.png/.test(Q5.A("data-err")) && Q5.hark.posts.length === 0, Q5.A("data-err"));
-  // the agent is busy but the user is composing: attaching is fine (Send is the user's), no busy error
+  Q5.q(".pill .send").click(); await Q5.until(() => Q5.A("data-state") === "paused" || Q5.A("data-state") === "sent", 8000);
+  ok("34 safe: Hark dropped the user's file when ours was added -> NOT sent, specific error, draft kept", Q5.A("data-state") === "paused" && /dropped photo\.png/.test(Q5.A("data-err"))
+     && Q5.hark.posts.length === 0 && Q5.hark.box.length === 0, [Q5.A("data-err"), Q5.hark.posts.length, boxNames(Q5)]);
+  // the agent is busy but Hark still offers Send (the user's attachment is in the box): sent together, no busy error
   const H5 = page({ before: (w, d) => { fakeEnc(w); const b = d.createElement("button"); b.setAttribute("aria-label", "Stop"); b.type = "button"; d.getElementById("pill").appendChild(b); } }); await sleep(60);
   await userAttach(H5, "photo.png");
   await H5.hold(); H5.mic.feed(12); await sleep(120); await H5.release();
-  H5.q(".pill .send").click(); await H5.until(() => H5.A("data-state") === "attached" || !!H5.A("data-err"), 8000);
-  ok("25 busy: agent running + user's attachment -> still only attached (no busy error, nothing sent)", H5.A("data-state") === "attached" && !H5.A("data-err") && H5.hark.posts.length === 0, H5.A("data-err"));
+  H5.q(".pill .send").click(); await H5.until(() => H5.A("data-state") === "sent" || !!H5.A("data-err"), 8000);
+  ok("34 busy: agent running, Hark's Send offered -> one message with both files, no busy error", H5.A("data-state") === "sent" && !H5.A("data-err") && H5.hark.posts.length === 1, H5.A("data-err"));
   // errors stay on that tile and are specific
   const E5 = page({ before: fakeEnc, putFail: 403 }); await sleep(60);
   await userAttach(E5, "photo.png");
@@ -689,18 +694,16 @@ function page(opts) {
   const r2 = (phRes(PH)[1] || {}).result || {};
   ok("phone: the same note handed over again (retry) -> found in the chat, NOT posted twice", PH.hark.posts.length === 1 && r2.ok && r2.already, [PH.hark.posts.length, r2]);
   ok("phone: the tile's own voice UI untouched (idle, nothing saved)", (PH.A("data-state") || "idle") === "idle" && !Object.keys(PH.store).some(k => k.startsWith("hbmvn:")), [PH.A("data-state"), Object.keys(PH.store)]);
-  // typed text in Hark's box -> attach only, then the user's own Send posts it
+  // typed text in Hark's box -> v1.0.34: the note and the text go out together in ONE message
   const PT = page({ before: w => { fakeEnc(w); fakeOAC(w); }, textEnablesSend: true }); await sleep(80);
   PT.d.querySelector("textarea").value = "my own text"; PT.hark.drawBox();
   await PT.rt(phoneMsg({ vid: "0123456789abcdef" }));
   await PT.until(() => phRes(PT).length > 0, 8000);
   const ra = (phRes(PT)[0] || {}).result || {};
-  ok("phone: box has typed text -> note ATTACHED next to it, nothing posted, result attached", ra.ok && ra.attached && PT.hark.posts.length === 0 && PT.hark.box.length === 1
-     && PT.hark.box[0].name === "voice-note-ph0123456789abcdef-1.ogg" && PT.d.querySelector("textarea").value === "my own text", [ra, PT.hark.box.map(f => f.name)]);
-  PT.d.getElementById("sendb").click();
-  await PT.until(() => phRes(PT).length > 1, 6000);
-  const rp = (phRes(PT)[1] || {}).result || {};
-  ok("phone: the user's own Send posts it -> result posted (msg id) for the phone", PT.hark.posts.length === 1 && rp.ok && rp.posted && rp.msgId === "m1" && rp.phone_vid === "0123456789abcdef", rp);
+  ok("phone: box has typed text -> note + text posted together (ONE message), result ok + together", ra.ok && !ra.attached && ra.together && PT.hark.posts.length === 1
+     && PT.hark.posts[0].text === "my own text" && PT.hark.posts[0].names.join() === "voice-note-ph0123456789abcdef-1.ogg" && ra.msgId === "m1", [ra, PT.hark.posts]);
+  await sleep(600);
+  ok("phone: nothing more posted later", PT.hark.posts.length === 1);
   // errors: another chat, another profile, a recording that cannot be decoded, an empty one
   const PE = page({ before: w => { fakeEnc(w); fakeOAC(w); } }); await sleep(80);
   await PE.rt(phoneMsg({ vid: "1111111111111111", url: "https://hark.com/project/p1/c" }));

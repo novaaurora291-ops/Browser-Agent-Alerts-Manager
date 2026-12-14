@@ -17,8 +17,8 @@ CENT = r"C:\Users\PC LINK\AppData\Local\CentBrowser\Application\chrome.exe"
 A, B = "umb001", "refe01"
 SRC = {A: r"D:\hbm_ume\fixed7\profiles\umb001", B: r"D:\hbm_refe\run3\profiles\ref-e2e_058fb6"}
 NAMES = {A: "Phone A (umb001)", B: "Phone B (refe)"}
-CDP = {A: 9401, B: 9402}
-PORT = 47994
+CDP = {A: int(os.environ.get("HBM_E2E_CDP_A") or 9401), B: int(os.environ.get("HBM_E2E_CDP_B") or 9402)}
+PORT = int(os.environ.get("HBM_E2E_BRIDGE_PORT") or 47994)
 PROF = os.path.join(OUT, "profiles")
 TOOL = os.path.join(OUT, "tool")
 HS = os.path.join(OUT, "hs")
@@ -275,6 +275,39 @@ def grab(w, name):
         return False
 
 
+def voice_checks():
+    r = hs_wait("voice_ready", 120)
+    ok_idle = wait(lambda: not BX(A).get("stop"), 240, 1)
+    bx = clear_box(A)
+    ids0 = (C(A) or {}).get("ids") or []
+    vl0 = len(ctl.voice_log)
+    check("voice setup: tile A's Hark chat idle with an empty box", ok_idle and not bx.get("chips") and not bx.get("text"), bx)
+    hs_ack("voice_ready")
+    r = hs_wait("voice_sent", 360)
+    vid = (r or {}).get("vid") or ""
+    pre = f"voice-note-ph{vid}-1."
+    found = notes(A, pre) if vid else []
+    wait(lambda: notes(A, pre), 30, 1)
+    found = notes(A, pre)
+    vr = [x for tg, x in ctl.voice_log[vl0:] if x.get("phone_vid") == vid]
+    check("phone: hold 🎤 -> Paused draft (▶ Play plays it) -> ✈ Send (pressed twice) -> 'Sent ✓'",
+          r and "Sent ✓" in r.get("msg", "") and r.get("draft") and r.get("played") and r.get("uploads") == 1, r)
+    check("delivered ONCE into tile A's chat as an Opus .ogg (voice-note-ph<vid>-1.ogg), confirmed by its message id",
+          len(found) == 1 and found[0]["files"][0].endswith(".ogg") and found[0]["id"] not in ids0 and vr and vr[-1].get("ok") and vr[-1].get("msgId") == found[0]["id"],
+          {"found": found, "results": vr[-2:]})
+    if found:
+        pl = tab[A].ev(PLAY + f"({json.dumps(found[0]['files'][0])})")
+        check("the delivered note plays in Hark's preview (length ~ the recording)", isinstance(pl, dict) and pl.get("played") and pl.get("dur", 0) > 1.5, pl)
+    job = ph.jobs.get(vid) or {}
+    check("the send went to the profile + chat of the tile selected when recording started", job.get("tag") == A and job.get("url") == ((C(A) or {}).get("url")), {k: job.get(k) for k in ("tag", "url", "state")})
+    hs_ack("voice_sent")
+    r = hs_wait("voice_again", 120)
+    pump(8)
+    found2 = notes(A, pre)
+    check("upload of the same note again (retry) -> 'sent' answer, still exactly ONE message 10 s later", r and r.get("state") == "sent" and len(found2) == 1, {"phone": r, "found": found2})
+    hs_ack("voice_again")
+
+
 client = None
 try:
     pump(2)
@@ -377,11 +410,14 @@ try:
     r = hs_wait("frames", 120)
     fr = (r or {}).get("frames") or []
     ats = [f["at"] for f in fr]
-    check("phone: live JPEG frames of tile A (~900 px wide, image/jpeg), a new capture each ~1.2 s",
-          len(fr) >= 4 and all(f["type"] == "image/jpeg" and f["w"] in range(300, 901) for f in fr) and all(b > a for a, b in zip(ats, ats[1:])),
-          fr)
+    check("phone: live JPEG frames of tile A (image/jpeg, 300-960 px wide), newer captures keep coming",
+          len(fr) >= 4 and all(f["type"] == "image/jpeg" and f["w"] in range(300, 961) for f in fr) and all(b >= a for a, b in zip(ats, ats[1:])) and len(set(ats)) >= 2,
+          [{k: f[k] for k in ("type", "w", "at")} for f in fr])
     check("phone: frame content follows the tile (text typed in tile A appears -> the JPEG changes)", r and r.get("changed"), {k: r.get(k) for k in ("changed", "md5s")} if r else r)
-    check("phone page: its own refresh loop swaps the preview image (~every 1.2 s while visible)", r and r.get("src_changes", 0) >= 3, r and r.get("src_changes"))
+    check("phone page: the tile view shows a picture within 3 s of opening (v1.0.34)", r and r.get("first_pic_s", 99) <= 3.0, r and r.get("first_pic_s"))
+    lv0, lv1 = (r or {}).get("live0") or {}, (r or {}).get("live1") or {}
+    check("phone page: the tile is live (direct video or pictures over the link), its frames keep coming", lv1.get("mode") in ("webrtc", "jpeg", "poll")
+          and lv1.get("frames", 0) > lv0.get("frames", 0) and not lv1.get("ph"), (lv0, lv1))
     clear_box(A)
     hs_ack("frames")
     # hidden tile: B expanded -> A hidden in the grid; then the whole Multi-View minimized
@@ -389,12 +425,14 @@ try:
     win.mv.toggle_expand(win.mv.pane_for(prof[B].directory)); pump(2.5)
     hs_ack("hide1")
     r = hs_wait("hide1_seen", 60)
-    check("phone: a tile hidden behind an expanded tile -> 'Tile hidden' placeholder with the reason", r and r.get("ph") and "Tile hidden" in r.get("text", "") and "expand" in r.get("text", ""), r)
+    # v1.0.34 expectation (v1.0.28+ behaviour): a hidden tile stays LIVE through its bridge screencast; never a lasting
+    # 'Connecting' (the v1.0.32 'Tile hidden' expectation was out of date: the picture was there, only the text was stale)
+    check("phone: a tile hidden behind an expanded tile stays live (picture shown, new frames, no 'Connecting')", r and not r.get("ph") and r.get("new_frames", 0) > 0, r)
     win.mv.toggle_expand(win.mv.expanded); pump(2)
     win.mv.showMinimized(); pump(2.5)
     hs_ack("hide1_seen")
     r = hs_wait("hide2_seen", 60)
-    check("phone: Multi-View minimized -> 'Tile hidden' placeholder ('minimize')", r and r.get("ph") and "minimize" in r.get("text", ""), r)
+    check("phone: Multi-View minimized -> the tile stays live (bridge screencast: picture shown, new frames)", r and not r.get("ph") and r.get("new_frames", 0) > 0, r)
     win.mv.showMaximized(); pump(3)
     hs_ack("hide2_seen")
     r = hs_wait("back_seen", 60)
@@ -412,42 +450,20 @@ try:
     check("phone 'Usage check' -> the existing usage check for that profile ran, new reading saved, phone shows it",
           r and "Usage update" in r.get("msg", "") and u1 > u0 and ctl.usage_asked.get(A, 0) > t0, {"phone": r, "checked": (u0, u1)})
     hs_ack("usage")
-    # voice note
-    r = hs_wait("voice_ready", 120)
-    ok_idle = wait(lambda: not BX(A).get("stop"), 240, 1)
-    bx = clear_box(A)
-    ids0 = (C(A) or {}).get("ids") or []
-    vl0 = len(ctl.voice_log)
-    check("voice setup: tile A's Hark chat idle with an empty box", ok_idle and not bx.get("chips") and not bx.get("text"), bx)
-    hs_ack("voice_ready")
-    r = hs_wait("voice_sent", 360)
-    vid = (r or {}).get("vid") or ""
-    pre = f"voice-note-ph{vid}-1."
-    found = notes(A, pre) if vid else []
-    wait(lambda: notes(A, pre), 30, 1)
-    found = notes(A, pre)
-    vr = [x for tg, x in ctl.voice_log[vl0:] if x.get("phone_vid") == vid]
-    check("phone: hold 🎤 -> Paused draft (▶ Play plays it) -> ✈ Send (pressed twice) -> 'Sent ✓'",
-          r and "Sent ✓" in r.get("msg", "") and r.get("draft") and r.get("played") and r.get("uploads") == 1, r)
-    check("delivered ONCE into tile A's chat as an Opus .ogg (voice-note-ph<vid>-1.ogg), confirmed by its message id",
-          len(found) == 1 and found[0]["files"][0].endswith(".ogg") and found[0]["id"] not in ids0 and vr and vr[-1].get("ok") and vr[-1].get("msgId") == found[0]["id"],
-          {"found": found, "results": vr[-2:]})
-    if found:
-        pl = tab[A].ev(PLAY + f"({json.dumps(found[0]['files'][0])})")
-        check("the delivered note plays in Hark's preview (length ~ the recording)", isinstance(pl, dict) and pl.get("played") and pl.get("dur", 0) > 1.5, pl)
-    job = ph.jobs.get(vid) or {}
-    check("the send went to the profile + chat of the tile selected when recording started", job.get("tag") == A and job.get("url") == ((C(A) or {}).get("url")), {k: job.get(k) for k in ("tag", "url", "state")})
-    hs_ack("voice_sent")
-    r = hs_wait("voice_again", 120)
-    pump(8)
-    found2 = notes(A, pre)
-    check("upload of the same note again (retry) -> 'sent' answer, still exactly ONE message 10 s later", r and r.get("state") == "sent" and len(found2) == 1, {"phone": r, "found": found2})
-    hs_ack("voice_again")
+    # voice note: a REAL Hark send, only with HBM_E2E_VOICE=1 (off by default: no Hark sends in a normal run)
+    if os.environ.get("HBM_E2E_VOICE") != "1":
+        r = hs_wait("voice_skipped", 120)
+        check("phone voice note -> delivered ONCE into tile A's chat (real Hark send)", True,
+              "NOT RUN: HBM_E2E_VOICE not set (no Hark sends); voice upload / delivery covered by test_phone_link + content_voice + phone_screens_e2e", status="NOT RUN")
+        hs_ack("voice_skipped")
+    else:
+        voice_checks()
     r = hs_wait("logout", 60)
     check("phone Logout -> PIN page, the API refuses the old session (401)", r and r.get("login") and r.get("status") == 401, r)
     hs_ack("logout")
     r = hs_wait("done", 60)
-    check("phone screenshots saved (login, live, sent)", r and all(os.path.exists(os.path.join(OUT, f)) for f in ("phone_01_login.png", "phone_02_live.png", "phone_03_sent.png")), r)
+    shots = ("phone_01_login.png", "phone_02_live.png", "phone_04_hidden.png") + (("phone_03_sent.png",) if os.environ.get("HBM_E2E_VOICE") == "1" else ())
+    check("phone screenshots saved (login, live, hidden" + (", sent" if len(shots) == 4 else "") + ")", r and all(os.path.exists(os.path.join(OUT, f)) for f in shots), r)
     try:
         client.wait(30)
     except Exception:

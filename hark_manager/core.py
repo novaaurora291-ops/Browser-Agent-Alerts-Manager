@@ -2,7 +2,10 @@
 import threading
 import os
 import time
-EXT_VERSION = "1.0.32"   # must equal extension/manifest.json "version"
+EXT_VERSION = "1.0.34"   # must equal extension/manifest.json "version"
+# v1.0.34: the bridge's reason for an unverified VPN look -> the short text on the badge
+VPN_WHY = {"ip check failed": "Proxy not answering", "proxy api": "Proxy API error", "error": "Check failed",
+           "old bridge script": "Extension updating"}
 ALERT_GRACE = 15  # an alert Hark no longer shows as waiting (live DOM) is cleared after this many seconds
 
 from PySide6.QtCore import QObject, QTimer, Signal
@@ -412,18 +415,19 @@ class Controller(QObject):
     def vpn(self, p):
         """('on', 'US') / ('off', '') / ('unknown', why) - read by this profile's own bridge, never guessed."""
         st = self.state.get(p.directory) or {}
+        # v1.0.34: an unknown state carries a short, plain reason (shown on the badge + its tooltip)
         if not self.windows.get(p.directory) and p.directory not in self.embedded:
-            return "unknown", "browser band hai"
+            return "unknown", "Browser closed"
         if self.fresh_unknown(p, "vpn"):
-            return "unknown", "Refresh mein is profile ka VPN jawab time par nahi aaya"
+            return "unknown", "Check timed out"
         if not st or time.time() - st.get("vpn_t", 0) > 90:
-            return "unknown", "bridge se VPN status nahi mila"
+            return "unknown", "Extension not connected"
         v = st.get("vpn") or {}
         if v.get("state") == "on" and v.get("country"):
             return "on", v["country"]
         if v.get("state") == "off":
             return "off", ""
-        return "unknown", v.get("why") or "verify nahi hua"
+        return "unknown", VPN_WHY.get(v.get("why") or "", "Not verified")
 
     def tab_urls(self, d):
         """URLs of the open tabs in this profile (from its bridge), Hark tabs first; the Manager's own pages left out."""
@@ -460,6 +464,18 @@ class Controller(QObject):
 
     def vpn_check(self, p):
         self.bridge.queue_command(self.bridge_key(p), {"type": "vpn_check"})
+
+    def vpn_refresh(self, p):
+        """v1.0.34 the VPN badge's refresh icon: ONE read-only fresh VPN look of THIS profile only (its bridge takes it
+        at once through its long poll). Returns the time asked; vpn_answered(p, t0) says when the fresh answer is in.
+        Never toggles or changes the VPN."""
+        t0 = time.time()
+        self.vpn_check(p)
+        log(f"vpn refresh {p.tag}: fresh look asked (read-only)")
+        return t0
+
+    def vpn_answered(self, p, t0):
+        return (self.state.get(p.directory) or {}).get("vpn_fresh_t", 0) >= t0
 
     def bridge_live(self, p):
         st = self.state.get(p.directory)
@@ -578,7 +594,7 @@ class Controller(QObject):
             if old_script:
                 # an older bridge script's VPN look is not trusted (it showed VPN off while Browsec was on):
                 # Unknown until the reloaded current script answers
-                st["vpn"] = {"state": "unknown", "why": "purana bridge script, reload ho raha hai",
+                st["vpn"] = {"state": "unknown", "why": "old bridge script",
                              "lvl": st["vpn"].get("lvl", ""), "mode": st["vpn"].get("mode", "")}
             st["vpn_t"] = rep["_t"]
             if old != (st["vpn"].get("state"), st["vpn"].get("country")):

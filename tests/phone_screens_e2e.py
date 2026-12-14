@@ -14,7 +14,14 @@ Phases:
   E  Allow phone control OFF on the PC (v1.0.32-phone), live with no reload: the phone shows "Control is turned off
      on the PC", hides the keyboard / scroll buttons / composer, disables Control; video keeps playing; a tap clicks
      nothing, /api/input and /api/tile/send answer 403; ON again -> taps click again
-  screenshots of the Screens tab and the tile Control mode (412 px wide) -> <shots>
+  V  (v1.0.34) tile composer voice, real Chromium fake mic: Reset voice (left icon) throws a recording / paused draft
+     away and the next hold records a fresh note; hold -> Pause (2nd finger) -> lift -> Resume -> Pause -> Send = ONE
+     note holding both parts (decoded length = recording time, pause excluded), handed over once; locked -> Pause ->
+     Reset voice = nothing sent; no usage request from any composer control
+  M  (v1.0.34) attachments: 2 images + 1 file + text + a voice note -> ONE phone_msg hand-over with the 3 files + the
+     voice + the text; an upload refused by the PC -> nothing handed over, the file named on its chip
+  screenshots of the Screens tab and the tile Control mode (412 px wide) -> <shots>; v1.0.34 composer screenshots
+  -> HBM_V34_SHOTS (default C:\\Users\\Public\\hbm_phone): v34_composer.png, v34_pause.png, v34_attach.png
 usage: python tests/phone_screens_e2e.py <code_root> <out_dir> <shots_dir> [port]"""
 import ctypes
 import json
@@ -79,8 +86,25 @@ class GetNote:
         return "https://hark.com/chat/test", "Test chat", "https://hark.com/chat/test"
 
 
+class FakeBridge:
+    """the profile's bridge as the phone backend sees it: commands are recorded, nothing reaches a browser"""
+    def __init__(self):
+        self.cmds = []
+        self.picked = {}
+
+    def queue_command(self, key, c):
+        self.cmds.append((key, c))
+
+    def drop_command(self, key, pred):
+        n = len(self.cmds)
+        self.cmds = [(k, c) for k, c in self.cmds if not (k == key and pred(c))]
+        return n - len(self.cmds)
+
+
 class Ctl:
     def __init__(self):
+        self.bridge = FakeBridge()
+        self.usage_checks = []
         self.settings = Settings(phone_link=True)
         self.state = {"dirT": {"tabs": [{"id": 7, "active": True, "url": "https://hark.com/chat/test"}]}}
         self.getnote = GetNote()
@@ -93,6 +117,12 @@ class Ctl:
 
     def bridge_seen(self, p, s):
         return True
+
+    def bridge_key(self, p):
+        return p.tag
+
+    def usage_check(self, p, why=""):
+        self.usage_checks.append(p.tag)
 
     def send_prompt(self, tag, tab_id, url, text, alias="", key_extra="", allow_chat=False, allow_busy=False):
         did = os.urandom(16).hex()
@@ -175,10 +205,12 @@ def phone():
     from playwright.sync_api import sync_playwright
     try:
         with sync_playwright() as p:
-            br = p.chromium.launch(headless=True, args=["--disable-features=WebRtcHideLocalIpsWithMdns", "--autoplay-policy=no-user-gesture-required"])
+            br = p.chromium.launch(headless=True, args=["--disable-features=WebRtcHideLocalIpsWithMdns", "--autoplay-policy=no-user-gesture-required",
+                                                        "--use-fake-ui-for-media-stream", "--use-fake-device-for-media-stream"])
             ctx = br.new_context(viewport={"width": 412, "height": 915}, device_scale_factor=2.625, is_mobile=True, has_touch=True,
                                  user_agent="Mozilla/5.0 (Linux; Android 14; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Mobile Safari/537.36",
                                  locale="en-US")
+            ctx.grant_permissions(["microphone"], origin=BASE)
             page = ctx.new_page()
             page.on("console", lambda m: log("console", m.type, m.text[:200]) if m.type in ("error", "warning") else None)
             run_phone(page, ctx)
@@ -345,8 +377,12 @@ def run_phone(page, ctx):
     page.click("#tabs button[data-tab=grid]")
     page.click("#tiles .tile[data-id=lvT]")
     page.wait_for_selector("#tab-tile:not([hidden])")
+    t0p = time.time()
+    page.wait_for_function("() => document.getElementById('ph').hidden && (!document.getElementById('frame').hidden || !document.getElementById('vidT').hidden)", timeout=10000)
+    RES["tile_first_picture_s"] = round(time.time() - t0p, 2)
+    check("B tile opened: a picture within 3 s (the grid's last picture / pictures first, never a lasting 'Connecting')", RES["tile_first_picture_s"] <= 3.0, RES["tile_first_picture_s"])
     t = wait_mode(page, "tile", "webrtc", 20)
-    check("B tile view: WebRTC video of the tile (its window via PrintWindow)", t is not None, page.evaluate("() => window.__hbm.views.tile.note"))
+    check("B tile view: WebRTC video of the tile takes over (its window via PrintWindow)", t is not None, page.evaluate("() => window.__hbm.views.tile.note"))
     page.click("#modeLive")
     wr = (WX, WY, WW, WH)
     n0 = n_events("click")
@@ -380,6 +416,8 @@ def run_phone(page, ctx):
     page.click("#modeLive")
     time.sleep(0.5)
     page.screenshot(path=os.path.join(SHOTS, "phone_tile_live.png"))
+
+    voice_and_attach(page)
 
     # ---------- C: fallback, WebRTC forced off ----------
     os.environ["HBM_PHONE_NO_RTC"] = "1"
@@ -423,12 +461,17 @@ def run_phone(page, ctx):
     page.wait_for_selector("#app:not([hidden])", timeout=15000)
     page.click("#tabs button[data-tab=screens]")
     t0 = time.time()
-    t = wait_mode(page, "screen", "jpeg", 25)
+    page.wait_for_function("() => window.__hbm.views.screen.frames > 0", timeout=15000)
+    RES["pictures_while_rtc_tries_s"] = round(time.time() - t0, 1)
+    check("D WebRTC without a path: pictures over the link show at once (v1.0.34, <= 3 s) while WebRTC still tries",
+          RES["pictures_while_rtc_tries_s"] <= 3.0 and page.evaluate("() => window.__hbm.views.screen.mode") == "jpeg", RES["pictures_while_rtc_tries_s"])
+    t_note = time.time()
+    while time.time() - t_note < 16 and "8 s" not in (page.evaluate("() => window.__hbm.views.screen.note") or ""):
+        time.sleep(0.3)
     note = page.evaluate("() => window.__hbm.views.screen.note")
-    log("D mode", page.evaluate("() => window.__hbm.views.screen.mode"), note)
     RES["fallback_after_s"] = round(time.time() - t0, 1)
-    check("D WebRTC without a path: falls back to pictures after ~8 s", t is not None and 7 <= RES["fallback_after_s"] <= 16 and "8 s" in note,
-          (RES["fallback_after_s"], note))
+    check("D WebRTC gives up after ~8 s, pictures stay (mode jpeg, note says so)", 7 <= RES["fallback_after_s"] <= 16 and "8 s" in note
+          and page.evaluate("() => window.__hbm.views.screen.mode") == "jpeg", (RES["fallback_after_s"], note))
     phone_rtc.RtcHub._offer = orig
 
     # ---------- E: Allow phone control OFF (applies live, no reload) ----------
@@ -502,6 +545,207 @@ def run_phone(page, ctx):
     e = wait_event("click", n0)
     check("E ON again: a tap clicks the PC again", e is not None, e)
     page.click("#tabs button[data-tab=settings]")
+
+
+V34 = os.environ.get("HBM_V34_SHOTS") or r"C:\Users\Public\hbm_phone"
+os.makedirs(V34, exist_ok=True)
+
+
+def center(page, sel):
+    r = page.evaluate("(s) => { const b = document.querySelector(s).getBoundingClientRect(); return [b.left + b.width / 2, b.top + b.height / 2]; }", sel)
+    return {"x": r[0], "y": r[1]}
+
+
+def V(page):
+    return page.evaluate("() => window.__hbm.voice()")
+
+
+def wait_v(page, cond, s=8):
+    t = time.time() + s
+    while time.time() < t:
+        v = V(page)
+        if cond(v):
+            return v
+        time.sleep(0.05)
+    return V(page)
+
+
+def ctap(cdp, pt):
+    """one finger tap through the same CDP touch session as the holds (no mixed touch states)"""
+    cdp.send("Input.dispatchTouchEvent", {"type": "touchStart", "touchPoints": [dict(pt, id=0)]})
+    time.sleep(0.06)
+    cdp.send("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []})
+
+
+def clear_msg(page):
+    page.evaluate("() => { const m = document.getElementById('msg'); m.textContent = ''; m.className = 'msg'; }")
+
+
+def voice_and_attach(page):
+    """V + M (v1.0.34): composer voice Reset / Pause / Resume and attachments, real page, fake mic, no Hark."""
+    reqs = []
+    page.on("request", lambda r: reqs.append(r.url.split("?")[0].replace(BASE, "")))
+    page.click("#modeCtl")
+    page.evaluate("""() => { window.__pd = []; for (const t of ["pointerdown", "pointerup", "pointercancel"]) document.addEventListener(t, e => {
+        const b = e.target.closest ? e.target.closest("button,input") : null;
+        window.__pd.push([t, e.pointerId, (b && b.id) || e.target.id || e.target.tagName, e.pointerType, Math.round(e.clientX), Math.round(e.clientY)]); }, true); }""")
+    page.evaluate("() => document.querySelector('.composer').scrollIntoView({block: 'end'})")
+    time.sleep(0.6)
+    att = page.evaluate("() => { const b = document.getElementById('attB'); return [b.getAttribute('aria-label'), b.title, b.querySelector('use').getAttribute('href'), b.disabled]; }")
+    check("V left composer icon = 'Reset voice' (tooltip + aria-label, reset icon), disabled with no voice note", att[:3] == ["Reset voice", "Reset voice", "#i-reset"] and att[3] is True, att)
+    page.screenshot(path=os.path.join(V34, "v34_composer.png"))
+    cdp = page.context.new_cdp_session(page)
+    mic = center(page, "#mic")
+    n_cmd0 = len(ctl.bridge.cmds)
+    # --- Reset voice while recording, then the next hold records a fresh note ---
+    cdp.send("Input.dispatchTouchEvent", {"type": "touchStart", "touchPoints": [dict(mic, id=0)]})
+    v1 = wait_v(page, lambda v: v["rec"])
+    time.sleep(0.8)
+    page.screenshot(path=os.path.join(V34, "v34_pause.png"))
+    pause_vis = page.evaluate("""() => { const p = document.getElementById('pauseB').getBoundingClientRect(), m = document.getElementById('mic').getBoundingClientRect();
+        return {shown: !document.getElementById('recBar').hidden && p.width > 0, above: p.bottom <= m.top + 2, dx: Math.round(Math.abs((p.left + p.width / 2) - (m.left + m.width / 2))),
+                label: document.getElementById('pauseB').getAttribute('aria-label')}; }""")
+    check("V hold: recording with the Pause button just ABOVE the mic (centred over it)", v1["rec"] and pause_vis["shown"] and pause_vis["above"] and pause_vis["dx"] <= 4 and pause_vis["label"] == "Pause", [v1, pause_vis])
+    page.evaluate("() => document.getElementById('attB').click()")
+    cdp.send("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []})
+    time.sleep(0.4)
+    v2 = V(page)
+    check("V Reset voice while holding: recording thrown away, no draft after lifting the finger", not v2["rec"] and not v2["draft"], v2)
+    cdp.send("Input.dispatchTouchEvent", {"type": "touchStart", "touchPoints": [dict(mic, id=0)]})
+    v3 = wait_v(page, lambda v: v["rec"])
+    time.sleep(1.2)
+    cdp.send("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []})
+    v4 = wait_v(page, lambda v: v["draft"], 4)
+    check("V next hold after Reset voice: a fresh recording (new note id) -> draft", v3["rec"] and v3["vid"] and v3["vid"] != v1["vid"] and v4["draft"], [v1["vid"], v3["vid"], v4])
+    page.evaluate("() => document.getElementById('attB').click()")
+    time.sleep(0.2)
+    check("V Reset voice on the released draft: draft gone", not V(page)["draft"], V(page))
+    # --- hold -> Pause (2nd finger) -> lift -> Resume -> Pause -> Send = ONE note with both parts ---
+    cdp.send("Input.dispatchTouchEvent", {"type": "touchStart", "touchPoints": [dict(mic, id=0)]})
+    wait_v(page, lambda v: v["rec"])
+    time.sleep(1.5)
+    pb = center(page, "#pauseB")
+    cdp.send("Input.dispatchTouchEvent", {"type": "touchStart", "touchPoints": [dict(mic, id=0), dict(pb, id=1)]})
+    cdp.send("Input.dispatchTouchEvent", {"type": "touchMove", "touchPoints": [dict(mic, id=0)]})
+    cdp.send("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []})
+    a = wait_v(page, lambda v: v["paused"], 3)
+    s0 = a["secs"]
+    time.sleep(2.0)
+    b = V(page)
+    check("V hold mode: Pause -> paused (Resume shown), lifting the finger neither sends nor discards, timer stopped",
+          a["paused"] and b["paused"] and b["rec"] and not b["draft"] and abs(b["secs"] - s0) < 0.05
+          and page.get_attribute("#pauseB", "aria-label") == "Resume" and len(ctl.bridge.cmds) == n_cmd0, [a, b])
+    ctap(cdp, pb)
+    c = wait_v(page, lambda v: v["rec"] and not v["paused"], 3)
+    dbg = page.evaluate("(p) => { const e = document.elementFromPoint(p.x, p.y); const b = e && e.closest('button'); return {at: b ? b.id : (e ? e.tagName : null), pd: window.__pd.slice(-12)}; }", pb)
+    log("V resume debug", json.dumps(dbg))
+    time.sleep(0.6)
+    c = V(page)                                     # still recording 0.6 s later (one tap = one toggle)
+    check("V Resume -> recording again in the same note (one tap = one toggle)", c["rec"] and not c["paused"] and c["vid"] == a["vid"], [c, a["vid"]])
+    time.sleep(1.5)
+    ctap(cdp, pb)
+    d = wait_v(page, lambda v: v["paused"], 3)
+    clear_msg(page)
+    up0 = sum(1 for u in reqs if u == "/api/voice/upload")
+    page.click("#send")
+    page.click("#send", force=True)
+    t_end = time.time() + 15
+    while time.time() < t_end and not [c for k, c in ctl.bridge.cmds[n_cmd0:] if c.get("type") == "phone_voice"]:
+        time.sleep(0.1)
+    time.sleep(1.0)
+    vc = [c for k, c in ctl.bridge.cmds[n_cmd0:] if c.get("type") == "phone_voice"]
+    dur = page.evaluate("""async (b64) => { const u = Uint8Array.from(atob(b64), c => c.charCodeAt(0));
+        const ac = new OfflineAudioContext(1, 1, 48000); const buf = await ac.decodeAudioData(u.buffer); return buf.duration; }""", vc[0]["b64"]) if vc else None
+    RES["paused_note"] = {"recorded_s": d["secs"], "decoded_s": dur, "uploads": sum(1 for u in reqs if u == "/api/voice/upload") - up0}
+    check("V Send (pressed twice) from Paused -> ONE note handed over once, holding BOTH parts (length = recording time, the 2 s pause not in it)",
+          len(vc) == 1 and RES["paused_note"]["uploads"] == 1 and dur is not None and abs(dur - d["secs"]) < 0.8 and 2.2 <= dur <= 4.0, RES["paused_note"])
+    if vc:
+        ph.on_voice_result("lvT", {"phone_vid": vc[0]["vid"], "ok": True, "msgId": "m1"})
+        page.wait_for_function("() => /Sent/.test(document.getElementById('msg').textContent)", timeout=8000)
+    # --- locked -> Pause -> Reset voice = nothing sent ---
+    n1 = len(ctl.bridge.cmds)
+    up1 = sum(1 for u in reqs if u == "/api/voice/upload")
+    cdp.send("Input.dispatchTouchEvent", {"type": "touchStart", "touchPoints": [dict(mic, id=0)]})
+    wait_v(page, lambda v: v["rec"])
+    for k in range(1, 6):
+        cdp.send("Input.dispatchTouchEvent", {"type": "touchMove", "touchPoints": [{"x": mic["x"], "y": mic["y"] - 22 * k, "id": 0}]})
+    cdp.send("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []})
+    l1 = wait_v(page, lambda v: v["locked"], 3)
+    time.sleep(0.8)
+    ctap(cdp, pb)
+    l2 = wait_v(page, lambda v: v["paused"], 3)
+    page.evaluate("() => document.getElementById('attB').click()")
+    time.sleep(1.0)
+    l3 = V(page)
+    check("V locked -> Pause -> Reset voice: thrown away, nothing uploaded or handed over",
+          l1["locked"] and l2["paused"] and not l3["rec"] and not l3["draft"] and len(ctl.bridge.cmds) == n1 and sum(1 for u in reqs if u == "/api/voice/upload") == up1, [l1, l2, l3])
+    cdp.send("Input.dispatchTouchEvent", {"type": "touchStart", "touchPoints": [dict(mic, id=0)]})
+    l4 = wait_v(page, lambda v: v["rec"])
+    cdp.send("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []})
+    time.sleep(0.4)
+    page.evaluate("() => document.getElementById('attB').click()")
+    check("V after Reset voice the next hold starts recording right away (fresh note)", l4["rec"] and l4["vid"] != l2["vid"], [l4, l2["vid"]])
+    check("V no composer control asked for a usage check (no /api/usage, no usage_check on the PC)",
+          "/api/usage" not in reqs and not ctl.usage_checks, [u for u in reqs if "usage" in u])
+    # ---------- M: attachments ----------
+    files = []
+    for name, data in (("shot1.png", b"\x89PNG\r\n\x1a\n" + os.urandom(3000)), ("shot2.jpg", b"\xff\xd8\xff\xe0" + os.urandom(5000)), ("spec.pdf", b"%PDF-1.4\n" + os.urandom(2000))):
+        fp = os.path.join(OUT, name)
+        open(fp, "wb").write(data)
+        files.append(fp)
+    page.set_input_files("#fileIn", files)
+    time.sleep(0.3)
+    page.fill("#ctext", "Use these three files " + "and this long prompt " * 300)
+    cdp.send("Input.dispatchTouchEvent", {"type": "touchStart", "touchPoints": [dict(mic, id=0)]})
+    wait_v(page, lambda v: v["rec"])
+    time.sleep(1.4)
+    cdp.send("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []})
+    wait_v(page, lambda v: v["draft"], 4)
+    clear_msg(page)
+    page.evaluate("() => document.querySelector('.composer').scrollIntoView({block: 'end'})")
+    time.sleep(0.4)
+    chips = page.evaluate("() => [...document.querySelectorAll('#chips .chipf')].map(c => c.querySelector('.n').textContent + ' ' + c.querySelector('.z').textContent)")
+    page.screenshot(path=os.path.join(V34, "v34_attach.png"))
+    check("M 3 chips (name + size) above the composer, voice draft ready", len(chips) == 3 and chips[0].startswith("shot1.png") and V(page)["draft"], chips)
+    n2 = len(ctl.bridge.cmds)
+    page.click("#ctSend")
+    page.click("#ctSend", force=True)
+    t_end = time.time() + 20
+    while time.time() < t_end and not [c for k, c in ctl.bridge.cmds[n2:] if c.get("type") == "phone_msg"]:
+        time.sleep(0.1)
+    time.sleep(1.0)
+    mc = [c for k, c in ctl.bridge.cmds[n2:] if c.get("type") == "phone_msg"]
+    m0 = mc[0] if mc else {}
+    RES["phone_msg"] = {"n": len(mc), "files": [f["name"] for f in m0.get("files", [])], "voice": bool(m0.get("voice")), "text_len": len(m0.get("text", ""))}
+    want_len = len("Use these three files " + "and this long prompt " * 300)
+    check("M 2 images + 1 file + long text + voice -> exactly ONE hand-over: 3 files + the voice note + the whole text (4 attachments + text)",
+          len(mc) == 1 and RES["phone_msg"]["files"] == ["shot1.png", "shot2.jpg", "spec.pdf"] and RES["phone_msg"]["voice"] and RES["phone_msg"]["text_len"] == want_len,
+          RES["phone_msg"])
+    if mc:
+        ph.on_voice_result("lvT", {"phone_vid": m0["vid"], "ok": True, "msg": True, "msgId": "m2", "files": 4})
+        page.wait_for_function("() => /Sent/.test(document.getElementById('msg').textContent)", timeout=8000)
+    check("M after Sent: chips + text cleared", page.evaluate("() => document.querySelectorAll('#chips .chipf').length === 0 && !document.getElementById('ctext').value"))
+    # upload refused by the PC -> nothing handed over
+    orig = ph.msg_file
+
+    def refuse(mid, name, mime, data, voice=False):
+        if name == "shot2.jpg":
+            return {"ok": False, "err": "File too big (25 MB max per file)", "code": 413}
+        return orig(mid, name, mime, data, voice)
+    ph.msg_file = refuse
+    page.set_input_files("#fileIn", files)
+    page.fill("#ctext", "this must not go")
+    n3 = len(ctl.bridge.cmds)
+    page.click("#ctSend")
+    page.wait_for_function("() => /Nothing was sent/.test(document.getElementById('msg').textContent)", timeout=10000)
+    bad = page.evaluate("() => { const c = document.querySelector('#chips .chipf.err'); return c ? c.textContent : ''; }")
+    check("M an upload refused by the PC -> nothing handed over, the failed file named on its chip, files + text kept",
+          len(ctl.bridge.cmds) == n3 and "shot2.jpg" in bad and "25 MB" in bad and page.evaluate("() => document.querySelectorAll('#chips .chipf').length") == 3, [bad, len(ctl.bridge.cmds) - n3])
+    ph.msg_file = orig
+    page.evaluate("() => { document.querySelectorAll('#chips .chipf button').forEach(b => b.click()); document.getElementById('ctext').value = ''; }")
+    clear_msg(page)
+    check("V/M: still no usage request from the composer", "/api/usage" not in reqs and not ctl.usage_checks)
+    page.click("#modeLive")
 
 
 th = threading.Thread(target=phone, daemon=True)

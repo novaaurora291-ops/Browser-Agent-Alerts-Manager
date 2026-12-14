@@ -1,6 +1,6 @@
 import math
 
-from PySide6.QtCore import Qt, QSize, QPropertyAnimation, QEasingCurve, Property, QRectF, QVariantAnimation
+from PySide6.QtCore import Qt, QSize, QPropertyAnimation, QEasingCurve, Property, QRectF, QVariantAnimation, QTimer
 from PySide6.QtGui import QPainter, QColor, QPixmap, QPainterPath, QPen, QMovie
 from PySide6.QtWidgets import (QFrame, QLabel, QHBoxLayout, QPushButton, QWidget, QLineEdit,
                                QAbstractButton, QSizePolicy, QVBoxLayout)
@@ -302,6 +302,16 @@ class VpnBadge(QFrame):
     STYLES = {"on": ("#EAF8D2", "#1F7A1F", "#1F7A1F"), "off": ("#F0F2F4", "#2B3036", "#2B3036"),
               "unknown": ("#F0F2F4", "#2B3036", "#5B616B")}
 
+    # v1.0.34: what each short reason means (tooltip)
+    WHY = {"Proxy not answering": "A VPN proxy is set in this profile, but the IP check through it got no answer (VPN server slow or not connected).",
+           "Check timed out": "This profile's Hark Bridge extension did not answer the VPN check in time.",
+           "Extension not connected": "No VPN report from this profile's Hark Bridge extension in the last 90 s (not running yet, or the profile needs Stop + Play).",
+           "Extension updating": "This profile still runs an older bridge script; it is reloading itself.",
+           "Proxy API error": "Cent did not let the extension read the proxy setting.",
+           "Browser closed": "This profile's browser is not running.",
+           "Check failed": "The VPN check in the extension failed.",
+           "Not verified": "The extension could not verify the VPN."}
+
     def __init__(self, size=14):
         super().__init__()
         self.setObjectName("vpnBadge")
@@ -317,8 +327,23 @@ class VpnBadge(QFrame):
         self.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
         self.set_state("unknown", "")
 
+    def set_checking(self, on):
+        """v1.0.34: while its refresh icon re-checks the VPN the badge says so; the answer replaces it."""
+        self._checking = bool(on)
+        if on:
+            self.state = None
+            self.setStyleSheet(f"QFrame#vpnBadge{{background:#F0F2F4;border-radius:12px;}}"
+                               f"QLabel{{color:#2B3036;font-size:{self.sz}px;font-weight:600;background:transparent;}}")
+            self.tx.setText("VPN checking…")
+            self.setToolTip("Re-checking this profile's VPN (read-only)")
+        else:
+            self.set_state(*getattr(self, "_last", ("unknown", "", "")))
+
     def set_state(self, state, info, who=""):
-        text = {"on": f"VPN on · {info}", "off": "VPN off"}.get(state, "VPN unknown")
+        if getattr(self, "_checking", False):
+            self._last = (state, info, who)           # shown when the check ends
+            return
+        text = {"on": f"VPN on · {info}", "off": "VPN off"}.get(state, f"VPN ? · {info}" if info else "VPN unknown")
         bg, fg, icol = self.STYLES.get(state, self.STYLES["unknown"])
         if (state, text) != self.state:
             self.state = (state, text)
@@ -329,7 +354,7 @@ class VpnBadge(QFrame):
             self.tx.setText(text)
         self._last = (state, info, who)
         tip = {"on": f"Browsec connected · public IP country {info} (is profile se verify kiya)",
-               "off": "Is profile mein koi VPN proxy on nahi (confirmed)"}.get(state, f"VPN status verify nahi hua: {info}")
+               "off": "Is profile mein koi VPN proxy on nahi (confirmed)"}.get(state, f"VPN status not verified: {info}. {self.WHY.get(info, '')} Press ↻ to re-check (read-only).".replace("  ", " "))
         self.setToolTip(tip)
         self.setAccessibleName(f"VPN badge {who}: {text}".strip())
 
@@ -354,6 +379,74 @@ def clear_layout_widgets(lay):
             x.hide()
             x.deleteLater()
 
+
+
+class VpnRefreshButton(QPushButton):
+    """v1.0.34: the small refresh icon next to a VPN badge. A click asks THIS profile's bridge for one fresh,
+    read-only VPN look (Controller.vpn_refresh), spins while it waits and puts the answer on the badge (at most 25 s;
+    no answer -> the badge shows what the Manager knows). Never toggles or changes the VPN itself."""
+    TIMEOUT = 25.0
+
+    def __init__(self, ctl, profile, badge, size=14):
+        super().__init__()
+        self.ctl, self._prof, self.badge, self.sz = ctl, profile, badge, size
+        self.setObjectName("vpnRefresh")
+        self.setCursor(Qt.PointingHandCursor)
+        self.setFixedSize(size + 12, size + 12)
+        self.setFlat(True)
+        self.setStyleSheet("QPushButton#vpnRefresh{border:0;background:transparent;border-radius:6px;}"
+                           "QPushButton#vpnRefresh:hover{background:#EAF8D2;}")
+        self.setToolTip("Re-check this profile's VPN now (read-only)")
+        self.setAccessibleName("Refresh VPN status")
+        self.t0 = 0.0
+        self.angle = 0
+        self.checks = 0                      # test hook: fresh looks this button asked for
+        self._t = None                       # the spinner timer, made on the first click only (most buttons never spin)
+        self._paint()
+        self.clicked.connect(self.refresh)
+
+    def profile(self):
+        return self._prof() if callable(self._prof) else self._prof
+
+    def busy(self):
+        return self._t is not None and self._t.isActive()
+
+    def _paint(self):
+        from PySide6.QtGui import QIcon, QTransform
+        pm = icons.pixmap("refresh", self.sz, "#5B616B")
+        if self.angle:
+            pm = pm.transformed(QTransform().rotate(self.angle), Qt.SmoothTransformation)
+            pm = pm.copy((pm.width() - self.sz) // 2, (pm.height() - self.sz) // 2, self.sz, self.sz)
+        self.setIcon(QIcon(pm))
+        self.setIconSize(QSize(self.sz, self.sz))
+
+    def refresh(self):
+        p = self.profile()
+        if p is None or self.busy():
+            return
+        self.t0 = self.ctl.vpn_refresh(p)
+        self.checks += 1
+        self.badge.set_checking(True)
+        self.setEnabled(False)
+        if self._t is None:
+            self._t = QTimer(self)
+            self._t.setInterval(60)
+            self._t.timeout.connect(self._tick)
+        self._t.start()
+
+    def _tick(self):
+        import time as _time
+        p = self.profile()
+        self.angle = (self.angle + 30) % 360
+        self._paint()
+        if p is None or self.ctl.vpn_answered(p, self.t0) or _time.time() - self.t0 > self.TIMEOUT:
+            self._t.stop()
+            self.angle = 0
+            self._paint()
+            self.setEnabled(True)
+            self.badge.set_checking(False)
+            if p is not None:
+                self.badge.set_state(*self.ctl.vpn(p), who=p.name)
 
 
 class UsagePopup(QFrame):
