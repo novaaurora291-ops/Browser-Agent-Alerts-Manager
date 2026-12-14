@@ -17,6 +17,7 @@ import hashlib
 import json
 import os
 import re
+import urllib.parse
 import time
 import uuid
 
@@ -60,17 +61,71 @@ def _clean_line(x):
     return x.strip("\"'\u201c\u201d\u2018\u2019 ").strip()
 
 
+_UNAV = re.compile(r"current\s*ui(\s+screenshot)?\s*[:\-\u2013\u2014]?\s*(is\s+)?(unavailable|not\s+available|"
+                   r"available\s+nahi(\s+hai)?|dastiyab\s+nahi(\s+hai)?)\s*[.!]?", re.I)
+_SENT = re.compile(r"(?<=[.!?])\s+(?=\S)")
+_INLINE_LABEL = re.compile(r"\s+(?=(maqsad|purpose|goal|abhi|doosri\s+line|pehli\s+line|title)\s*[:\-\u2013\u2014]\s)", re.I)
+_ABHI = re.compile(r"^abhi\b", re.I)
+
+
 def parse_cover_text(text):
     """Hark's Get Cover reply text -> {"title", "lines": [l1, l2], "ui_unavailable"}. Labels such as `Title:`,
-    `Pehli line:` / `Doosri line:` are removed; image captions, file names and an intro line are skipped."""
-    title, l1, l2, rest = "", "", "", []
-    unavailable = False
-    for raw in (text or "").splitlines():
+    `Pehli line:` / `Doosri line:` are removed; image captions, file names and an intro line are skipped.
+    When Hark writes everything inline in one paragraph ("Title. Maqsad: ... Abhi ... Current UI unavailable."),
+    the text before the first '.' or ':' (up to 6 words) is the title and the rest splits into maqsad / abhi."""
+    r = _parse_lines((text or "").splitlines())
+    if r["title"] and all(r["lines"]):
+        return r
+    r2 = _parse_lines(_inline_lines(text or ""))
+    score = lambda x: bool(x["title"]) + sum(1 for l in x["lines"] if l)
+    return r2 if score(r2) > score(r) else r
+
+
+def _inline_lines(text):
+    """Split one-paragraph replies into separate lines: a short title head, then one line per labelled part
+    (Maqsad / Abhi ...); plain follow-on sentences stay with the part before them."""
+    out, first = [], True
+    for raw in text.splitlines():
         x = _clean_line(raw)
         if not x:
             continue
-        if UNAVAILABLE.lower() in x.lower():
+        x = _UNAV.sub(" Current UI unavailable. ", x).strip()
+        _lw = re.compile(r"(maqsad|purpose|goal|abhi|doosri\s+line|pehli\s+line|title)", re.I)
+        pieces = [p.strip() for p in _INLINE_LABEL.split(x) if p and p.strip() and not _lw.fullmatch(p.strip())]
+        segs = []
+        for p in pieces:
+            segs += [q.strip() for q in _SENT.split(p) if q.strip()]
+        if first and segs:
+            m = re.match(r"^([^.:]{2,80}?)\s*[.:]\s+(\S.*)$", segs[0])
+            head = m.group(1).strip() if m else ""
+            if head and len(head.split()) <= 6 and not (_LABEL.match(head + ":") or _L1.match(head + ":") or
+                                                         _L2.match(head + ":") or UNAVAILABLE.lower() in head.lower()):
+                segs = [head, m.group(2).strip()] + segs[1:]
+                out.append(segs.pop(0))
+            elif head == "" and len(segs) == 1 and len(segs[0].split()) <= 6:
+                out.append(segs.pop(0))
+            first = False
+        for q in segs:
+            new_part = bool(_L1.match(q) or _L2.match(q) or _LABEL.match(q) or _ABHI.match(q) or
+                            UNAVAILABLE.lower() in q.lower() or _SKIP.match(q) or _FILE.search(q))
+            if out and not new_part and out[-1] and not _SKIP.match(out[-1]) and UNAVAILABLE.lower() not in out[-1].lower() \
+                    and len(out) > 1:
+                out[-1] = out[-1] + " " + q
+            else:
+                out.append(q)
+    return out
+
+
+def _parse_lines(lines):
+    title, l1, l2, rest = "", "", "", []
+    unavailable = False
+    for raw in lines:
+        x = _clean_line(raw)
+        if not x:
+            continue
+        if _UNAV.search(x) or UNAVAILABLE.lower() in x.lower():
             unavailable = True
+            x = _UNAV.sub("", x)
             x = re.sub(re.escape(UNAVAILABLE), "", x, flags=re.I).strip(" .:-\u2013\u2014`")
             if not x:
                 continue
@@ -87,6 +142,9 @@ def parse_cover_text(text):
         m = _L2.match(x)
         if m and not l2:
             l2 = x[m.end():].strip()
+            continue
+        if _ABHI.match(x) and not l2 and len(x.split()) >= 3:     # 'Abhi phone se ... chal rahi hai.' (no colon)
+            l2 = x
             continue
         rest.append(x)
     rest = [x for x in rest if not (_INTRO.match(x) and len(x.split()) <= 12)]
@@ -119,10 +177,35 @@ def label_of(name):
     return ""
 
 
+_UUID = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
+
+
+def file_url_allowed(url):
+    """Same rule as sw.js fileUrlAllowed (strict, same origin): https://hark.com/api/files/<a>/<b> with no query, or
+    a Hark artifact link https://hark.com/api/files/<uuid>/artifact?key=<one storage key> (real Cover attachments)."""
+    try:
+        u = urllib.parse.urlsplit(str(url or ""))
+    except ValueError:
+        return False
+    if u.scheme != "https" or u.netloc != "hark.com" or u.fragment:
+        return False
+    if ".." in u.path:
+        return False
+    if not u.query:
+        return bool(re.fullmatch(r"/api/files/[A-Za-z0-9_./-]+", u.path))
+    if not re.fullmatch(r"/api/files/" + _UUID + r"/artifact", u.path, re.I):
+        return False
+    q = urllib.parse.parse_qsl(u.query, keep_blank_values=True)
+    if len(q) != 1 or q[0][0] != "key":
+        return False
+    k = q[0][1]
+    return 0 < len(k) <= 512 and ".." not in k and "\\" not in k and not re.search(r"[\x00-\x1f]", k)
+
+
 def pick_images(images):
     """{"cover": img|None, "ui": img|None} from content.js cover.images [{name, src, w, h}] (Hark file attachments).
     By file name first; an unnamed wide image (>= 2:1) is the cover, the other unnamed one the Current UI."""
-    imgs = [i for i in images or [] if isinstance(i, dict) and str(i.get("src") or "").startswith(FILE_HOST)]
+    imgs = [i for i in images or [] if isinstance(i, dict) and file_url_allowed(i.get("src"))]
     out = {"cover": None, "ui": None}
     rest = []
     for i in imgs:
@@ -373,7 +456,7 @@ class CoverRequests(NoteRequests):
         if not pick["cover"]:
             names = [i.get("name") or "?" for i in c.get("images") or []]
             return self._set(r, "failed", "Hark ke jawab mein Cover image nahi mili" + (f" ({', '.join(names)[:80]})" if names else ""))
-        if not parsed["title"] and not any(parsed["lines"]):
+        if not parsed["title"]:
             parsed["title"] = (self.ctl.chat_title(self.ctl.by_tag.get(r["tag"]), r["url"]) if self.ctl.by_tag.get(r["tag"]) else "") or ""
         r["files"] = {}
         r["want"] = [k for k in ("cover", "ui") if pick[k]]
@@ -383,6 +466,8 @@ class CoverRequests(NoteRequests):
             return self._set(r, "failed", "profile nahi mila")
         key = self.ctl.bridge_key(p)
         for k in r["want"]:
+            if not file_url_allowed(pick[k]["src"]):
+                return self._set(r, "failed", f"{'Cover' if k == 'cover' else 'Current UI'} image ka link allowed nahi")
             fid = uuid.uuid4().hex
             self.by_fid[fid] = (r["id"], k)
             self.ctl.bridge.queue_command(key, {"type": "fetch_file", "id": fid, "url": pick[k]["src"]})

@@ -1,7 +1,8 @@
 """Real Windows E2E: Project Cover (Get Cover) in the Live Multi-View with two signed-in Cent profile COPIES
 (uma001 = project chats, umb001 = main Chat), isolated APPDATA / LOCALAPPDATA / QSettings ini, bridge port 47993.
 Real Hark sends: ONE Get Cover per test case (A project 1, B chat, A project 2 + switch), never retried.
-usage: python cover_e2e.py <code_root> <out_dir> <phase1|phase2> <shots_dir> [src_profiles_dir]"""
+usage: python cover_e2e.py <code_root> <out_dir> <phase1|phase1b|phase2> <shots_dir> [src_profiles_dir]
+phase1b (v1.0.32 fix check): ONE real Get Cover in the umb001 copy made by phase1 (no copy, no other send)."""
 import json, os, sys, time, shutil, re, urllib.request
 sys.stdout.reconfigure(encoding="utf-8")
 ROOT, OUT, PHASE, SHOTS = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
@@ -96,6 +97,7 @@ def grab(w, name):
     out = {}
     try:
         w.raise_(); w.activateWindow(); pump(0.8)
+        name = ("b_" if PHASE == "phase1b" else "") + name
         p = os.path.join(SHOTS, name + ".png")
         out["grab"] = (p, w.grab().save(p, "PNG"))
         l, t, r, b = win32gui.GetWindowRect(int(w.winId()))
@@ -189,6 +191,123 @@ def run_cover(tag, label, extra=None, timeout=1000):
     wait(seen, timeout, 1.0)
     return r, busy.get("first")
 
+def after_sends(mv, recs):
+    mv.refresh_status(); pump(2)
+    saved["strip_after_T"] = {t: strip(t) for t in TAGS}
+    grab(mv, "03_tiles_cover")
+    # ---- Full View on a saved cover ----
+    fv_tag = next((t for t in ("umb001", "refc001") if recs.get(t, {}).get("status") == "saved"), None)
+    if fv_tag:
+        dlg = pane_of(fv_tag).full_view(); pump(2)
+        rec = ctl.cover.cover_for(fv_tag, recs[fv_tag].get("url_final") or recs[fv_tag]["url"])
+        ok = dlg is not None and dlg.isVisible() and dlg.banner.title == (rec.get("title") or rec.get("chat_title") or "") and \
+            [l.text() for l in dlg.sum_labels] == ([x for x in rec.get("lines") or [] if x] or ["\u2014"]) and \
+            (dlg.ui_view.isVisible() if rec.get("ui") else dlg.ui_na.isVisible())
+        info = {"title": dlg.banner.title if dlg else None, "lines": [l.text() for l in dlg.sum_labels] if dlg else None,
+                "ui": rec.get("ui"), "cap": dlg.cap.text() if dlg else None, "na": dlg.ui_na.isVisible() if dlg else None}
+        if dlg and rec.get("ui"):
+            sr = dlg.ui_view.shown_rect(); ar = dlg.ui_pix.width() / dlg.ui_pix.height()
+            info["aspect"] = (round(sr.width() / sr.height(), 3), round(ar, 3)); ok = ok and abs(sr.width() / sr.height() - ar) < 0.02 and dlg.cap.text().startswith("Captured")
+        check(f"Full View ({fv_tag}): cover + title, 'Project ka khulasa', Current UI (or unavailable) + capture time", ok, info)
+        grab(dlg, "04_full_view")
+        dlg.b_close.click(); pump(1)
+    else:
+        check("Full View (real cover)", False, "NOT RUN: no real cover saved", status="NOT RUN")
+    # ---- failed generation (simulated bridge error): old cover + Retry, nothing sent ----
+    ft = next((t for t in TAGS if ctl.cover.cover_for(t, ctl.notes.rec(t).get("current", {}).get("url", "")).get("cover")), None)
+    if ft:
+        cur = ctl.notes.rec(ft)["current"]["url"]
+        old = ctl.cover.cover_for(ft, cur)
+        n_before = len(ctl.dispatches)
+        orig = ctl.send_prompt
+        orig_q = ctl.bridge.queue_command
+        def no_send_q(tag, cmd):              # the send command is swallowed BEFORE it is queued: never reaches the browser
+            if (cmd or {}).get("type") == "send_text":
+                return
+            return orig_q(tag, cmd)
+        def broken_send(tag, tab_id, url, text, **kw):
+            ctl.bridge.queue_command = no_send_q
+            rec = orig(tag, tab_id, url, text, **kw)
+            if rec:
+                ctl._set_dispatch(rec, "blocked", "simulated bridge error")
+            return rec
+        ctl.send_prompt = broken_send
+        pane_of(ft).cover.b_get.click()
+        rf = ctl.cover.last_for(ft)
+        wait(lambda: rf["status"] in ("saved", "failed"), 120, 0.5)
+        ctl.send_prompt = orig; ctl.bridge.queue_command = orig_q
+        mv.refresh_status(); pump(1.5)
+        sf = strip(ft)
+        check("failed generation: reason + Retry in the tile, old cover kept, nothing sent to Hark",
+              rf["status"] == "failed" and "simulated bridge error" in rf["reason"] and sf["btn"] == "Retry" and "simulated bridge error" in sf["msg"]
+              and sf["has_pix"] and ctl.cover.cover_for(ft, cur) == old and os.path.exists(ctl.cover.store.file(ft, old["cover"])),
+              {"req": (rf["status"], rf["reason"]), "strip": sf})
+        grab(mv, "06_tiles_failed_retry")
+    else:
+        check("failed generation (real tile)", False, "NOT RUN: no saved cover to keep (see test_cover.py for the mock run)", status="NOT RUN")
+    # ---- refresh + reopen of the Multi-View ----
+    before = {t: strip(t) for t in TAGS}
+    mv.refresh_all(); pump(8)
+    after = {t: strip(t) for t in TAGS}
+    key = lambda d: {t: (v or {}).get("title") for t, v in d.items()}
+    check("Multi-View Refresh: strips keep the saved covers", key(before) == key(after) and all((after[t] or {}).get("has_pix") == (before[t] or {}).get("has_pix") for t in TAGS), {"before": key(before), "after": key(after)})
+    mv.close(); pump(4)
+    win.open_multiview(); pump(20)
+    re_ = {t: strip(t) for t in TAGS}
+    check("Multi-View close + reopen: covers restored", key(re_) == key(before) and all((re_[t] or {}).get("has_pix") == (before[t] or {}).get("has_pix") for t in TAGS), key(re_))
+    grab(win.mv, "07_tiles_reopened")
+    saved["strips_final"] = {t: strip(t) for t in TAGS}
+    saved["store"] = ctl.cover.store.data
+    json.dump(saved, open(P, "w", encoding="utf-8"), ensure_ascii=False, indent=1, default=str)
+    sends = {t: len([d for d in ctl.dispatches.values() if d["tag"] == t and d.get("alias") == "get-cover" and d["status"] != "blocked"]) for t in TAGS}
+    print("REAL SENDS", sends, flush=True)
+    win.mv.close(); pump(3)
+
+
+
+def report_real(t, r, label):
+    fx = dump_fixture(t, f"fixture_{t}_{label}.json")
+    rec = ctl.cover.cover_for(t, r.get("url_final") or r["url"])
+    saved[f"{label}_{t}"] = {"status": r["status"], "reason": r["reason"], "url": r["url"], "url_final": r.get("url_final"), "msg_id": r.get("msg_id"),
+                             "parsed": r.get("parsed"), "text": (r.get("cover_rep") or {}).get("text"), "rec": rec,
+                             "images": [(i.get("name"), i.get("src"), i.get("w"), i.get("h")) for i in (r.get("cover_rep") or {}).get("images") or []]}
+    print("RESULT", label, t, json.dumps(saved[f"{label}_{t}"], ensure_ascii=False)[:2500], flush=True)
+    reply_txt = (r.get("cover_rep") or {}).get("text") or ""
+    if r["status"] == "saved":
+        ok = bool(rec.get("cover")) and os.path.getsize(ctl.cover.store.file(t, rec["cover"])) > 1000 and bool(rec.get("title")) and all(rec.get("lines") or ["", ""])
+        check(f"{label} {t}: real Hark reply downloaded + saved (cover image file, title, 2 lines) for the chat captured at click", ok, {"rec": rec, "url": r["url"]})
+    else:
+        nr = bool(re.search(r"limit|reached", reply_txt, re.I)) or "Cover image nahi mili" in r["reason"]
+        check(f"{label} {t}: real Hark reply", False, f"{r['reason']} | reply text: {reply_txt[:400]} | fixture entries: {len((fx or {}).get('entries') or [])}",
+              status="NOT RUN" if nr else "FAIL")
+    return rec
+
+if PHASE == "phase1b":
+    # ONE real Get Cover in the umb001 copy (main Chat) after the url-allowlist + inline-parse fix; reuses phase1's copies
+    for t in TAGS:
+        ctl.open_in(prof[t], "https://hark.com/chat", extra=[f"--remote-debugging-port={CDP[t]}"])
+    ok = wait(lambda: all(ctl.bridge_live(prof[t]) for t in TAGS), 150)
+    wait(lambda: all(ctl.bridge_ver(prof[t]) == core.EXT_VERSION for t in TAGS), 90)
+    vers = {t: ctl.bridge_ver(prof[t]) for t in TAGS}
+    swp = [os.path.join(PROF, "umb001", d, "sw.js") for d in os.listdir(os.path.join(PROF, "umb001")) if "bridge" in d.lower()]
+    swp += [os.path.join(config.LOCALDATA, d, "sw.js") for d in (os.listdir(config.LOCALDATA) if os.path.isdir(config.LOCALDATA) else []) if "bridge" in d.lower()]
+    has_fix = any(os.path.exists(x) and "fileUrlAllowed" in open(x, encoding="utf-8").read() for x in swp)
+    check("phase1b: Cent copies launched, bridge live on v" + core.EXT_VERSION + " with the url allowlist fix", ok and all(v == core.EXT_VERSION for v in vers.values()), {"vers": vers, "sw_with_fix": has_fix, "sw": swp})
+    lk, u = limit_locked("umb001"); saved["usage_umb001_b"] = u; print("usage umb001", u, flush=True)
+    win.open_multiview(); pump(25)
+    mv = win.mv; mv.refresh_all(); pump(5)
+    recs = {}
+    if lk:
+        check("T1b umb001 real Get Cover", False, f"NOT RUN: limit lock {u}", status="NOT RUN")
+    else:
+        r1, busy1 = run_cover("umb001", "T1b", timeout=900)
+        recs["umb001"] = r1
+        check("T1b umb001: loading state while pending", bool(busy1), busy1)
+        report_real("umb001", r1, "T1b")
+    sends = {t: len([d for d in ctl.dispatches.values() if d["tag"] == t and d.get("alias") == "get-cover"]) for t in TAGS}
+    check("phase1b: exactly one real send (umb001)", sends == {"uma001": 0, "umb001": 0 if lk else 1, "refc001": 0}, sends)
+    after_sends(mv, recs)
+
 if PHASE == "phase1":
     for t in TAGS:
         ctl.open_in(prof[t], "https://hark.com/chat", extra=[f"--remote-debugging-port={CDP[t]}"])
@@ -223,23 +342,6 @@ if PHASE == "phase1":
           and abs(s["h"] - max(54, min(150, round(s["w"] / 6)))) <= 1 for s in s0.values()), s0)
     grab(mv, "01_tiles_before")
     recs = {}
-
-    def report_real(t, r, label):
-        fx = dump_fixture(t, f"fixture_{t}_{label}.json")
-        rec = ctl.cover.cover_for(t, r.get("url_final") or r["url"])
-        saved[f"{label}_{t}"] = {"status": r["status"], "reason": r["reason"], "url": r["url"], "url_final": r.get("url_final"), "msg_id": r.get("msg_id"),
-                                 "parsed": r.get("parsed"), "text": (r.get("cover_rep") or {}).get("text"), "rec": rec,
-                                 "images": [(i.get("name"), i.get("src"), i.get("w"), i.get("h")) for i in (r.get("cover_rep") or {}).get("images") or []]}
-        print("RESULT", label, t, json.dumps(saved[f"{label}_{t}"], ensure_ascii=False)[:2500], flush=True)
-        reply_txt = (r.get("cover_rep") or {}).get("text") or ""
-        if r["status"] == "saved":
-            ok = bool(rec.get("cover")) and os.path.getsize(ctl.cover.store.file(t, rec["cover"])) > 1000 and (rec.get("title") or any(rec.get("lines") or []))
-            check(f"{label} {t}: real Hark reply saved (cover image file, title, 2 lines) for the chat captured at click", ok, {"rec": rec, "url": r["url"]})
-        else:
-            nr = bool(re.search(r"limit|reached", reply_txt, re.I)) or "Cover image nahi mili" in r["reason"]
-            check(f"{label} {t}: real Hark reply", False, f"{r['reason']} | reply text: {reply_txt[:400]} | fixture entries: {len((fx or {}).get('entries') or [])}",
-                  status="NOT RUN" if nr else "FAIL")
-        return rec
 
     # ---- A (uma001, project chats): T1 project 1, T3 project 2 + switch -- only when its Hark account can send ----
     if lockA:
@@ -301,70 +403,7 @@ if PHASE == "phase1":
     sends = {t: len([d for d in ctl.dispatches.values() if d["tag"] == t and d.get("alias") == "get-cover"]) for t in TAGS}
     check("one real send per test case (A locked: 0, B: 1, C: 1)", sends == {"uma001": 0, "umb001": 0 if locks["umb001"] else 1, "refc001": 0 if locks["refc001"] else 1}, sends)
     mv.refresh_status(); pump(2)
-    saved["strip_after_T"] = {t: strip(t) for t in TAGS}
-    grab(mv, "03_tiles_cover")
-    # ---- Full View on a saved cover ----
-    fv_tag = next((t for t in ("umb001", "refc001") if recs.get(t, {}).get("status") == "saved"), None)
-    if fv_tag:
-        dlg = pane_of(fv_tag).full_view(); pump(2)
-        rec = ctl.cover.cover_for(fv_tag, recs[fv_tag].get("url_final") or recs[fv_tag]["url"])
-        ok = dlg is not None and dlg.isVisible() and dlg.banner.title == (rec.get("title") or rec.get("chat_title") or "") and \
-            [l.text() for l in dlg.sum_labels] == ([x for x in rec.get("lines") or [] if x] or ["\u2014"]) and \
-            (dlg.ui_view.isVisible() if rec.get("ui") else dlg.ui_na.isVisible())
-        info = {"title": dlg.banner.title if dlg else None, "lines": [l.text() for l in dlg.sum_labels] if dlg else None,
-                "ui": rec.get("ui"), "cap": dlg.cap.text() if dlg else None, "na": dlg.ui_na.isVisible() if dlg else None}
-        if dlg and rec.get("ui"):
-            sr = dlg.ui_view.shown_rect(); ar = dlg.ui_pix.width() / dlg.ui_pix.height()
-            info["aspect"] = (round(sr.width() / sr.height(), 3), round(ar, 3)); ok = ok and abs(sr.width() / sr.height() - ar) < 0.02 and dlg.cap.text().startswith("Captured")
-        check(f"Full View ({fv_tag}): cover + title, 'Project ka khulasa', Current UI (or unavailable) + capture time", ok, info)
-        grab(dlg, "04_full_view")
-        dlg.b_close.click(); pump(1)
-    else:
-        check("Full View (real cover)", False, "NOT RUN: no real cover saved", status="NOT RUN")
-    # ---- failed generation (simulated bridge error): old cover + Retry, nothing sent ----
-    ft = next((t for t in TAGS if ctl.cover.cover_for(t, ctl.notes.rec(t).get("current", {}).get("url", "")).get("cover")), None)
-    if ft:
-        cur = ctl.notes.rec(ft)["current"]["url"]
-        old = ctl.cover.cover_for(ft, cur)
-        n_before = len(ctl.dispatches)
-        orig = ctl.send_prompt
-        def broken_send(tag, tab_id, url, text, **kw):
-            rec = orig(tag, tab_id, url, text, **kw)
-            if rec:
-                ctl.bridge.drop_command(tag, lambda c: c.get("dispatch_id") == rec["id"])     # never reaches the browser
-                ctl._set_dispatch(rec, "blocked", "simulated bridge error")
-            return rec
-        ctl.send_prompt = broken_send
-        pane_of(ft).cover.b_get.click()
-        rf = ctl.cover.last_for(ft)
-        wait(lambda: rf["status"] in ("saved", "failed"), 120, 0.5)
-        ctl.send_prompt = orig
-        mv.refresh_status(); pump(1.5)
-        sf = strip(ft)
-        check("failed generation: reason + Retry in the tile, old cover kept, nothing sent to Hark",
-              rf["status"] == "failed" and "simulated bridge error" in rf["reason"] and sf["btn"] == "Retry" and "simulated bridge error" in sf["msg"]
-              and sf["has_pix"] and ctl.cover.cover_for(ft, cur) == old and os.path.exists(ctl.cover.store.file(ft, old["cover"])),
-              {"req": (rf["status"], rf["reason"]), "strip": sf})
-        grab(mv, "06_tiles_failed_retry")
-    else:
-        check("failed generation (real tile)", False, "NOT RUN: no saved cover to keep (see test_cover.py for the mock run)", status="NOT RUN")
-    # ---- refresh + reopen of the Multi-View ----
-    before = {t: strip(t) for t in TAGS}
-    mv.refresh_all(); pump(8)
-    after = {t: strip(t) for t in TAGS}
-    key = lambda d: {t: (v or {}).get("title") for t, v in d.items()}
-    check("Multi-View Refresh: strips keep the saved covers", key(before) == key(after) and all((after[t] or {}).get("has_pix") == (before[t] or {}).get("has_pix") for t in TAGS), {"before": key(before), "after": key(after)})
-    mv.close(); pump(4)
-    win.open_multiview(); pump(20)
-    re_ = {t: strip(t) for t in TAGS}
-    check("Multi-View close + reopen: covers restored", key(re_) == key(before) and all((re_[t] or {}).get("has_pix") == (before[t] or {}).get("has_pix") for t in TAGS), key(re_))
-    grab(win.mv, "07_tiles_reopened")
-    saved["strips_final"] = {t: strip(t) for t in TAGS}
-    saved["store"] = ctl.cover.store.data
-    json.dump(saved, open(P, "w", encoding="utf-8"), ensure_ascii=False, indent=1, default=str)
-    sends = {t: len([d for d in ctl.dispatches.values() if d["tag"] == t and d.get("alias") == "get-cover" and d["status"] != "blocked"]) for t in TAGS}
-    print("REAL SENDS", sends, flush=True)
-    win.mv.close(); pump(3)
+    after_sends(mv, recs)
 
 if PHASE == "phase2":
     # Manager restart: the store + the saved active chats restore the strips, with the browsers launched again (no sends)

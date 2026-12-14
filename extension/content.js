@@ -143,7 +143,20 @@
   function coverText(e) {
     // every message text block of a Hark entry (not the quoted user message), line breaks kept
     const ms = Array.from(e.querySelectorAll("[data-testid=message-text]")).filter(m => !m.closest("[data-reply-parent]"));
-    return ms.map(txt).filter(Boolean).join("\n");
+    return ms.map(blockText).filter(Boolean).join("\n");
+  }
+  function blockText(m) {
+    // v1.0.32 fix: the reply's line structure from the markup itself (<p>, <br>, list items), the same as innerText
+    // gives on screen but also when innerText is not laid out (hidden / background tab), so a title on its own
+    // <p> never runs into the next line
+    const c = m.cloneNode(true);
+    c.querySelectorAll("[aria-hidden=true], time, svg, button").forEach(x => x.remove());
+    const w = c.ownerDocument.createTreeWalker(c, 4);
+    for (let n = w.nextNode(); n; n = w.nextNode()) if (!n.parentElement || !n.parentElement.closest("pre, code")) n.nodeValue = n.nodeValue.replace(/\s+/g, " ");
+    c.querySelectorAll("br").forEach(b => b.replaceWith("\n"));
+    c.querySelectorAll("p, li, h1, h2, h3, h4, h5, h6, pre, blockquote, tr").forEach(b => b.append("\n"));
+    const t = (c.textContent || "").replace(/[ \t]*\n[ \t]*/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
+    return t || txt(m);
   }
   function coverImages(e) {
     // Hark file attachments only (hark.com/api/files/...): avatars, icons and the quoted message are never taken

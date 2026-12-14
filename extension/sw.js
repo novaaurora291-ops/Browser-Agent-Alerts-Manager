@@ -420,10 +420,24 @@ function hbmFileFetch(url, max) {
     .catch(e => ({ ok: false, status: 0, err: String(e && e.message || e) }))
     .finally(() => clearTimeout(tm));
 }
+// Allowed (strict, same origin): https://hark.com/api/files/<a>/<b> (no query), or a Hark artifact link
+// https://hark.com/api/files/<uuid>/artifact?key=<one storage key> (the real Cover / Current UI attachments).
+const FILE_UUID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
+function fileUrlAllowed(url) {
+  let u;
+  try { u = new URL(url); } catch (e) { return false; }
+  if (u.protocol !== "https:" || u.hostname !== "hark.com" || u.port || u.username || u.password || u.hash) return false;
+  if (!u.search && /^\/api\/files\/[A-Za-z0-9_.\/-]+$/.test(u.pathname) && !u.pathname.includes("..")) return true;
+  if (!new RegExp("^/api/files/" + FILE_UUID + "/artifact$", "i").test(u.pathname)) return false;
+  const keys = Array.from(u.searchParams.keys());
+  if (keys.length !== 1 || keys[0] !== "key") return false;
+  const k = u.searchParams.get("key") || "";
+  return k.length > 0 && k.length <= 512 && !k.includes("..") && !k.includes("\\") && !/[\u0000-\u001f]/.test(k);
+}
 async function fetchFile(c) {
   let res = { ok: false, status: 0, err: "url not allowed" };
   const url = String(c.url || "");
-  if (/^https:\/\/hark\.com\/api\/files\/[A-Za-z0-9_.\/-]+$/.test(url)) {
+  if (fileUrlAllowed(url)) {
     res = await hbmFileFetch(url, FILE_MAX);
     res.via = "sw";
     if (!res.ok && (res.status === 0 || res.status === 401 || res.status === 403)) {
