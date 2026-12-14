@@ -32,6 +32,9 @@ ACTIVE = ("queued", "verifying", "waiting", "sending", "reading")
 
 class NoteRequests(QObject):
     changed = Signal(str)          # profile tag whose request / note changed
+    PROMPT = PROMPT                # v1.0.32: Get Cover (cover.CoverRequests) reuses this flow with its own prompt
+    ALIAS = "get-note"
+    ACTIVE = ACTIVE
 
     BUSY_RETRY = 4.0               # s between checks while the agent is busy
     BUSY_MAX = 600.0               # s a request may wait for a busy agent, then it expires (nothing sent)
@@ -55,7 +58,7 @@ class NoteRequests(QObject):
     # ---------- public ----------
     def active_for(self, tag):
         for r in self.reqs.values():
-            if r["tag"] == tag and r["status"] in ACTIVE:
+            if r["tag"] == tag and r["status"] in self.ACTIVE:
                 return r
         return None
 
@@ -84,7 +87,7 @@ class NoteRequests(QObject):
         """Queue one Get Note for this profile. Returns (record, error text)."""
         cur = self.active_for(p.tag)
         if cur:
-            log(f"get note {p.tag}: duplicate click ignored (request {cur['id'][:8]} is {cur['status']})")
+            log(f"{self.ALIAS.replace('-', ' ')} {p.tag}: duplicate click ignored (request {cur['id'][:8]} is {cur['status']})")
             return cur, "duplicate"
         url, title, send_url = self.active_chat(p)
         if not url:
@@ -93,7 +96,7 @@ class NoteRequests(QObject):
             return rec, why
         rec = self._new(p, url, title, "queued", "")
         rec["send_url"] = send_url
-        log(f"get note {rec['id'][:8]} {p.tag} queued for {url}")
+        log(f"{self.ALIAS.replace('-', ' ')} {rec['id'][:8]} {p.tag} queued for {url}")
         self.tick()
         return rec, ""
 
@@ -133,14 +136,14 @@ class NoteRequests(QObject):
             if r["status"] != status:
                 r["st_t"] = time.time()
             r["status"], r["reason"] = status, reason
-            log(f"get note {r['id'][:8]} {r['tag']}: {status} {reason}".rstrip())
+            log(f"{self.ALIAS.replace('-', ' ')} {r['id'][:8]} {r['tag']}: {status} {reason}".rstrip())
             self.changed.emit(r["tag"])
 
     def tick(self):
         now = time.time()
         for r in list(self.reqs.values()):
             # never stuck (v1.0.18 spinner): a closed browser, a silent bridge or a step over the 10-min wait ends it
-            if r["status"] in ACTIVE:
+            if r["status"] in self.ACTIVE:
                 p = self.ctl.by_tag.get(r["tag"])
                 if p is not None and not (self.ctl.windows.get(p.directory) or p.directory in self.ctl.embedded):
                     self._set(r, "failed", "browser band ho gaya" + (" (bheja ja chuka, jawab nahi padha)" if r.get("did") else ", kuch nahi bheja"))
@@ -185,14 +188,14 @@ class NoteRequests(QObject):
             # last check), so send now; the running task's messages that exist now are never taken as the reply
             r["busy"] = bool(busy) or self._busy_now(r, res["tab_id"])
             r["pre_ids"] = self._reply_ids(r, res["tab_id"])
-            rec = self.ctl.send_prompt(r["tag"], res["tab_id"], r["send_url"], PROMPT, alias="get-note",
+            rec = self.ctl.send_prompt(r["tag"], res["tab_id"], r["send_url"], self.PROMPT, alias=self.ALIAS,
                                        key_extra=r["id"], allow_chat=True, allow_busy=True)
             if not rec:
                 return self._set(r, "failed", "send refused")
             r["did"], r["tab_id"] = rec["id"], res["tab_id"]
             self.by_did[rec["id"]] = r["id"]
             if r["busy"]:
-                log(f"get note {r['id'][:8]} {r['tag']}: Hark busy, sending anyway (no interrupt), "
+                log(f"{self.ALIAS.replace('-', ' ')} {r['id'][:8]} {r['tag']}: Hark busy, sending anyway (no interrupt), "
                     f"existing reply ids ignored: {sorted(r['pre_ids'])}")
             return self._set(r, "sending", "Hark busy" if r["busy"] else "")
         why = res.get("reason") or "not ready"
@@ -234,7 +237,7 @@ class NoteRequests(QObject):
             # page moved to a new chat URL). Never send again; keep reading the same tab for Hark's reply to OUR
             # prompt (matched by its exact text) and save it if it comes, else fail after REPLY_MAX.
             r["msg_id"], r["sent_at"], r["unconfirmed"] = "", time.time(), True
-            log(f"get note {r['id'][:8]} {r['tag']}: send unconfirmed, reading the reply anyway (nothing re-sent)")
+            log(f"{self.ALIAS.replace('-', ' ')} {r['id'][:8]} {r['tag']}: send unconfirmed, reading the reply anyway (nothing re-sent)")
             self._set(r, "reading", "")
             self.check_reply(r)
 
@@ -259,7 +262,7 @@ class NoteRequests(QObject):
                 return
             if r.get("url_final") != cur:
                 r["url_final"] = cur
-                log(f"get note {r['id'][:8]} {r['tag']}: chat got its own URL {cur}")
+                log(f"{self.ALIAS.replace('-', ' ')} {r['id'][:8]} {r['tag']}: chat got its own URL {cur}")
         # Hark answered OUR prompt in a reply that quotes it (it was queued while Hark was busy): that answer is ours,
         # wherever it sits in the chat and even while other work is still running
         canon = lambda x: " ".join((x or "").split())
@@ -301,6 +304,6 @@ class NoteRequests(QObject):
             st = self.ctl.state.get(p.directory) or {}
             title = self.ctl.chat_title(p, url, (st.get("hark") or {}).get(r["tab_id"]) or {}) or title
         self.ctl.notes.save_purpose(r["tag"], url, title, r["cand"][1], r["id"])
-        log(f"get note {r['id'][:8]} {r['tag']}: saved for {url}: {r['cand'][1]!r}")
+        log(f"{self.ALIAS.replace('-', ' ')} {r['id'][:8]} {r['tag']}: saved for {url}: {r['cand'][1]!r}")
         r["purpose"] = r["cand"][1]
         self._set(r, "saved", "")

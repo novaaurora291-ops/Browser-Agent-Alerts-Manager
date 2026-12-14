@@ -159,7 +159,10 @@ function hbmComposerProbe() {
   const p = location.pathname;
   const signin = /sign-?in|login|verify-age/i.test(p) || !!document.querySelector("iframe[src*=framed-sign-in]");
   const list = !!document.querySelector("[data-testid=message-list]");
-  return { url: location.href.split("#")[0], composer: !!ed && shown(ed), ready: !!ed && !disabled && document.readyState === "complete",
+  // v1.0.32 fix: a chat whose image never finishes loading (seen with Hark's Cover.png artifact) stays 'interactive'
+  // forever; after 15 s with the message list and an enabled composer it counts as loaded
+  const loaded = document.readyState === "complete" || (document.readyState === "interactive" && list && performance.now() > 15000);
+  return { url: location.href.split("#")[0], composer: !!ed && shown(ed), ready: !!ed && !disabled && loaded,
            empty: !val.trim(), draft: val.trim().slice(0, 40), running: stop, signin, list, visible: document.visibilityState };
 }
 async function baseBody() {
@@ -390,6 +393,8 @@ async function runCommands(cmds) {
         await castCmd(c);
       } else if (c.type === "phone_voice") {
         await phoneVoice(c);
+      } else if (c.type === "fetch_file") {
+        await fetchFile(c);
       } else if (c.type === "bot") {
         // v1.0.18 running bot: ON only while the Manager shows this profile in its Live Multi-View
         await chrome.storage.local.set({ hbm_bot: !!c.on });
@@ -397,6 +402,71 @@ async function runCommands(cmds) {
       }
     } catch (e) { console.warn("cmd failed", c, e); }
   }
+}
+// ---- v1.0.32 Get Cover: download one Hark file attachment (the Cover / Current UI image of Hark's reply) ----
+// READ-ONLY, hark.com/api/files/ only: the service worker asks with this profile's cookies (host permission); if that
+// is refused it asks from inside an open Hark tab (same origin). No tab is opened, focused or changed.
+const FILE_MAX = 15 * 1024 * 1024;
+function hbmFileFetch(url, max, ms) {
+  // runs inside an open Hark tab (first: same origin, the way the page loads it) AND in the service worker (fallback)
+  const ac = new AbortController();
+  const tm = setTimeout(() => ac.abort(), ms || 60000);
+  return fetch(url, { credentials: "include", cache: "no-store", signal: ac.signal })
+    .then(async r => {
+      if (!r.ok) return { ok: false, status: r.status, err: "HTTP " + r.status };
+      const buf = new Uint8Array(await r.arrayBuffer());
+      if (buf.length > max) return { ok: false, status: r.status, err: "file too large (" + buf.length + " bytes)" };
+      let bin = "";
+      for (let i = 0; i < buf.length; i += 0x8000) bin += String.fromCharCode.apply(null, buf.subarray(i, i + 0x8000));
+      return { ok: true, status: r.status, mime: r.headers.get("content-type") || "", bytes: buf.length, b64: btoa(bin) };
+    })
+    .catch(e => ({ ok: false, status: 0, err: String(e && e.message || e) }))
+    .finally(() => clearTimeout(tm));
+}
+// Allowed (strict, same origin): https://hark.com/api/files/<a>/<b> (no query), or a Hark artifact link
+// https://hark.com/api/files/<uuid>/artifact?key=<one storage key> (the real Cover / Current UI attachments).
+const FILE_UUID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
+function fileUrlAllowed(url) {
+  let u;
+  try { u = new URL(url); } catch (e) { return false; }
+  if (u.protocol !== "https:" || u.hostname !== "hark.com" || u.port || u.username || u.password || u.hash) return false;
+  if (!u.search && /^\/api\/files\/[A-Za-z0-9_.\/-]+$/.test(u.pathname) && !u.pathname.includes("..")) return true;
+  if (!new RegExp("^/api/files/" + FILE_UUID + "/artifact$", "i").test(u.pathname)) return false;
+  const keys = Array.from(u.searchParams.keys());
+  if (keys.length !== 1 || keys[0] !== "key") return false;
+  const k = u.searchParams.get("key") || "";
+  return k.length > 0 && k.length <= 512 && !k.includes("..") && !k.includes("\\") && !/[\u0000-\u001f]/.test(k);
+}
+async function fetchFile(c) {
+  // v1.0.32 fix: Hark's artifact links redirect to S3. From the service worker that fetch can hang (seen: 60-70 s, then
+  // abort) while the same fetch inside the Hark tab takes 5-15 s, so the tab goes first and the service worker is the
+  // fallback (no Hark tab open / tab refused).
+  let res = { ok: false, status: 0, err: "url not allowed" };
+  const url = String(c.url || "");
+  if (fileUrlAllowed(url)) {
+    const errs = [];
+    const tabs = (await chrome.tabs.query({ url: "https://hark.com/*" })).filter(t => !/sign-in|login/.test(t.url || "") && !t.discarded);
+    tabs.sort((a, b) => (b.active ? 1 : 0) - (a.active ? 1 : 0));
+    for (const t of tabs.slice(0, 2)) {
+      try {
+        const [r] = await chrome.scripting.executeScript({ target: { tabId: t.id }, func: hbmFileFetch, args: [url, FILE_MAX, 60000] });
+        if (r && r.result) {
+          res = Object.assign(r.result, { via: "tab" });
+          if (res.ok) break;
+          errs.push("tab: " + (res.err || res.status));
+        }
+      } catch (e) { errs.push("tab: " + String(e && e.message || e)); }
+    }
+    if (!res.ok) {
+      const sw = await hbmFileFetch(url, FILE_MAX, 30000);
+      if (sw.ok) res = Object.assign(sw, { via: "sw" });
+      else {
+        errs.push("sw: " + (sw.err || sw.status));
+        res = Object.assign(res.via === "tab" ? res : sw, { ok: false, via: res.via || "sw", err: errs.join("; ").slice(0, 300) });
+      }
+    }
+  }
+  await postReport(Object.assign(await baseBody(), { file_result: Object.assign(res, { id: c.id || "", url, at: Date.now() }) }));
 }
 // VPN status of THIS profile, read-only: who controls the proxy (Browsec sets it through chrome.proxy) and,
 // when a VPN extension holds it, the country of the public IP this profile's traffic actually leaves from.
