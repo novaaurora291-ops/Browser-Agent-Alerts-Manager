@@ -300,7 +300,8 @@ class IconLabel(QLabel):
 class VpnBadge(QFrame):
     """One badge for a profile's VPN, read by its own bridge: 'VPN on · US' (green) / 'VPN off' / 'VPN unknown'."""
     STYLES = {"on": ("#EAF8D2", "#1F7A1F", "#1F7A1F"), "off": ("#F0F2F4", "#2B3036", "#2B3036"),
-              "unknown": ("#F0F2F4", "#2B3036", "#5B616B")}
+              "unknown": ("#F0F2F4", "#2B3036", "#5B616B"), "noinet": ("#FDE8E8", "#B42318", "#B42318")}
+    NOINET_TIP = "Browsec says connected, but nothing loads through its server. Reconnect Browsec or change its country."
 
     # v1.0.34: what each short reason means (tooltip)
     WHY = {"Proxy not answering": "A VPN proxy is set in this profile, but the IP check through it got no answer (VPN server slow or not connected).",
@@ -310,7 +311,8 @@ class VpnBadge(QFrame):
            "Proxy API error": "Cent did not let the extension read the proxy setting.",
            "Browser closed": "This profile's browser is not running.",
            "Check failed": "The VPN check in the extension failed.",
-           "Not verified": "The extension could not verify the VPN."}
+           "Not verified": "The extension could not verify the VPN.",
+           "No Hark tab to check": "The extension's own proxy check failed and no hark.com tab is open in this profile to test real page traffic. Open Hark in this profile, then press ↻."}
 
     def __init__(self, size=14):
         super().__init__()
@@ -343,7 +345,8 @@ class VpnBadge(QFrame):
         if getattr(self, "_checking", False):
             self._last = (state, info, who)           # shown when the check ends
             return
-        text = {"on": f"VPN on · {info}", "off": "VPN off"}.get(state, f"VPN ? · {info}" if info else "VPN unknown")
+        text = {"on": f"VPN on · {info}" if info else "VPN on", "off": "VPN off",
+                "noinet": "VPN connected but no internet"}.get(state, f"VPN ? · {info}" if info else "VPN unknown")
         bg, fg, icol = self.STYLES.get(state, self.STYLES["unknown"])
         if (state, text) != self.state:
             self.state = (state, text)
@@ -353,7 +356,9 @@ class VpnBadge(QFrame):
             self.ic.setPixmap(icons.pixmap("shield", self.sz + 2, adapt_color(icol, "text") if is_dark() else icol))
             self.tx.setText(text)
         self._last = (state, info, who)
-        tip = {"on": f"Browsec connected · public IP country {info} (is profile se verify kiya)",
+        tip = {"on": f"Browsec connected · public IP country {info} (is profile se verify kiya)" if info else
+               "Connected, country check blocked: pages load through the VPN in this profile, but the IP-country services did not answer. Press ↻ to re-check (read-only).",
+               "noinet": self.NOINET_TIP + " Press ↻ to re-check (read-only).",
                "off": "Is profile mein koi VPN proxy on nahi (confirmed)"}.get(state, f"VPN status not verified: {info}. {self.WHY.get(info, '')} Press ↻ to re-check (read-only).".replace("  ", " "))
         self.setToolTip(tip)
         self.setAccessibleName(f"VPN badge {who}: {text}".strip())
@@ -383,9 +388,9 @@ def clear_layout_widgets(lay):
 
 class VpnRefreshButton(QPushButton):
     """v1.0.34: the small refresh icon next to a VPN badge. A click asks THIS profile's bridge for one fresh,
-    read-only VPN look (Controller.vpn_refresh), spins while it waits and puts the answer on the badge (at most 25 s;
+    read-only VPN look (Controller.vpn_refresh), spins while it waits and puts the answer on the badge (at most 60 s;
     no answer -> the badge shows what the Manager knows). Never toggles or changes the VPN itself."""
-    TIMEOUT = 25.0
+    TIMEOUT = 60.0      # v1.0.35: the check now tries a real page in the profile first, then the worker
 
     def __init__(self, ctl, profile, badge, size=14):
         super().__init__()

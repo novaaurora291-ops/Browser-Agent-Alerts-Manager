@@ -113,6 +113,27 @@ ctl.state[b.directory].update(vpn={"state": "unknown", "why": "ip check failed"}
 badge_b.set_state(*ctl.vpn(b), who=b.name)
 check("bridge 'ip check failed' -> 'VPN ? · Proxy not answering' with the explanation in the tooltip", badge_b.tx.text() == "VPN ? · Proxy not answering"
       and "no answer" in badge_b.toolTip(), (badge_b.tx.text(), badge_b.toolTip()))
+# v1.0.35: the page-context look's answers
+ctl.state[b.directory].update(vpn={"state": "noinet", "why": "no internet through vpn", "pac_country": "NL"}, vpn_t=time.time())
+badge_b.set_state(*ctl.vpn(b), who=b.name)
+check("v1.0.35 bridge 'noinet' -> red 'VPN connected but no internet' + the Browsec tooltip (never 'VPN on')",
+      ctl.vpn(b) == ("noinet", "No internet") and badge_b.tx.text() == "VPN connected but no internet"
+      and "Browsec says connected, but nothing loads through its server. Reconnect Browsec or change its country." in badge_b.toolTip()
+      and "#B42318" in badge_b.styleSheet(), (ctl.vpn(b), badge_b.tx.text(), badge_b.toolTip()))
+ctl.state[b.directory].update(vpn={"state": "on", "country": "", "why": "country check blocked"}, vpn_t=time.time())
+badge_b.set_state(*ctl.vpn(b), who=b.name)
+check("v1.0.35 pages load, IP-country services blocked -> green 'VPN on' (country ?) with 'Connected, country check blocked' tooltip, not 'Proxy not answering'",
+      ctl.vpn(b) == ("on", "") and badge_b.tx.text() == "VPN on" and "Connected, country check blocked" in badge_b.toolTip()
+      and "#1F7A1F" in badge_b.styleSheet(), (ctl.vpn(b), badge_b.tx.text(), badge_b.toolTip()))
+ctl.state[b.directory].update(vpn={"state": "on", "country": "NL", "via": "pac", "why": "country check blocked"}, vpn_t=time.time())
+badge_b.set_state(*ctl.vpn(b), who=b.name)
+check("v1.0.35 country from the VPN's proxy setup -> 'VPN on · NL'", badge_b.tx.text() == "VPN on · NL", badge_b.tx.text())
+ctl.state[b.directory].update(vpn={"state": "unknown", "why": "no page check"}, vpn_t=time.time())
+badge_b.set_state(*ctl.vpn(b), who=b.name)
+check("v1.0.35 no hark.com tab to test page traffic -> 'VPN ? · No Hark tab to check' with how to fix it",
+      badge_b.tx.text() == "VPN ? · No Hark tab to check" and "Open Hark in this profile" in badge_b.toolTip(), (badge_b.tx.text(), badge_b.toolTip()))
+ctl.state[b.directory].update(vpn={"state": "off"}, vpn_t=time.time())
+check("v1.0.35 VPN off stays 'off'", ctl.vpn(b) == ("off", ""), ctl.vpn(b))
 ctl.windows.pop(b.directory)
 check("browser not running -> 'Browser closed'", ctl.vpn(b) == ("unknown", "Browser closed"), ctl.vpn(b))
 ctl.windows[b.directory] = [(1, "w", "", False)]
