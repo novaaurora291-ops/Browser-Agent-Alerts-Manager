@@ -480,6 +480,20 @@ class Controller(QObject):
         log(f"vpn refresh {p.tag}: fresh look asked (read-only)")
         return t0
 
+    def vpn_reconnect(self, p):
+        """v1.0.35 "Reconnect VPN" (the user pressed it and said Yes): THIS profile's bridge turns its VPN extension
+        (Browsec) off and on again, then sends a fresh VPN look. Never called automatically. Returns the time asked."""
+        t0 = time.time()
+        self.bridge.queue_command(self.bridge_key(p), {"type": "vpn_reconnect"})
+        log(f"vpn reconnect {p.tag}: asked by the user (Browsec off/on in this profile only)")
+        return t0
+
+    def vpn_reconnect_result(self, p, t0):
+        """The bridge's answer to vpn_reconnect asked at t0: {'ok', 'name', 'proxy_back', 'err'} or None."""
+        st = self.state.get(p.directory) or {}
+        rc = st.get("vpn_reconnect")
+        return rc if rc and st.get("vpn_reconnect_t", 0) >= t0 else None
+
     def vpn_answered(self, p, t0):
         return (self.state.get(p.directory) or {}).get("vpn_fresh_t", 0) >= t0
 
@@ -606,6 +620,9 @@ class Controller(QObject):
             if old != (st["vpn"].get("state"), st["vpn"].get("country")):
                 log(f"vpn {p.directory}: {st['vpn'].get('state')} {st['vpn'].get('country', '')} ({st['vpn'].get('lvl', '')}/{st['vpn'].get('mode', '')})")
                 QTimer.singleShot(0, self.changed.emit)
+        if rep.get("vpn_reconnect") is not None:
+            st["vpn_reconnect"], st["vpn_reconnect_t"] = rep["vpn_reconnect"], rep["_t"]
+            log(f"vpn reconnect {p.directory}: {rep['vpn_reconnect']}")
         if rep.get("vpn_only"):
             st["t"] = rep["_t"]
             if not old_script:     # an older script's answer is no fresh VPN look (Refresh shows Unknown)

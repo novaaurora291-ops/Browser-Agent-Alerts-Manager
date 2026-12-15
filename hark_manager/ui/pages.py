@@ -10,7 +10,7 @@ from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, Q
                                QSizePolicy, QFileDialog, QRubberBand, QDialog, QGraphicsDropShadowEffect)
 
 from . import icons
-from .widgets import card, label, button, StatusLabel, Toggle, SearchBox, Preview, IconLabel, Dot, VpnBadge, AlertPulse, clear_layout_widgets, UsageBadge, VpnRefreshButton
+from .widgets import card, label, button, StatusLabel, Toggle, SearchBox, Preview, IconLabel, Dot, VpnBadge, AlertPulse, clear_layout_widgets, UsageBadge, VpnRefreshButton, VpnReconnectButton
 from .style import ORANGE, GREEN, GRAY
 from .. import config, notify, multiselect
 from ..project_notes import last_used_text
@@ -435,6 +435,8 @@ class ProfileCard(Selectable, AlertPulse, QFrame):
         top.addWidget(self.vpn)
         self.vpn_ref = VpnRefreshButton(page.ctl, lambda: self.p, self.vpn, 13)
         top.addWidget(self.vpn_ref)
+        self.vpn_rc = VpnReconnectButton(page.ctl, lambda: self.p, self.vpn, 13)   # v1.0.35: only when no internet / VPN ?
+        top.addWidget(self.vpn_rc)
         self.dots = QPushButton("•••")
         self.dots.setObjectName("dots")
         self.dots.setCursor(Qt.PointingHandCursor)
@@ -584,6 +586,8 @@ class ProfileRow(Selectable, AlertPulse, QFrame):
         nh.addWidget(self.vpn)
         self.vpn_ref = VpnRefreshButton(page.ctl, lambda: self.p, self.vpn, 13)
         nh.addWidget(self.vpn_ref)
+        self.vpn_rc = VpnReconnectButton(page.ctl, lambda: self.p, self.vpn, 13)   # v1.0.35: only when no internet / VPN ?
+        nh.addWidget(self.vpn_rc)
         nh.addStretch(1)
         col.addLayout(nh)
         col.addWidget(label(p.email or "Not signed in", obj="muted"))

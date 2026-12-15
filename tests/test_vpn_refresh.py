@@ -15,11 +15,11 @@ try:
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 except Exception:
     pass
-from PySide6.QtWidgets import QApplication   # noqa: E402
+from PySide6.QtWidgets import QApplication, QWidget, QHBoxLayout   # noqa: E402
 app = QApplication.instance() or QApplication([])
 from hark_manager import core                 # noqa: E402
 from hark_manager.bridge import Bridge        # noqa: E402
-from hark_manager.ui.widgets import VpnBadge, VpnRefreshButton   # noqa: E402
+from hark_manager.ui.widgets import VpnBadge, VpnRefreshButton, VpnReconnectButton   # noqa: E402
 
 R = []
 
@@ -42,6 +42,8 @@ class Ctl:
     vpn_answered = core.Controller.vpn_answered
     bridge_key = core.Controller.bridge_key
     fresh_unknown = core.Controller.fresh_unknown
+    vpn_reconnect = core.Controller.vpn_reconnect
+    vpn_reconnect_result = core.Controller.vpn_reconnect_result
 
     def __init__(self):
         self.bridge = Bridge()
@@ -137,12 +139,53 @@ check("v1.0.35 VPN off stays 'off'", ctl.vpn(b) == ("off", ""), ctl.vpn(b))
 ctl.windows.pop(b.directory)
 check("browser not running -> 'Browser closed'", ctl.vpn(b) == ("unknown", "Browser closed"), ctl.vpn(b))
 ctl.windows[b.directory] = [(1, "w", "", False)]
+# ---------- v1.0.35 Reconnect VPN (manual, asks first) ----------
+c = P("cent003")
+ctl.windows[c.directory] = [(1, "w", "", False)]
+ctl.state[c.directory] = {"t": time.time(), "vpn": {"state": "on", "country": "NL"}, "vpn_t": time.time()}
+badge_c = VpnBadge(13)
+rcb = VpnReconnectButton(ctl, lambda: c, badge_c, 13)
+rcb_win = QWidget(); lay = QHBoxLayout(rcb_win); lay.addWidget(badge_c); lay.addWidget(rcb); rcb_win.show(); pump(0.05)
+badge_c.set_state(*ctl.vpn(c), who=c.name)
+check("Reconnect VPN hidden while the VPN is on", not rcb.isVisible(), rcb.isVisible())
+badge_c.set_state("off", "", who=c.name)
+check("Reconnect VPN hidden while the VPN is off", not rcb.isVisible())
+badge_c.set_state("unknown", "Browser closed", who=c.name)
+check("Reconnect VPN hidden when the browser is closed (nothing to reconnect)", not rcb.isVisible())
+ctl.state[c.directory].update(vpn={"state": "noinet", "why": "no internet through vpn"}, vpn_t=time.time())
+badge_c.set_state(*ctl.vpn(c), who=c.name)
+check("Reconnect VPN SHOWN on 'VPN connected but no internet'", rcb.isVisible() and rcb.text() == "Reconnect VPN", rcb.isVisible())
+badge_c.set_state("unknown", "Proxy not answering", who=c.name)
+check("Reconnect VPN SHOWN on 'VPN ? · Proxy not answering'", rcb.isVisible())
+check("its question is exactly 'Reconnect Browsec in this profile?'", VpnReconnectButton.QUESTION == "Reconnect Browsec in this profile?")
+n0 = {k: list(v) for k, v in ctl.bridge.commands.items()}
+rcb.confirm = lambda: False
+rcb.click(); pump(0.1)
+check("user says No -> nothing is sent, nothing toggled", {k: list(v) for k, v in ctl.bridge.commands.items()} == n0 and rcb.asks == 0, ctl.bridge.commands)
+rcb.confirm = lambda: True
+rcb.click(); pump(0.1)
+check("user says Yes -> exactly ONE vpn_reconnect, for THIS profile only", [x["type"] for x in ctl.bridge.commands.get("cent003", [])] == ["vpn_reconnect"]
+      and all(x["type"] != "vpn_reconnect" for k, q in ctl.bridge.commands.items() if k != "cent003" for x in q) and rcb.asks == 1, ctl.bridge.commands)
+check("while it runs: badge 'VPN reconnecting…', button disabled 'Reconnecting…'", badge_c.tx.text() == "VPN reconnecting…" and not rcb.isEnabled() and rcb.text() == "Reconnecting…",
+      (badge_c.tx.text(), rcb.isEnabled(), rcb.text()))
+rcb.click(); pump(0.1)
+check("a second click while it runs sends nothing more", len(ctl.bridge.commands.get("cent003", [])) == 1)
+now = time.time()
+ctl.state[c.directory].update(vpn={"state": "on", "country": "FR", "via": "page"}, vpn_t=now, vpn_fresh_t=now, vpn_reconnect={"ok": True, "name": "Browsec", "proxy_back": True}, vpn_reconnect_t=now)
+pump(0.5)
+check("bridge answers (Browsec back, look on) -> badge 'VPN on · FR', Reconnect hidden again", badge_c.tx.text() == "VPN on · FR" and not rcb.isVisible() and rcb.isEnabled(),
+      (badge_c.tx.text(), rcb.isVisible()))
+check("reconnect result readable for that request", (ctl.vpn_reconnect_result(c, rcb.t0) or {}).get("ok") is True, ctl.vpn_reconnect_result(c, rcb.t0))
 # placement: next to the badge on the Open card, the list row and the Multi-View tile header
 src = {f: open(os.path.join(ROOT, "hark_manager", "ui", f), encoding="utf-8").read() for f in ("pages.py", "multiview.py")}
 check("the refresh icon is placed right after the VPN badge on the Open card + row (pages) and the tile header (multiview)",
       src["pages.py"].count("VpnRefreshButton(page.ctl, lambda: self.p, self.vpn, 13)") == 2
       and "VpnRefreshButton(mv.ctl, lambda: mv.ctl.profile(self.dir), self.vpn, 14)" in src["multiview.py"])
-check("read-only: the refresh only queues vpn_check (no proxy / VPN change command exists)",
-      all(c["type"] == "vpn_check" for q in ctl.bridge.commands.values() for c in q))
+check("v1.0.35 Reconnect VPN sits next to the badge on the Open card + row (pages) and the Multi-View tile header",
+      src["pages.py"].count("VpnReconnectButton(page.ctl, lambda: self.p, self.vpn, 13)") == 2
+      and "VpnReconnectButton(mv.ctl, lambda: mv.ctl.profile(self.dir), self.vpn, 14)" in src["multiview.py"])
+check("the refresh only ever queues vpn_check; the ONLY VPN-changing command is the confirmed vpn_reconnect (once, cent003)",
+      all(x["type"] == "vpn_check" for k, q in ctl.bridge.commands.items() if k != "cent003" for x in q)
+      and [x["type"] for x in ctl.bridge.commands.get("cent003", [])] == ["vpn_reconnect"])
 print(f"SUMMARY {sum(R)}/{len(R)} PASS")
 sys.exit(0 if all(R) else 1)
