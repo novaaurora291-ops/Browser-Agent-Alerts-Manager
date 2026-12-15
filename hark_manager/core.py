@@ -448,12 +448,6 @@ class Controller(QObject):
         log(f"vpn alert {d}: {text}")
         self.vpn_alert_sig.emit(d, text)
 
-    def vpn_use_fallback(self, p):
-        return self.vpnfb.start_manual(p)
-
-    def vpn_back_to_browsec(self, p):
-        return self.vpnfb.back_to_browsec(p)
-
     def vpn_base(self, p):
         """('on', 'US') / ('off', '') / ('unknown', why) - read by this profile's own bridge, never guessed."""
         st = self.state.get(p.directory) or {}
@@ -514,20 +508,39 @@ class Controller(QObject):
         self.bridge.queue_command(self.bridge_key(p), {"type": "vpn_check"})
 
     def vpn_refresh(self, p):
-        """v1.0.34 the VPN badge's refresh icon: ONE read-only fresh VPN look of THIS profile only (its bridge takes it
-        at once through its long poll). Returns the time asked; vpn_answered(p, t0) says when the fresh answer is in.
-        Never toggles or changes the VPN."""
+        """v1.0.37 the VPN badge's refresh icon (the only VPN control in the header): the SAME logic as the automatic
+        watcher, now (Fallback.start_check): fresh VPN look + real internet test; no internet -> Browsec reconnect once,
+        then hide.me (Settings > VPN > Auto fallback VPN; no 10-minute wait for a click); on hide.me it first tries
+        Browsec again. Browser / bridge not reachable -> one read-only look. Returns the time asked;
+        vpn_refresh_done(p, t0) says when it is over."""
         t0 = time.time()
-        self.vpn_check(p)
-        log(f"vpn refresh {p.tag}: fresh look asked (read-only)")
+        fb = getattr(self, "vpnfb", None)
+        mode = fb.start_check(p) if fb is not None else "look"
+        if mode == "look":
+            self.vpn_check(p)
+            log(f"vpn refresh {p.tag}: fresh look asked (browser/bridge not reachable: nothing to fix)")
+        if not hasattr(self, "_vpn_ref"):
+            self._vpn_ref = {}
+        self._vpn_ref[p.directory] = mode
         return t0
 
+    def vpn_refresh_done(self, p, t0, look_timeout=60.0):
+        mode = (getattr(self, "_vpn_ref", None) or {}).get(p.directory, "look")
+        if mode == "look":
+            return self.vpn_answered(p, t0) or time.time() - t0 > look_timeout
+        return self.vpnfb.done_since(p, t0)
+
+    def vpn_fix_step(self, p):
+        """A fix step (reconnect / hide.me / back to Browsec) is running in this profile: the badge shows it."""
+        fb = getattr(self, "vpnfb", None)
+        return bool(fb and fb.busy(p) and fb.badge(p))
+
     def vpn_reconnect(self, p):
-        """v1.0.35 "Reconnect VPN" (the user pressed it and said Yes): THIS profile's bridge turns its VPN extension
-        (Browsec) off and on again, then sends a fresh VPN look. Never called automatically. Returns the time asked."""
+        """Browsec reconnect: THIS profile's bridge turns its VPN extension (Browsec) off and on again, then sends a fresh
+        VPN look. v1.0.37: only as a step of the VPN check / automatic fix (Fallback). Returns the time asked."""
         t0 = time.time()
         self.bridge.queue_command(self.bridge_key(p), {"type": "vpn_reconnect"})
-        log(f"vpn reconnect {p.tag}: asked by the user (Browsec off/on in this profile only)")
+        log(f"vpn reconnect {p.tag}: Browsec off/on in this profile only")
         return t0
 
     def vpn_reconnect_result(self, p, t0):

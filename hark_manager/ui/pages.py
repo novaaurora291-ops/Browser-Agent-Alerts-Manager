@@ -10,7 +10,7 @@ from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, Q
                                QSizePolicy, QFileDialog, QRubberBand, QDialog, QGraphicsDropShadowEffect)
 
 from . import icons
-from .widgets import card, label, button, StatusLabel, Toggle, SearchBox, Preview, IconLabel, Dot, VpnBadge, AlertPulse, clear_layout_widgets, UsageBadge, VpnRefreshButton, VpnReconnectButton, VpnFallbackButton
+from .widgets import card, label, button, StatusLabel, Toggle, SearchBox, Preview, IconLabel, Dot, VpnBadge, AlertPulse, clear_layout_widgets, UsageBadge, VpnRefreshButton
 from .style import ORANGE, GREEN, GRAY
 from .. import config, notify, multiselect
 from ..project_notes import last_used_text
@@ -435,10 +435,7 @@ class ProfileCard(Selectable, AlertPulse, QFrame):
         top.addWidget(self.vpn)
         self.vpn_ref = VpnRefreshButton(page.ctl, lambda: self.p, self.vpn, 13)
         top.addWidget(self.vpn_ref)
-        self.vpn_rc = VpnReconnectButton(page.ctl, lambda: self.p, self.vpn, 13)   # v1.0.35: only when no internet / VPN ?
-        top.addWidget(self.vpn_rc)
-        self.vpn_fb = VpnFallbackButton(page.ctl, lambda: self.p, self.vpn, 13)    # v1.0.36: Use fallback VPN / Back to Browsec
-        top.addWidget(self.vpn_fb)
+        # v1.0.37: no other VPN buttons here: the refresh icon runs the whole check + automatic fix
         self.dots = QPushButton("•••")
         self.dots.setObjectName("dots")
         self.dots.setCursor(Qt.PointingHandCursor)
@@ -588,10 +585,7 @@ class ProfileRow(Selectable, AlertPulse, QFrame):
         nh.addWidget(self.vpn)
         self.vpn_ref = VpnRefreshButton(page.ctl, lambda: self.p, self.vpn, 13)
         nh.addWidget(self.vpn_ref)
-        self.vpn_rc = VpnReconnectButton(page.ctl, lambda: self.p, self.vpn, 13)   # v1.0.35: only when no internet / VPN ?
-        nh.addWidget(self.vpn_rc)
-        self.vpn_fb = VpnFallbackButton(page.ctl, lambda: self.p, self.vpn, 13)    # v1.0.36: Use fallback VPN / Back to Browsec
-        nh.addWidget(self.vpn_fb)
+        # v1.0.37: no other VPN buttons here: the refresh icon runs the whole check + automatic fix
         nh.addStretch(1)
         col.addLayout(nh)
         col.addWidget(label(p.email or "Not signed in", obj="muted"))
@@ -2489,11 +2483,12 @@ class SettingsPage(QWidget):
         c8, v8 = section("VPN", "When Browsec says connected but a profile has no internet")
         self.t_vpnfb = Toggle()
         self.t_vpnfb.setAccessibleName("Auto fallback VPN (hide.me)")
-        self.t_vpnfb.setToolTip("ON: a profile whose VPN badge shows no internet (checked with a real page load, twice) gets Browsec\n"
-                                "reconnected once; if it still has no internet, Browsec is turned off and hide.me is turned on and\n"
-                                "connected (the profile restarts once the first time, to load hide.me). At most one try per profile\n"
-                                "per 10 minutes; every step is in the Manager log. 'Back to Browsec' next to the badge switches back.\n"
-                                "OFF: nothing automatic (the 'Use fallback VPN' button still works).")
+        self.t_vpnfb.setToolTip("ON: a profile whose VPN badge shows no internet or VPN ? (checked with a real page load, twice) gets\n"
+                                "Browsec reconnected once; if it still has no internet, Browsec is turned off and hide.me is turned on\n"
+                                "and connected (the profile restarts once the first time, to load hide.me). At most one automatic try per\n"
+                                "profile per 10 minutes; every step is in the Manager log. The ↻ icon next to the badge runs the same\n"
+                                "check now (on hide.me it tries Browsec first and stays on Browsec when it works).\n"
+                                "OFF: nothing automatic; ↻ only re-checks and reconnects Browsec (no hide.me).")
         v8.addSpacing(8)
         v8.addWidget(row("Auto fallback VPN (hide.me)", self.t_vpnfb))
         self.t_vpnfb.toggled.connect(self._vpnfb_toggled)
