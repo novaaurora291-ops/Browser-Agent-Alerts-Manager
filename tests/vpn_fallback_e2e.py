@@ -1,4 +1,4 @@
-"""v1.0.36 VPN fallback with a REAL Cent + the REAL bridge, fully isolated (profiles under D:\\hbm37_test, ports 4816x; never
+"""v1.0.36/v1.0.37 VPN fallback with a REAL Cent + the REAL bridge, fully isolated (profiles under D:\\hbm38_test, ports 4818x; never
 the user's profiles / port 47823). Browsec's real broken state cannot be reproduced, so a test "Browsec" (named so the
 bridge treats it as Browsec) holds the proxy with a PAC to tests/vpn_auth_proxy.py (407 proxy auth like Browsec), and
 that proxy is switched to 'down' = "Browsec connected but no internet".
@@ -20,6 +20,17 @@ Chain (the bridge commands the Manager sends, in its order):
   E6 real internet test OK, vpnState on + ext 'hide.me'                     E7 Back to Browsec -> Browsec on, hide.me off
   R1 real hide.me package: store id kept, loads in Cent; R2 its auto-connect (needs its servers + a network that lets
      SOCKS5 through)
+v1.0.37 the refresh icon (the only VPN control in the header), driven through the REAL Manager logic: the real
+VpnRefreshButton + Controller.vpn_refresh + vpn_fallback.Fallback; each command it queues is run in the real bridge of
+a real Cent profile (CDP evaluate of the same bridge function the command runs) and the answer is fed back the way core
+does (state + Fallback.on_job); stop/relaunch = the real profile restarted with Fallback.launch_dirs:
+  M0 the header has no Reconnect VPN / Use fallback VPN / Back to Browsec buttons (widgets, Open card, row, tile)
+  M1 click on 'VPN ?' (proxy down, 10-min wait active) -> test, Browsec reconnect, test, hide.me not loaded -> restart
+     with hide.me -> connected -> test OK -> 'VPN on . XX (hide.me)'
+  M2 click while on hide.me, Browsec still dead -> hide.me off/Browsec on, test fails -> back to hide.me
+  M3 click while on hide.me, Browsec works -> stays on Browsec (hide.me off, not in the launch list any more)
+  M4 click while Browsec works -> test only (nothing changed)
+  M5 Auto fallback VPN OFF + Browsec dead -> click = test + Browsec reconnect only, no hide.me
 usage: python tests/vpn_fallback_e2e.py [code_root]"""
 import json, os, re, shutil, subprocess, sys, time, urllib.request
 import websocket
@@ -27,9 +38,10 @@ import websocket
 ROOT = sys.argv[1] if len(sys.argv) > 1 else os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 CENT = os.environ.get("HBM_TEST_CENT") or r"C:\Users\PC LINK\AppData\Local\CentBrowser\Application\chrome.exe"
-BASE = os.environ.get("HBM_E2E_DIR") or r"D:\hbm37_test\e2e"
-PX, CTRL, MGR, DBG, PX2, CTRL2 = 48161, 48162, 48163, 48164, 48165, 48167
-assert "hbm37_test" in BASE or os.environ.get("HBM_E2E_DIR"), "isolated test dir only"
+BASE = os.environ.get("HBM_E2E_DIR") or r"D:\hbm38_test\e2e"
+PX, CTRL, MGR, DBG, PX2, CTRL2 = 48181, 48182, 48183, 48184, 48185, 48187
+assert "hbm38_test" in BASE or os.environ.get("HBM_E2E_DIR"), "isolated test dir only"
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from hark_manager import config, vpn_fallback as vf   # noqa: E402
 R, NR = [], []
 def check(name, ok, info=""):
@@ -128,8 +140,8 @@ def make_browsec(run):
                "host_permissions": ["<all_urls>"], "background": {"service_worker": "bg.js"}}, open(os.path.join(d, "manifest.json"), "w"))
     open(os.path.join(d, "bg.js"), "w").write(BROWSEC_BG)
     return d
-def make_hideme_sim(run, key):
-    d = os.path.join(run, "hideme_sim"); os.makedirs(d)
+def make_hideme_sim(run, key, d=None):
+    d = d or os.path.join(run, "hideme_sim"); os.makedirs(d)
     json.dump({"manifest_version": 3, "name": "hide.me Proxy", "version": "2.0.1", "key": key,
                "permissions": ["proxy", "storage", "alarms", "privacy"], "host_permissions": ["https://hide.me/*"],
                "background": {"service_worker": "bg.js"}, "action": {"default_popup": "popup.html"}}, open(os.path.join(d, "manifest.json"), "w"))
@@ -141,6 +153,215 @@ def make_hideme_sim(run, key):
 def hark_tab():
     pg = page_ws("about:blank") or page_ws("")
     call(pg, "Page.navigate", {"url": "https://hark.com/"}); time.sleep(9)
+
+
+# ---------------- v1.0.37: the refresh icon through the real Manager logic ----------------
+from hark_manager import core   # noqa: E402
+
+
+class _Settings(dict):
+    def __getitem__(self, k):
+        return self.get(k, config.DEFAULTS.get(k))
+
+    def save(self):
+        pass
+
+
+class _P:
+    def __init__(self, tag, prof):
+        self.tag, self.directory, self.name, self.data_dir, self.managed, self.email = tag, prof, "M " + tag, prof, True, ""
+
+
+class LiveCtl:
+    """The real Controller VPN methods + the real Fallback; its bridge commands run in the real bridge of a real Cent."""
+    vpn = core.Controller.vpn
+    vpn_base = core.Controller.vpn_base
+    vpn_raw = core.Controller.vpn_raw
+    vpn_holder = core.Controller.vpn_holder
+    vpn_check = core.Controller.vpn_check
+    vpn_refresh = core.Controller.vpn_refresh
+    vpn_refresh_done = core.Controller.vpn_refresh_done
+    vpn_fix_step = core.Controller.vpn_fix_step
+    vpn_answered = core.Controller.vpn_answered
+    vpn_reconnect = core.Controller.vpn_reconnect
+    vpn_reconnect_result = core.Controller.vpn_reconnect_result
+    bridge_seen = core.Controller.bridge_seen
+    fresh_unknown = core.Controller.fresh_unknown
+
+    def __init__(self, prof, base_exts):
+        self.prof, self.base_exts = prof, base_exts            # base_exts: [browsec, bridge]
+        self.p = _P("m1", prof)
+        self.profiles = [self.p]
+        self.settings = _Settings()
+        self.state, self.windows, self.embedded, self.fr = {}, {self.p.directory: 1}, {}, None
+        self.bridge = self
+        self.q, self.ran, self.alerts, self.bid = [], [], [], None
+        self.vpnfb = vf.Fallback(self)
+
+    # what the Controller gives the Fallback
+    def bridge_key(self, p):
+        return p.tag
+
+    def queue_command(self, key, cmd):
+        self.q.append(cmd)
+
+    def is_working(self, p):
+        return False
+
+    def tab_urls(self, d):
+        return ["https://hark.com/"]
+
+    def profile(self, d):
+        return self.p if d == self.p.directory else None
+
+    def changed_soon(self):
+        pass
+
+    def vpn_alert(self, d, text):
+        self.alerts.append(text)
+
+    def stop_profile(self, p):
+        self.ran.append(("restart", True))
+        kill(self.prof)
+        self.vpnfb.on_stop_done(p.directory, True, "closed")
+
+    def open_in(self, p, url=None, new_window=False, extra=None):
+        dirs = self.vpnfb.launch_dirs(p, self.base_exts[1])
+        dirs = dirs if isinstance(dirs, list) else [dirs]
+        self.launched = [self.base_exts[0]] + dirs
+        launch(self.prof, self.launched, url or "https://hark.com/"); time.sleep(10)
+        self.bid = bridge_id()
+
+    # the bridge side
+    def beat(self):
+        st = self.state.setdefault(self.p.directory, {})
+        st["t"] = time.time()
+
+    def look(self):
+        v = ev(self.bid, "vpnState(true)")
+        st = self.state.setdefault(self.p.directory, {})
+        now = time.time()
+        st.update(vpn=v if isinstance(v, dict) else {"state": "unknown", "why": "error"}, vpn_t=now, vpn_fresh_t=now, t=now)
+        return v
+
+    def pump(self):
+        while self.q:
+            c = self.q.pop(0)
+            typ = c["type"]
+            if typ == "vpn_check":
+                self.look(); self.ran.append((typ, None)); continue
+            if typ == "vpn_reconnect":
+                rc = ev(self.bid, "vpnReconnect()")
+                st = self.state.setdefault(self.p.directory, {})
+                self.look()
+                st["vpn_reconnect"], st["vpn_reconnect_t"] = rc, time.time()
+                self.ran.append((typ, bool(rc.get("ok")))); continue
+            if typ == "vpn_nettest":
+                res = ev(self.bid, f"vpnNetTest({int(c.get('tries') or 2)})")
+            elif typ == "vpn_fallback":
+                res = ev(self.bid, "vpnFallback(" + json.dumps({"country": c.get("country") or "", "timeout_ms": 90000}) + ")")
+            elif typ == "vpn_back":
+                res = ev(self.bid, "vpnBack()")
+            else:
+                self.ran.append((typ, "ignored")); continue
+            res = res if isinstance(res, dict) else {"ok": False, "err": str(res)[:200]}
+            self.look()
+            self.ran.append((typ, bool(res.get("ok")) if not res.get("need_install") else "need_install"))
+            self.vpnfb.on_job(self.p, dict(res, type=typ, id=c.get("id", "")))
+
+
+def drive(app, ctl, btn, limit):
+    t_end = time.time() + limit
+    while time.time() < t_end:
+        app.processEvents(); ctl.beat(); ctl.pump(); ctl.vpnfb.tick(); app.processEvents()
+        if not btn.busy():
+            return True
+        time.sleep(0.3)
+    return False
+
+
+def live_refresh(run, bridge, browsec, key):
+    from PySide6.QtWidgets import QApplication
+    app = QApplication.instance() or QApplication([])
+    from hark_manager.ui import widgets as W
+    srcs = {f: open(os.path.join(ROOT, "hark_manager", "ui", f), encoding="utf-8").read() for f in ("widgets.py", "pages.py", "multiview.py")}
+    check("M0 header: no 'Reconnect VPN' / 'Use fallback VPN' / 'Back to Browsec' buttons (no such widgets; Open card, row and tile add only the badge + refresh icon)",
+          not hasattr(W, "VpnReconnectButton") and not hasattr(W, "VpnFallbackButton")
+          and all(x not in t for t in srcs.values() for x in ('"Back to Browsec"', '"Use fallback VPN"', '"Reconnect VPN"', "VpnReconnectButton", "VpnFallbackButton"))
+          and srcs["pages.py"].count("VpnRefreshButton(page.ctl") == 2 and srcs["multiview.py"].count("VpnRefreshButton(mv.ctl") == 1)
+    tool_save = config.TOOL_DIR
+    config.TOOL_DIR = os.path.join(run, "tool_m")                # the Manager's hide.me folder = the stand-in (store key)
+    make_hideme_sim(run, key, vf.ext_dir())
+    check("M0 the stand-in sits where the Manager loads hide.me from (package ready, store id)", vf.package_ready(), vf.ext_dir())
+    prof = os.path.join(run, "prof_m")
+    ctl = LiveCtl(prof, [browsec, bridge])
+    try:
+        mode("down")
+        launch(prof, [browsec, bridge]); time.sleep(8)
+        ctl.bid = bridge_id(); ctl.beat(); ctl.look()
+        st0 = ctl.vpn(ctl.p)
+        badge = W.VpnBadge(13); badge.set_state(*st0, who=ctl.p.name)
+        btn = W.VpnRefreshButton(ctl, lambda: ctl.p, badge, 13); btn.show()
+        check("M1 start: Browsec 'connected', proxy dead, no Hark tab -> badge 'VPN ?'", st0[0] == "unknown" and badge.text().startswith("VPN ?"), [st0, badge.text()])
+        ctl.vpnfb.save_rec(ctl.p, last_attempt=time.time() - 30)      # the automatic 10-min wait is active
+        t0 = time.time(); ctl.ran.clear()
+        btn.click()
+        ok = drive(app, ctl, btn, 420)
+        seq = [x[0] for x in ctl.ran]
+        v = ctl.vpn(ctl.p)
+        print("   M1 ran:", ctl.ran, round(time.time() - t0, 1), "s", flush=True)
+        check("M1 click on 'VPN ?' -> test, Browsec reconnect, test, hide.me (restart to load it), test: in that order, 10-min wait ignored",
+              ok and seq[:3] == ["vpn_check", "vpn_nettest", "vpn_reconnect"] and ("vpn_fallback", "need_install") in ctl.ran
+              and ("restart", True) in ctl.ran and ctl.ran[-2] == ("vpn_fallback", True) and ctl.ran[-1] == ("vpn_nettest", True), ctl.ran)
+        check("M1 ...badge 'VPN on · XX (hide.me)', icon stopped, profile launched with bridge + hide.me",
+              v[0] == "on" and v[1].endswith("(hide.me)") and badge.text() == f"VPN on · {v[1]}" and not btn.busy()
+              and vf.ext_dir() in getattr(ctl, "launched", []) and ctl.vpnfb.rec(ctl.p).get("active"), [v, badge.text(), getattr(ctl, "launched", None)])
+        # M2: on hide.me, Browsec still dead -> back to hide.me
+        ctl.ran.clear(); t0 = time.time()
+        btn.click()
+        ok = drive(app, ctl, btn, 300)
+        v = ctl.vpn(ctl.p); ex = exts(ctl.bid)
+        print("   M2 ran:", ctl.ran, round(time.time() - t0, 1), "s", flush=True)
+        check("M2 click on hide.me, Browsec still no internet -> tries Browsec (vpn_back, test fails) -> back to hide.me (connected, test OK)",
+              ok and ctl.ran == [("vpn_back", True), ("vpn_nettest", False), ("vpn_fallback", True), ("vpn_nettest", True)], ctl.ran)
+        check("M2 ...badge on hide.me again; hide.me enabled, Browsec off; still in the launch list",
+              v[0] == "on" and v[1].endswith("(hide.me)") and any(x["id"] == vf.HIDEME_ID and x["en"] for x in ex)
+              and not any("Browsec" in x["name"] and x["en"] for x in ex) and ctl.vpnfb.rec(ctl.p).get("active"), [v, ex])
+        # M3: Browsec works again -> stays on Browsec
+        mode("normal")
+        ctl.ran.clear(); t0 = time.time()
+        btn.click()
+        ok = drive(app, ctl, btn, 200)
+        v = ctl.vpn(ctl.p); ex = exts(ctl.bid)
+        print("   M3 ran:", ctl.ran, round(time.time() - t0, 1), "s", flush=True)
+        check("M3 click on hide.me while Browsec works -> vpn_back + test OK, NO hide.me again",
+              ok and ctl.ran == [("vpn_back", True), ("vpn_nettest", True)], ctl.ran)
+        check("M3 ...stays on Browsec: badge 'VPN on' (Browsec), Browsec enabled, hide.me off, launch list = bridge only",
+              v[0] == "on" and "hide.me" not in v[1] and "Browsec" in (ctl.vpn_raw(ctl.p).get("ext") or "")
+              and any("Browsec" in x["name"] and x["en"] for x in ex) and not any(x["id"] == vf.HIDEME_ID and x["en"] for x in ex)
+              and not ctl.vpnfb.rec(ctl.p).get("active") and ctl.vpnfb.launch_dirs(ctl.p, bridge) == bridge, [v, ex, ctl.vpnfb.rec(ctl.p)])
+        # M4: Browsec works -> a click only checks
+        ctl.ran.clear()
+        btn.click()
+        ok = drive(app, ctl, btn, 120)
+        print("   M4 ran:", ctl.ran, flush=True)
+        check("M4 click while Browsec works -> fresh look + test OK only (no reconnect, no hide.me)",
+              ok and ctl.ran == [("vpn_check", None), ("vpn_nettest", True)] and ctl.vpn(ctl.p)[0] == "on", [ctl.ran, ctl.vpn(ctl.p)])
+        # M5: Auto fallback OFF + Browsec dead -> test + reconnect only
+        ctl.settings["vpn_auto_fallback"] = False
+        mode("down")
+        ctl.ran.clear(); t0 = time.time()
+        btn.click()
+        ok = drive(app, ctl, btn, 200)
+        print("   M5 ran:", ctl.ran, round(time.time() - t0, 1), "s", flush=True)
+        check("M5 Auto fallback VPN OFF: click = test, Browsec reconnect, test - no hide.me",
+              ok and [x[0] for x in ctl.ran] == ["vpn_check", "vpn_nettest", "vpn_reconnect", "vpn_nettest"] and ctl.ran[-1][1] is False
+              and not any(x[0] == "vpn_fallback" for x in ctl.ran) and not any(x["id"] == vf.HIDEME_ID and x["en"] for x in exts(ctl.bid)), ctl.ran)
+    finally:
+        try: mode("normal")
+        except Exception: pass
+        kill(prof)
+        config.TOOL_DIR = tool_save
 
 def main():
     run = os.path.join(BASE, time.strftime("run_%H%M%S")); os.makedirs(run)
@@ -210,6 +431,13 @@ def main():
         try: mode("normal")
         except Exception: pass
         kill(prof)
+    # ---- v1.0.37 the refresh icon through the real Manager logic ----
+    if hsim and os.environ.get("HBM_E2E_SKIP_M") != "1":
+        try:
+            live_refresh(run, bridge, browsec, key)
+        except Exception as e:
+            import traceback; traceback.print_exc()
+            check("M live refresh section ran without an error", False, repr(e))
     # ---- the REAL hide.me ----
     if not pkg:
         not_run("R1/R2 real hide.me", perr); px.kill(); px2.kill(); return

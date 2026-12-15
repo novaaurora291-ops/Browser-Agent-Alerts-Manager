@@ -308,6 +308,7 @@ class VpnBadge(QFrame):
               "fbrun": ("#FFF4DB", "#8A5300", "#B26A00"), "fbfail": ("#FDE8E8", "#B42318", "#B42318")}
     NOINET_TIP = "Browsec says connected, but nothing loads through its server."
     WIDTH_TEXT = "VPN on · US (hide.me)"        # v1.0.37: the badge text area is always exactly this wide
+    WIDTH_ALSO = ("Reconnecting Browsec…", "Fallback VPN failed")   # ...or the widest of these (each fix step fits uncut)
     REFRESH_HINT = "Press ↻ to check again (it fixes the VPN automatically if needed)."
 
     # v1.0.34: what each short reason means (tooltip)
@@ -337,7 +338,7 @@ class VpnBadge(QFrame):
         f.setPixelSize(size)
         f.setWeight(QFont.DemiBold)
         self._fm = QFontMetrics(f)
-        self.text_w = self._fm.horizontalAdvance(self.WIDTH_TEXT) + 4
+        self.text_w = max(self._fm.horizontalAdvance(t) for t in (self.WIDTH_TEXT,) + self.WIDTH_ALSO) + 4
         self.tx.setFixedWidth(self.text_w)
         self.ic.setFixedSize(size + 4, size + 4)
         h.addWidget(self.ic)
