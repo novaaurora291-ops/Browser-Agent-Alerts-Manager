@@ -374,6 +374,12 @@ async function runCommands(cmds) {
         vpnCache.at = 0;
         await postReport({ email: await getEmail(), tag: await getTag(), ext_id: chrome.runtime.id, ver: chrome.runtime.getManifest().version, build: CODE_BUILD,
                            tabs: [], windows: [], hark: null, vpn_only: true, vpn: await vpnState(true) });
+      } else if (c.type === "vpn_reconnect") {
+        // v1.0.35: ONLY when the user pressed "Reconnect VPN" (and confirmed) in the Manager for THIS profile
+        const rc = await vpnReconnect();
+        vpnCache.at = 0;
+        await postReport({ email: await getEmail(), tag: await getTag(), ext_id: chrome.runtime.id, ver: chrome.runtime.getManifest().version, build: CODE_BUILD,
+                           tabs: [], windows: [], hark: null, vpn_only: true, vpn_reconnect: rc, vpn: await vpnState(true) });
       } else if (c.type === "rescan") {
         // Manager Refresh: every Hark tab re-sends its live state now, then a fresh tab/window report
         const tabs = await chrome.tabs.query({ url: "https://hark.com/*" });
@@ -631,6 +637,35 @@ async function vpnState(force) {
   if (vpnGood.key === key && vpnGood.country)
     return { state: "on", country: vpnGood.country, lvl, mode, at: vpnGood.at, held_last: true };
   return { state: "unknown", why: "no page check", lvl, mode, at: vpnCache.at, pac_country: pc };
+}
+// v1.0.35 "Reconnect VPN" (manual, the user confirms it in the Manager; never automatic): turn the VPN extension that
+// holds this profile's proxy (Browsec) off and on again. Browsec restores its last connection when it loads, with a
+// fresh server list and session - the fix for "Browsec says connected but nothing loads". Needs "management".
+async function vpnExtension() {
+  if (!chrome.management || !chrome.management.getAll) return { err: "no management permission" };
+  const all = (await chrome.management.getAll()).filter(x => x.type === "extension" && x.id !== chrome.runtime.id && x.enabled && (x.permissions || []).includes("proxy"));
+  const b = all.filter(x => /browsec/i.test(x.name || ""));
+  if (b.length === 1) return { ext: b[0] };
+  if (all.length === 1) return { ext: all[0] };
+  return { err: all.length ? "more than one VPN extension" : "no VPN extension found" };
+}
+async function vpnReconnect() {
+  const t0 = Date.now();
+  try {
+    const { ext, err } = await vpnExtension();
+    if (!ext) return { ok: false, err };
+    await chrome.management.setEnabled(ext.id, false);
+    await sleep(2000);
+    await chrome.management.setEnabled(ext.id, true);
+    // give it time to set its proxy again (Browsec: PAC back within a few seconds)
+    let mode = "";
+    for (let i = 0; i < 20; i++) {
+      await sleep(500);
+      try { const ps = await chrome.proxy.settings.get({ incognito: false }); mode = (ps.value || {}).mode || ""; if (mode === "pac_script" || mode === "fixed_servers") break; } catch (e) {}
+    }
+    await sleep(1500);
+    return { ok: true, name: ext.name || "", proxy_back: mode === "pac_script" || mode === "fixed_servers", ms: Date.now() - t0 };
+  } catch (e) { return { ok: false, err: String(e && e.message || e).slice(0, 200) }; }
 }
 try { chrome.proxy.settings.onChange.addListener(() => { vpnCache.at = 0; report().catch(() => {}); }); } catch (e) {}
 async function report(extra) {

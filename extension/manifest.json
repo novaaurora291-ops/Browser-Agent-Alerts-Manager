@@ -12,7 +12,8 @@
     "alarms",
     "proxy",
     "unlimitedStorage",
-    "debugger"
+    "debugger",
+    "management"
   ],
   "host_permissions": [
     "https://hark.com/*",
