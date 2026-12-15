@@ -374,6 +374,12 @@ async function runCommands(cmds) {
         vpnCache.at = 0;
         await postReport({ email: await getEmail(), tag: await getTag(), ext_id: chrome.runtime.id, ver: chrome.runtime.getManifest().version, build: CODE_BUILD,
                            tabs: [], windows: [], hark: null, vpn_only: true, vpn: await vpnState(true) });
+      } else if (c.type === "vpn_reconnect") {
+        // v1.0.35: ONLY when the user pressed "Reconnect VPN" (and confirmed) in the Manager for THIS profile
+        const rc = await vpnReconnect();
+        vpnCache.at = 0;
+        await postReport({ email: await getEmail(), tag: await getTag(), ext_id: chrome.runtime.id, ver: chrome.runtime.getManifest().version, build: CODE_BUILD,
+                           tabs: [], windows: [], hark: null, vpn_only: true, vpn_reconnect: rc, vpn: await vpnState(true) });
       } else if (c.type === "rescan") {
         // Manager Refresh: every Hark tab re-sends its live state now, then a fresh tab/window report
         const tabs = await chrome.tabs.query({ url: "https://hark.com/*" });
@@ -476,10 +482,16 @@ async function fetchFile(c) {
 }
 // VPN status of THIS profile, read-only: who controls the proxy (Browsec sets it through chrome.proxy) and,
 // when a VPN extension holds it, the country of the public IP this profile's traffic actually leaves from.
+// v1.0.35: Browsec's servers need proxy auth, which Browsec answers in its webRequest.onAuthRequired listener. Chrome
+// never shows an extension's own requests to OTHER extensions' webRequest listeners, so a fetch from THIS service worker
+// is invisible to Browsec: when Chrome holds no cached proxy credentials (new server, rotated token) its 407 is never
+// answered and the lookup fails although the VPN works ("VPN ? · Proxy not answering"). Proved with a 407 test proxy +
+// a test VPN extension (tests/vpn_auth_e2e.py). So the lookup now runs first INSIDE an open hark.com tab (a page request
+// Browsec does see and answers), then from the worker. A page request that loads nothing at all = real "no internet".
 const IPS = [["https://api.country.is/", "country"], ["https://ipinfo.io/json", "country"], ["https://ipwho.is/", "country_code"], ["https://ipapi.co/json/", "country_code"]];
-let vpnCache = { key: "", country: "", at: 0 };
+let vpnCache = { key: "", country: "", at: 0, page: null, via: "" };
 let vpnGood = { key: "", country: "", at: 0 };   // last country a check really got, for this proxy key
-let ipBusy = null;                               // one IP lookup at a time: parallel reports share it
+let ipBusy = null;                               // one VPN look at a time: parallel reports share it
 async function ipCountry() {
   for (const [u, k] of IPS) {
     const ac = new AbortController(); const tm = setTimeout(() => ac.abort(), 6000);
@@ -493,15 +505,87 @@ async function ipCountry() {
   }
   return "";
 }
+// runs IN the page (injected): the same IP services, then - when none of them answered at all - one same-origin
+// request to the page's own site, to tell "the IP services are blocked" from "nothing loads through this proxy"
+async function pageIpLook(ips) {
+  const one = async (u, k) => {
+    const ac = new AbortController(); const tm = setTimeout(() => ac.abort(), 5000);
+    try {
+      const r = await fetch(u, { cache: "no-store", credentials: "omit", signal: ac.signal });
+      if (!r.ok) return { net: true, c: "" };
+      return { net: true, c: String((await r.json())[k] || "").toUpperCase() };
+    } catch (e) { return { net: false, c: "" }; } finally { clearTimeout(tm); }
+  };
+  let net = false;
+  for (const [u, k] of ips) {
+    const x = await one(u, k);
+    if (x.net) net = true;
+    if (/^[A-Z]{2}$/.test(x.c)) return { net: true, country: x.c };
+  }
+  if (!net) {
+    const ac = new AbortController(); const tm = setTimeout(() => ac.abort(), 6000);
+    try { await fetch(location.origin + "/favicon.ico?hbm=" + Date.now(), { cache: "no-store", signal: ac.signal }); net = true; } catch (e) {} finally { clearTimeout(tm); }
+  }
+  return { net, country: "" };
+}
+async function vpnPageTab() {
+  let ts = [];
+  try { ts = await chrome.tabs.query({ url: "https://hark.com/*" }); } catch (e) {}
+  ts = ts.filter(t => !t.discarded && t.status !== "unloaded");
+  ts.sort((a, b) => (b.status === "complete") - (a.status === "complete") || (b.active === true) - (a.active === true));
+  return ts[0] || null;
+}
+async function pageCountry(tabId) {
+  // ISOLATED world first (the page's CSP / scripts cannot interfere), MAIN world if the injection itself failed
+  for (const world of ["ISOLATED", "MAIN"]) {
+    try {
+      const [r] = await chrome.scripting.executeScript({ target: { tabId }, world, func: pageIpLook, args: [IPS] });
+      if (r && r.result && typeof r.result.net === "boolean") return r.result;
+    } catch (e) {
+      // the hark.com tab shows Chrome's own error page ("This site can't be reached"): the page itself could not load
+      if (/error page/i.test(String(e && e.message))) return { net: false, country: "", errpage: true };
+    }
+  }
+  return null;
+}
+// { country, via: "page" | "sw" | "", page: true (page traffic works) / false (nothing loads in the page) / null (no page check) }
+async function vpnLook() {
+  let page = null;
+  const t = await vpnPageTab();
+  if (t) {
+    const r = await Promise.race([pageCountry(t.id), sleep(26000).then(() => ({ net: false, country: "", slow: true }))]);
+    if (r) { page = r.net; if (r.country) return { country: r.country, via: "page", page: true }; }
+  }
+  const c = await Promise.race([ipCountry(), sleep(26000).then(() => "")]);
+  if (c) return { country: c, via: "sw", page };
+  return { country: "", via: "", page };
+}
 function ipCountryOnce() {
-  // never more than 30 s: a lookup that hangs must not hold every later report (they share this promise)
-  if (!ipBusy) ipBusy = Promise.race([ipCountry(), sleep(30000).then(() => "")]).finally(() => { ipBusy = null; });
+  // never more than ~55 s: a look that hangs must not hold every later report (they share this promise)
+  if (!ipBusy) ipBusy = Promise.race([vpnLook(), sleep(55000).then(() => ({ country: "", via: "", page: null }))]).finally(() => { ipBusy = null; });
   return ipBusy;
+}
+// v1.0.35: no network needed: the country the VPN's own proxy setup points at. Browsec's PAC carries
+// `const globalReturn="nl"` (its chosen country) and servers like "HTTPS nl12.example.com:443" (country = the letters
+// of the first label); another VPN with fixed_servers gives its host. "uk" is GB; Browsec's "eu" is a region.
+function pacCountry(ps) {
+  const v = (ps && ps.value) || {}, data = (v.pacScript || {}).data || "", r = v.rules || {};
+  const norm = c => { c = String(c || "").toUpperCase(); return c === "UK" ? "GB" : c; };
+  const g = data.match(/\bglobalReturn\s*=\s*["']([a-zA-Z]{2})["']/);
+  if (g) return norm(g[1]);
+  if (data && /\bglobalReturn\s*=\s*null\b/.test(data)) return "";     // Browsec "smart" rules only: no one country
+  let host = "";
+  const h = data.match(/\b(?:HTTPS|PROXY|SOCKS5?)\s+([a-z0-9.-]+):\d+/i);
+  if (h) host = h[1];
+  else { const sp = r.singleProxy || r.proxyForHttps || r.proxyForHttp; if (sp && sp.host) host = sp.host; }
+  const m = String(host).toLowerCase().match(/^([a-z]{2})-?\d+\./);
+  return m ? norm(m[1]) : "";
 }
 // v1.0.34: the last country a lookup really got is kept in chrome.storage.local per EXACT proxy setup (mode + the
 // PAC / server it points at). MV3 ends this service worker after ~30 s idle, which used to wipe the in-memory
 // result; the next lookup through a busy shared VPN exit often fails (IP services rate-limit or time out), so the
 // badge fell to "VPN unknown" while Browsec stayed connected. Same proxy setup held by the VPN = same exit: keep it.
+// v1.0.35: never when the page check just showed that nothing loads through the proxy ("no internet").
 function vpnSig(ps) {
   const v = ps.value || {}, pac = v.pacScript || {}, r = v.rules || {};
   const raw = (pac.url || "") + "|" + (pac.data || "") + "|" + JSON.stringify(r.singleProxy || r.proxyForHttps || r.proxyForHttp || "");
@@ -521,27 +605,67 @@ async function vpnState(force) {
   // (Browsec). Its level reads "controllable_by_this_extension" (not "controlled_by_other_extensions") once the
   // bridge was (re)loaded after the VPN: Chrome ranks the newest-installed extension first.
   const held = lvl === "controlled_by_other_extensions" || lvl === "controllable_by_this_extension" || lvl === "controlled_by_this_extension";
-  if (!held || !(mode === "pac_script" || mode === "fixed_servers")) { vpnCache = { key: "", country: "", at: 0 }; vpnGood = { key: "", country: "", at: 0 }; return { state: "off", lvl, mode, at: Date.now() }; }
+  if (!held || !(mode === "pac_script" || mode === "fixed_servers")) { vpnCache = { key: "", country: "", at: 0, page: null, via: "" }; vpnGood = { key: "", country: "", at: 0 }; return { state: "off", lvl, mode, at: Date.now() }; }
   const key = lvl + "|" + mode + "|" + vpnSig(ps);
   await vpnGoodLoad(key);
   if (force || vpnCache.key !== key || Date.now() - vpnCache.at > 180000 || !vpnCache.country) {
     // a failed re-check right after a good one (one IP service timing out through the VPN) must not flip
     // the badge to Unknown and back: retry soon, keep the last good country (same proxy key, < 5 min old).
     // A forced check (Manager Refresh) reports exactly what it got.
-    if (!force && vpnCache.key === key && !vpnCache.country && Date.now() - vpnCache.at < 20000 && vpnGood.key === key) {
+    if (!force && vpnCache.key === key && !vpnCache.country && Date.now() - vpnCache.at < 20000 && (vpnGood.key === key || vpnCache.page !== null)) {
       // a failed lookup a moment ago: do not hammer the IP services on every report
     } else {
-      let c = await ipCountryOnce();
-      if (!c && (force || vpnGood.key !== key)) { await sleep(2500); c = await ipCountryOnce(); }   // one retry before anything shows Unknown
-      vpnCache = { key, country: c, at: Date.now() };
+      let r = await ipCountryOnce();
+      // one retry before anything shows Unknown / no internet (not when the page already proved traffic works)
+      if (!r.country && r.page !== true && (force || vpnGood.key !== key || r.page === false)) { await sleep(2500); r = await ipCountryOnce(); }
+      vpnCache = { key, country: r.country, at: Date.now(), page: r.page, via: r.via };
       if (vpnCache.country) { vpnGood = { key, country: vpnCache.country, at: vpnCache.at }; vpnGoodSave(); }
     }
   }
-  if (vpnCache.country) return { state: "on", country: vpnCache.country, lvl, mode, at: vpnCache.at };
-  // the lookup failed but the VPN still holds exactly the proxy setup a lookup verified before: that exit is on
+  const pc = pacCountry(ps);
+  if (vpnCache.country) return { state: "on", country: vpnCache.country, lvl, mode, at: vpnCache.at, via: vpnCache.via, pac_country: pc };
+  // a real page in this profile could not load ANYTHING through the VPN's proxy (and the worker check failed too):
+  // the VPN extension may say "connected", but this profile has no internet
+  if (vpnCache.page === false) return { state: "noinet", why: "no internet through vpn", lvl, mode, at: vpnCache.at, pac_country: pc };
+  // page traffic works through the proxy, only the IP-country services did not answer: VPN on, country from the
+  // last verified look of this same setup, else from the proxy setup itself, else "?"
+  if (vpnCache.page === true) {
+    if (vpnGood.key === key && vpnGood.country) return { state: "on", country: vpnGood.country, lvl, mode, at: vpnGood.at, held_last: true, why: "country check blocked" };
+    return { state: "on", country: pc, lvl, mode, at: vpnCache.at, via: pc ? "pac" : "", why: "country check blocked" };
+  }
+  // no hark.com tab to test real page traffic: the v1.0.34 rule (same verified setup = same exit), else unknown
   if (vpnGood.key === key && vpnGood.country)
     return { state: "on", country: vpnGood.country, lvl, mode, at: vpnGood.at, held_last: true };
-  return { state: "unknown", why: "ip check failed", lvl, mode, at: vpnCache.at };
+  return { state: "unknown", why: "no page check", lvl, mode, at: vpnCache.at, pac_country: pc };
+}
+// v1.0.35 "Reconnect VPN" (manual, the user confirms it in the Manager; never automatic): turn the VPN extension that
+// holds this profile's proxy (Browsec) off and on again. Browsec restores its last connection when it loads, with a
+// fresh server list and session - the fix for "Browsec says connected but nothing loads". Needs "management".
+async function vpnExtension() {
+  if (!chrome.management || !chrome.management.getAll) return { err: "no management permission" };
+  const all = (await chrome.management.getAll()).filter(x => x.type === "extension" && x.id !== chrome.runtime.id && x.enabled && (x.permissions || []).includes("proxy"));
+  const b = all.filter(x => /browsec/i.test(x.name || ""));
+  if (b.length === 1) return { ext: b[0] };
+  if (all.length === 1) return { ext: all[0] };
+  return { err: all.length ? "more than one VPN extension" : "no VPN extension found" };
+}
+async function vpnReconnect() {
+  const t0 = Date.now();
+  try {
+    const { ext, err } = await vpnExtension();
+    if (!ext) return { ok: false, err };
+    await chrome.management.setEnabled(ext.id, false);
+    await sleep(2000);
+    await chrome.management.setEnabled(ext.id, true);
+    // give it time to set its proxy again (Browsec: PAC back within a few seconds)
+    let mode = "";
+    for (let i = 0; i < 20; i++) {
+      await sleep(500);
+      try { const ps = await chrome.proxy.settings.get({ incognito: false }); mode = (ps.value || {}).mode || ""; if (mode === "pac_script" || mode === "fixed_servers") break; } catch (e) {}
+    }
+    await sleep(1500);
+    return { ok: true, name: ext.name || "", proxy_back: mode === "pac_script" || mode === "fixed_servers", ms: Date.now() - t0 };
+  } catch (e) { return { ok: false, err: String(e && e.message || e).slice(0, 200) }; }
 }
 try { chrome.proxy.settings.onChange.addListener(() => { vpnCache.at = 0; report().catch(() => {}); }); } catch (e) {}
 async function report(extra) {

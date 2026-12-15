@@ -2,10 +2,10 @@
 import threading
 import os
 import time
-EXT_VERSION = "1.0.34"   # must equal extension/manifest.json "version"
+EXT_VERSION = "1.0.35"   # must equal extension/manifest.json "version"
 # v1.0.34: the bridge's reason for an unverified VPN look -> the short text on the badge
 VPN_WHY = {"ip check failed": "Proxy not answering", "proxy api": "Proxy API error", "error": "Check failed",
-           "old bridge script": "Extension updating"}
+           "old bridge script": "Extension updating", "no page check": "No Hark tab to check"}
 ALERT_GRACE = 15  # an alert Hark no longer shows as waiting (live DOM) is cleared after this many seconds
 
 from PySide6.QtCore import QObject, QTimer, Signal
@@ -425,6 +425,12 @@ class Controller(QObject):
         v = st.get("vpn") or {}
         if v.get("state") == "on" and v.get("country"):
             return "on", v["country"]
+        # v1.0.35: pages load through the VPN, only the IP-country services were blocked -> "VPN on" (country ?)
+        if v.get("state") == "on" and v.get("why") == "country check blocked":
+            return "on", ""
+        # v1.0.35: a real page in this profile loads nothing through the VPN's proxy (Browsec may still say Connected)
+        if v.get("state") == "noinet":
+            return "noinet", "No internet"
         if v.get("state") == "off":
             return "off", ""
         return "unknown", VPN_WHY.get(v.get("why") or "", "Not verified")
@@ -473,6 +479,20 @@ class Controller(QObject):
         self.vpn_check(p)
         log(f"vpn refresh {p.tag}: fresh look asked (read-only)")
         return t0
+
+    def vpn_reconnect(self, p):
+        """v1.0.35 "Reconnect VPN" (the user pressed it and said Yes): THIS profile's bridge turns its VPN extension
+        (Browsec) off and on again, then sends a fresh VPN look. Never called automatically. Returns the time asked."""
+        t0 = time.time()
+        self.bridge.queue_command(self.bridge_key(p), {"type": "vpn_reconnect"})
+        log(f"vpn reconnect {p.tag}: asked by the user (Browsec off/on in this profile only)")
+        return t0
+
+    def vpn_reconnect_result(self, p, t0):
+        """The bridge's answer to vpn_reconnect asked at t0: {'ok', 'name', 'proxy_back', 'err'} or None."""
+        st = self.state.get(p.directory) or {}
+        rc = st.get("vpn_reconnect")
+        return rc if rc and st.get("vpn_reconnect_t", 0) >= t0 else None
 
     def vpn_answered(self, p, t0):
         return (self.state.get(p.directory) or {}).get("vpn_fresh_t", 0) >= t0
@@ -600,6 +620,9 @@ class Controller(QObject):
             if old != (st["vpn"].get("state"), st["vpn"].get("country")):
                 log(f"vpn {p.directory}: {st['vpn'].get('state')} {st['vpn'].get('country', '')} ({st['vpn'].get('lvl', '')}/{st['vpn'].get('mode', '')})")
                 QTimer.singleShot(0, self.changed.emit)
+        if rep.get("vpn_reconnect") is not None:
+            st["vpn_reconnect"], st["vpn_reconnect_t"] = rep["vpn_reconnect"], rep["_t"]
+            log(f"vpn reconnect {p.directory}: {rep['vpn_reconnect']}")
         if rep.get("vpn_only"):
             st["t"] = rep["_t"]
             if not old_script:     # an older script's answer is no fresh VPN look (Refresh shows Unknown)
