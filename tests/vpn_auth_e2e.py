@@ -1,12 +1,12 @@
-"""v1.0.35 VPN look with a REAL Cent + the REAL bridge, fully isolated (own profile under D:\\hbm37_test\\e2e_auth, ports 4816x
-(v1.0.36 run), a copy of the bridge pointed at port 48168 where nothing listens; never the user's profiles / port 47823). A test "VPN" extension
+"""v1.0.35 VPN look with a REAL Cent + the REAL bridge, fully isolated (own profile under D:\\hbm38_test\\e2e_auth, ports 4819x
+(v1.0.37 run), a copy of the bridge pointed at port 48198 where nothing listens; never the user's profiles / port 47823). A test "VPN" extension
 holds chrome.proxy (PAC, like Browsec) to tests/vpn_auth_proxy.py, which demands proxy auth (407) like Browsec's servers;
 the test VPN answers it in webRequest.onAuthRequired, like Browsec.
   E1 the bridge sees the VPN's PAC; normal mode -> vpnState on + country, looked up in the hark.com page
   E2 re-challenge mode (the proxy asks for auth again on every new connection = rotated token / new server):
      the worker's own fetch FAILS (the VPN never sees it: the v1.0.34 cause of "Proxy not answering"),
      the page-context look still works -> on + country
-  E3 proxy dead -> 'noinet' (red "VPN connected but no internet"), also with the hark tab on Chrome's error page
+  E3 proxy dead -> 'noinet' (red "VPN · No internet" since v1.0.37), also with the hark tab on Chrome's error page
   E4 proxy back -> on again
   E5 Reconnect VPN (management, manual): the VPN extension is turned off and on, sets its proxy again, look -> on
   E6 the bridge with the new "management" permission loads in Cent (unpacked --load-extension) with no prompt and enabled
@@ -16,9 +16,9 @@ import websocket
 
 ROOT = sys.argv[1] if len(sys.argv) > 1 else os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CENT = os.environ.get("HBM_TEST_CENT") or r"C:\Users\PC LINK\AppData\Local\CentBrowser\Application\chrome.exe"
-BASE = os.environ.get("HBM_E2E_DIR") or r"D:\hbm37_test\e2e_auth"
-PX, CTRL, MGR, DBG = 48160, 48166, 48168, 48169     # v1.0.36 run: 4816x (the 1.0.35 run used 4815x)
-assert ("hbm36_test" in BASE or "hbm37_test" in BASE) or os.environ.get("HBM_E2E_DIR"), "isolated test dir only"
+BASE = os.environ.get("HBM_E2E_DIR") or r"D:\hbm38_test\e2e_auth"
+PX, CTRL, MGR, DBG = 48190, 48196, 48198, 48199     # v1.0.37 run: 4819x (1.0.36: 4816x, 1.0.35: 4815x)
+assert ("hbm36_test" in BASE or "hbm37_test" in BASE or "hbm38_test" in BASE) or os.environ.get("HBM_E2E_DIR"), "isolated test dir only"
 R = []
 def check(name, ok, info=""):
     R.append(bool(ok)); print(("PASS " if ok else "FAIL ") + name + ("" if ok else f"  -> {info!r}"[:600]) + ("" if not ok or not info else f"  [{str(info)[:200]}]"), flush=True)
