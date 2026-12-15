@@ -37,6 +37,9 @@ class P:
 class Ctl:
     """The real Controller VPN methods on a small stand-in (no Qt object, no browsers)."""
     vpn = core.Controller.vpn
+    vpn_base = core.Controller.vpn_base          # v1.0.36: vpn() = vpn_base() + the fallback states
+    vpn_raw = core.Controller.vpn_raw
+    vpn_holder = core.Controller.vpn_holder
     vpn_check = core.Controller.vpn_check
     vpn_refresh = core.Controller.vpn_refresh
     vpn_answered = core.Controller.vpn_answered

@@ -251,8 +251,10 @@ def launch_managed(p, exe, url=None, new_window=False, ext_dir=None, extra=None,
               "--silent-debugger-extension-api"):
         if f not in args:
             args.insert(1, f)
-    if ext_dir and os.path.isdir(ext_dir):
-        args.append(f"--load-extension={ext_dir}")
+    # v1.0.36: ext_dir may be a list (the bridge + the fallback VPN Urban VPN): one --load-extension with all of them
+    dirs = [d for d in (ext_dir if isinstance(ext_dir, (list, tuple)) else [ext_dir]) if d and os.path.isdir(d)]
+    if dirs:
+        args.append("--load-extension=" + ",".join(dirs))
     if new_window:
         args.append("--new-window")
     if url:

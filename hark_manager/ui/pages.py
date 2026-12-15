@@ -10,7 +10,7 @@ from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, Q
                                QSizePolicy, QFileDialog, QRubberBand, QDialog, QGraphicsDropShadowEffect)
 
 from . import icons
-from .widgets import card, label, button, StatusLabel, Toggle, SearchBox, Preview, IconLabel, Dot, VpnBadge, AlertPulse, clear_layout_widgets, UsageBadge, VpnRefreshButton, VpnReconnectButton
+from .widgets import card, label, button, StatusLabel, Toggle, SearchBox, Preview, IconLabel, Dot, VpnBadge, AlertPulse, clear_layout_widgets, UsageBadge, VpnRefreshButton, VpnReconnectButton, VpnFallbackButton
 from .style import ORANGE, GREEN, GRAY
 from .. import config, notify, multiselect
 from ..project_notes import last_used_text
@@ -437,6 +437,8 @@ class ProfileCard(Selectable, AlertPulse, QFrame):
         top.addWidget(self.vpn_ref)
         self.vpn_rc = VpnReconnectButton(page.ctl, lambda: self.p, self.vpn, 13)   # v1.0.35: only when no internet / VPN ?
         top.addWidget(self.vpn_rc)
+        self.vpn_fb = VpnFallbackButton(page.ctl, lambda: self.p, self.vpn, 13)    # v1.0.36: Use fallback VPN / Back to Browsec
+        top.addWidget(self.vpn_fb)
         self.dots = QPushButton("•••")
         self.dots.setObjectName("dots")
         self.dots.setCursor(Qt.PointingHandCursor)
@@ -588,6 +590,8 @@ class ProfileRow(Selectable, AlertPulse, QFrame):
         nh.addWidget(self.vpn_ref)
         self.vpn_rc = VpnReconnectButton(page.ctl, lambda: self.p, self.vpn, 13)   # v1.0.35: only when no internet / VPN ?
         nh.addWidget(self.vpn_rc)
+        self.vpn_fb = VpnFallbackButton(page.ctl, lambda: self.p, self.vpn, 13)    # v1.0.36: Use fallback VPN / Back to Browsec
+        nh.addWidget(self.vpn_fb)
         nh.addStretch(1)
         col.addLayout(nh)
         col.addWidget(label(p.email or "Not signed in", obj="muted"))
@@ -2481,8 +2485,25 @@ class SettingsPage(QWidget):
             self.update_sec = UpdateSection(ctl)
             v7.addWidget(self.update_sec)
         g.addWidget(c7, 4, 0, 1, 2)
+        # VPN (v1.0.36): automatic fallback to Urban VPN when Browsec has no internet (his request: ON by default)
+        c8, v8 = section("VPN", "When Browsec says connected but a profile has no internet")
+        self.t_vpnfb = Toggle()
+        self.t_vpnfb.setAccessibleName("Auto fallback VPN (Urban VPN)")
+        self.t_vpnfb.setToolTip("ON: a profile whose VPN badge shows no internet (checked with a real page load, twice) gets Browsec\n"
+                                "reconnected once; if it still has no internet, Browsec is turned off and Urban VPN is turned on and\n"
+                                "connected (the profile restarts once the first time, to load Urban VPN). At most one try per profile\n"
+                                "per 10 minutes; every step is in the Manager log. 'Back to Browsec' next to the badge switches back.\n"
+                                "OFF: nothing automatic (the 'Use fallback VPN' button still works).")
+        v8.addSpacing(8)
+        v8.addWidget(row("Auto fallback VPN (Urban VPN)", self.t_vpnfb))
+        self.vpnfb_warn = label("\u26A0 Urban VPN was reported (Koi Security, Dec 2025) to collect AI chat text.", size=13, color="#B42318")
+        self.vpnfb_warn.setWordWrap(True)
+        self.vpnfb_warn.setAccessibleName("Urban VPN warning")
+        v8.addWidget(self.vpnfb_warn)
+        self.t_vpnfb.toggled.connect(self._vpnfb_toggled)
+        g.addWidget(c8, 5, 0, 1, 2)
         ctl.team_changed.connect(self._team_summary)
-        for c in (c1, c2, c3, c4, c5, c6, c7):
+        for c in (c1, c2, c3, c4, c5, c6, c7, c8):
             c.setMinimumWidth(0)
             c.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Preferred)
         g.setColumnStretch(0, 1)
@@ -2504,6 +2525,16 @@ class SettingsPage(QWidget):
         outer.addLayout(btns)
         ctl.telegram_status.connect(self.on_tg)
         self.load()
+
+    def _vpnfb_toggled(self, on):
+        """v1.0.36: saved at once (like Live Usage Monitor)."""
+        if getattr(self, "_loading", False):
+            return
+        self.ctl.settings["vpn_auto_fallback"] = bool(on)
+        self.ctl.settings.save()
+        config.log(f"settings: Auto fallback VPN (Urban VPN) {'ON' if on else 'OFF'}")
+        if on and getattr(self.ctl, "vpnfb", None):
+            self.ctl.vpnfb.prefetch()
 
     def test_low_voice(self):
         """Test Voice: speaks the Low Usage line once (toggle ON or OFF); no popup, nothing saved."""
@@ -2532,6 +2563,8 @@ class SettingsPage(QWidget):
         self.t_prev.setChecked(bool(s["show_previews"]))
         self._loading = True
         self.t_usage.setChecked(bool(s["usage_monitor"]))
+        v_fb = s["vpn_auto_fallback"]
+        self.t_vpnfb.setChecked(True if v_fb is None else bool(v_fb))
         self.t_lowsound.setChecked(bool(s["low_usage_sound"]))
         self.t_handoff.setChecked(bool(s["auto_handoff"]))
         self._loading = False

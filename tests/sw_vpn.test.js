@@ -7,6 +7,9 @@
 //   (country from the PAC, else ""); NOTHING loads in the page + worker fails -> "noinet" (never masked as on, not even
 //   by a verified country of the same setup); the hark tab shows Chrome's error page -> "noinet"; no hark tab -> the
 //   v1.0.34 rule / "no page check"; PAC / fixed_servers country parse. Nothing toggles the VPN (chrome.proxy.set refused).
+// v1.0.36 VPN fallback (Urban VPN): which VPN holds the proxy (badge name), the real internet test (page + test tab,
+//   2 tries), vpnFallback (Browsec off, Urban VPN on, its popup tab with ?hbm_auto=1, state read from the tab title,
+//   tab closed, needs-install / failure answers) and vpnBack (Urban VPN off, Browsec on).
 const fs = require("fs");
 const path = require("path");
 const vm = require("vm");
@@ -23,21 +26,29 @@ function worker(env) {
     u = String(u);
     if (IPRE.test(u)) { env.pageIpCalls++; if (env.page !== "ok") throw new TypeError("Failed to fetch"); return ipBody(u, env.country); }
     if (u.startsWith("https://hark.com/")) { env.pageSiteCalls++; if (env.page === "dead") throw new TypeError("Failed to fetch"); return { ok: true }; }
+    if (/google\.com\/generate_204|example\.com/.test(u)) { env.netCalls = (env.netCalls || 0) + 1; if (env.page === "dead") throw new TypeError("Failed to fetch"); return { ok: false, type: "opaque" }; }
     throw new TypeError("Failed to fetch");
   };
   const chrome = new Proxy({}, { get: (t, k) => {
     if (k === "proxy") return { settings: { get: async () => JSON.parse(JSON.stringify(env.proxy)), set: () => { env.setCalls++; }, clear: () => { env.setCalls++; }, onChange: { addListener() {} } } };
     if (k === "storage") return { local: { get: async k2 => { const o = {}; [].concat(k2).forEach(x => { if (x in env.store) o[x] = JSON.parse(JSON.stringify(env.store[x])); }); return o; },
-                                         set: async o => { Object.assign(env.store, JSON.parse(JSON.stringify(o))); } }, onChanged: { addListener() {} } };
+                                         set: async o => { Object.assign(env.store, JSON.parse(JSON.stringify(o))); },
+                                         remove: async k2 => { [].concat(k2).forEach(x => { delete env.store[x]; }); } }, onChanged: { addListener() {} } };
     if (k === "runtime") return { id: "hbmtest", getManifest: () => ({ version: "1.0.35" }), getURL: p => "chrome-extension://hbmtest/" + p,
                                   onMessage: { addListener() {} }, onStartup: { addListener() {} }, onInstalled: { addListener() {} }, reload() {} };
-    if (k === "tabs") return new Proxy({ query: async q => (q && q.url === "https://hark.com/*") ? JSON.parse(JSON.stringify(env.tabs)) : JSON.parse(JSON.stringify(env.tabs)) },
+    if (k === "management") return { getAll: async () => JSON.parse(JSON.stringify(env.mgmt || [])),
+                                     setEnabled: async (id, on) => { const x = (env.mgmt || []).find(m => m.id === id); if (x) { x.enabled = on; env.mgmtLog.push((on ? "on " : "off ") + x.name); if (env.onEnable) env.onEnable(x, on); } } };
+    if (k === "tabs") return new Proxy({ query: async q => JSON.parse(JSON.stringify((q && q.url === "https://hark.com/*") ? env.tabs : env.tabs.concat(env.extra || []))),
+                                         create: async o => { const t = { id: 900 + (env.created || []).length, url: o.url, status: "complete", title: "" }; (env.created = env.created || []).push(t); env.extra = (env.extra || []).concat([t]); return t; },
+                                         get: async id => { const t = (env.extra || []).find(x => x.id === id); if (!t) throw new Error("no tab"); if (env.titleSeq && t.url.includes("hbm_auto=1")) t.title = env.titleSeq.length > 1 ? env.titleSeq.shift() : env.titleSeq[0]; if (env.onTitle) env.onTitle(t.title); return JSON.parse(JSON.stringify(t)); },
+                                         remove: async id => { env.removed = (env.removed || []).concat([id]); env.extra = (env.extra || []).filter(x => x.id !== id); } },
                                        { get: (t2, k2) => t2[k2] || noop() });
     if (k === "scripting") return { executeScript: async ({ target, world, func, args }) => {
       env.injects.push({ tabId: target.tabId, world });
+      if (target.tabId >= 900) { if (env.page === "dead") throw new Error("Frame with ID 0 is showing error page"); return [{ result: "Example Domain" }]; }
       if (env.page === "errpage") throw new Error("Frame with ID 0 is showing error page");
       const f = vm.runInNewContext("(" + func.toString() + ")", { fetch: pageFetch, location: { origin: "https://hark.com" }, AbortController, setTimeout, clearTimeout, Date, String, JSON, Promise });
-      return [{ result: await f(...args) }];
+      return [{ result: await f(...(args || [])) }];
     } };
     return noop();
   } });
@@ -152,6 +163,67 @@ const fresh = (o) => Object.assign({ proxy: PAC("us1.browsec.net"), store: {}, c
   const all = [env, e2, e3, e4, e5, e6, e7, e8, e9];
   ok("read-only: the VPN / proxy was never changed", all.every(e => e.setCalls === 0), all.map(e => e.setCalls));
   ok("page lookups only ever went into the hark.com tab", all.every(e => e.injects.every(i => i.tabId === 7)), all.map(e => e.injects.length));
+  // ---------- v1.0.36 VPN fallback (Urban VPN) ----------
+  const BROWSEC = { id: "omghfjlpggmjjaagoclmmobgdodcjboh", name: "Browsec VPN - Free VPN for Chrome", type: "extension", enabled: true, permissions: ["proxy", "management"] };
+  const URBAN = { id: "eppiocemhmnlbhjplcgkofciiegomcon", name: "Urban VPN Proxy", type: "extension", enabled: false, permissions: ["proxy", "management"] };
+  const fixedU = { levelOfControl: "controlled_by_other_extensions", value: { mode: "fixed_servers", rules: { singleProxy: { scheme: "https", host: "nl-3.urban.example", port: 443 } } } };
+  const mk = o => fresh(Object.assign({ mgmt: [Object.assign({}, BROWSEC), Object.assign({}, URBAN)], mgmtLog: [], proxy: BPAC("nl", "nl12.cachequick.live"), country: "NL" }, o));
+  let f1 = mk({});
+  W = worker(f1);
+  v = await W.vpnState(true);
+  ok("holder: only Browsec enabled -> badge names Browsec", v.state === "on" && /Browsec/.test(v.ext), v);
+  f1.mgmt[1].enabled = true; f1.proxy = fixedU;
+  v = await W.vpnState(true);
+  ok("holder: Browsec + Urban VPN both enabled, fixed_servers -> 'Urban VPN'", v.ext === "Urban VPN", v);
+  f1.mgmt[0].enabled = false;
+  v = await W.vpnState(true);
+  ok("holder: only Urban VPN enabled -> 'Urban VPN'", v.ext === "Urban VPN", v);
+  // real internet test
+  let f2 = mk({});
+  W = worker(f2);
+  let nt = await W.vpnNetTest(2);
+  ok("net test: page in the hark tab loads google generate_204 -> ok after ONE try", nt.ok && nt.tries.length === 1 && nt.tries[0].via === "hark tab", nt);
+  f2.page = "dead";
+  nt = await W.vpnNetTest(2);
+  ok("net test: nothing loads (page + test tab error page) -> fails only after 2 tries", !nt.ok && nt.tries.length === 2 && nt.tries.every(t => !t.net), nt);
+  ok("net test: the test tab was closed again", (f2.created || []).every(t => (f2.removed || []).includes(t.id)), [f2.created, f2.removed]);
+  let f3 = mk({ tabs: [] });
+  W = worker(f3);
+  nt = await W.vpnNetTest(2);
+  ok("net test with no hark tab: a background test tab (example.com) loads -> ok", nt.ok && nt.tries[0].via === "test tab", nt);
+  // fallback: Urban VPN not loaded
+  let f4 = mk({ mgmt: [Object.assign({}, BROWSEC)] });
+  W = worker(f4);
+  let fb = await W.vpnFallback({ country: "NL" });
+  ok("fallback without Urban VPN in the profile -> need_install (nothing turned off)", !fb.ok && fb.need_install && f4.mgmtLog.length === 0, [fb, f4.mgmtLog]);
+  // fallback: happy path
+  let f5 = mk({ titleSeq: ["HBM:start:NL", "HBM:consent:declined data usage", "HBM:connect:press 1", "HBM:connecting", "HBM:connected:NL|Netherlands"] });
+  f5.onTitle = t => { if (/connected/.test(t)) f5.proxy = fixedU; };
+  W = worker(f5);
+  fb = await W.vpnFallback({ country: "NL", timeout_ms: 20000 });
+  ok("fallback: Browsec turned off, Urban VPN on (in that order)", f5.mgmtLog[0] === "off " + BROWSEC.name && f5.mgmtLog[1] === "on Urban VPN Proxy", f5.mgmtLog);
+  ok("fallback: Urban VPN's popup opened as a tab with ?hbm_auto=1&cc=NL", f5.created && /^chrome-extension:\/\/eppiocemhmnlbhjplcgkofciiegomcon\/popup\/index\.html\?hbm_auto=1&cc=NL/.test(f5.created[0].url), f5.created);
+  ok("fallback: connected (title) + Urban VPN holds fixed_servers -> ok, country NL", fb.ok && fb.state === "connected" && fb.country === "NL", fb);
+  ok("fallback: steps logged (popup states)", fb.steps.some(x => /popup consent/.test(x)) && fb.steps.some(x => /popup connected/.test(x)), fb.steps);
+  ok("fallback: popup tab closed afterwards", (f5.removed || []).includes(f5.created[0].id), f5.removed);
+  ok("fallback: the VPN it turned off is remembered for Back to Browsec", JSON.stringify(f5.store.hbm_vpn_prev) === JSON.stringify([BROWSEC.id]), f5.store.hbm_vpn_prev);
+  ok("fallback never sets a proxy itself", f5.setCalls === 0, f5.setCalls);
+  // fallback: Urban VPN cannot register
+  let f6 = mk({ titleSeq: ["HBM:start:", "HBM:init_retry:1", "HBM:fail:registration error (Urban VPN server busy / rate limit)"] });
+  W = worker(f6);
+  fb = await W.vpnFallback({ country: "", timeout_ms: 20000 });
+  ok("fallback: popup reports fail -> ok false with its reason", !fb.ok && fb.state === "fail" && /registration error/.test(fb.err), fb);
+  // fallback: popup never answers -> timeout
+  let f7 = mk({ titleSeq: ["Urban VPN"] });
+  W = worker(f7);
+  fb = await W.vpnFallback({ timeout_ms: 300 });
+  ok("fallback: no answer from the popup -> timeout fail (tab closed)", !fb.ok && /timeout/.test(fb.err) && (f7.removed || []).length >= 1, fb);
+  // back to Browsec
+  W = worker(f5);
+  const bk = await W.vpnBack();
+  ok("back: Urban VPN off, Browsec on again", bk.ok && f5.mgmt[1].enabled === false && f5.mgmt[0].enabled === true && /Browsec/.test(bk.names[0]), [bk, f5.mgmt.map(x => x.enabled)]);
+  ok("back: the remembered list is cleared", !("hbm_vpn_prev" in f5.store) || f5.store.hbm_vpn_prev === undefined, f5.store);
+  ok("our bridge never turns itself off (never in the management list it changes)", ![f1, f4, f5, f6, f7].some(e => e.mgmtLog.some(l => /Hark/.test(l))), "");
   for (const l of out) console.log(l);
   const f = out.filter(l => l.startsWith("FAIL")).length;
   console.log(`SUMMARY ${out.length - f}/${out.length} PASS`);
