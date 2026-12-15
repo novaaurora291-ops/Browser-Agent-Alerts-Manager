@@ -17,7 +17,7 @@ from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QFrame, QLabel
                                QDialogButtonBox, QSizePolicy)
 
 from .browser_view import Host, EmbedFocus
-from .widgets import label, button, Dot, VpnBadge, UsageBadge, VpnRefreshButton, VpnReconnectButton, VpnFallbackButton
+from .widgets import label, button, Dot, VpnBadge, UsageBadge, VpnRefreshButton
 from .style import build_qss, GREEN, LIME
 from . import icons
 from .. import chrome
@@ -497,10 +497,7 @@ class Pane(QFrame):
         h.addWidget(self.vpn)
         self.vpn_ref = VpnRefreshButton(mv.ctl, lambda: mv.ctl.profile(self.dir), self.vpn, 14)
         h.addWidget(self.vpn_ref)
-        self.vpn_rc = VpnReconnectButton(mv.ctl, lambda: mv.ctl.profile(self.dir), self.vpn, 14)   # v1.0.35: only when no internet / VPN ?
-        h.addWidget(self.vpn_rc)
-        self.vpn_fb = VpnFallbackButton(mv.ctl, lambda: mv.ctl.profile(self.dir), self.vpn, 14)   # v1.0.36
-        h.addWidget(self.vpn_fb)
+        # v1.0.37: no other VPN buttons here: the refresh icon runs the whole check + automatic fix (fixed-width badge)
         self.b_exp = button("", "link", "expand", 20)
         self.b_exp.setFixedSize(38, 34)
         self.b_exp.setToolTip("Expand")

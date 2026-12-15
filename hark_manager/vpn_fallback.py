@@ -19,7 +19,12 @@ The steps for one profile (auto: Settings > VPN > Auto fallback VPN, default ON)
   Reconnect Browsec once -> test -> still failing: hide.me in (relaunch when it is not loaded yet; never while a Hark
   reply streams), Browsec off, hide.me on + connected (Browsec's country when hide.me has it free, else USA) -> test ->
   "VPN on . XX (hide.me)" or red "Fallback VPN failed" + notification (and Browsec back on).
-  At most ONE attempt per profile per 10 minutes; every step is logged ("vpn fallback <tag>: ...")."""
+  At most ONE attempt per profile per 10 minutes; every step is logged ("vpn fallback <tag>: ...").
+
+v1.0.37: no VPN buttons in the header any more. The badge's refresh icon runs the SAME steps now (start_check), without
+the 10-minute wait: fresh look + internet test; no internet -> Browsec reconnect once -> hide.me (only when Auto
+fallback VPN is ON; OFF = test + Browsec reconnect only). On hide.me a click first tries Browsec again (hide.me off,
+Browsec on, internet test): Browsec works -> it stays on Browsec; else back to hide.me."""
 import base64
 import hashlib
 import io
@@ -240,6 +245,8 @@ class Fallback:
         ph = r.get("phase") or "idle"
         if ph in ("idle", "on"):
             return None
+        if ph == "test" and r.get("manual"):
+            return None                       # the refresh icon's own test: the badge says "VPN checking…"
         if ph in ("failed", "failed_back"):
             st, _info = self.ctl.vpn_base(p)
             if st == "on":                    # the VPN works again (user fixed it): the red note goes
@@ -248,24 +255,41 @@ class Fallback:
         return "fbrun", r.get("msg") or "Switching VPN…"
 
     # ----- entry points -----
-    def start_manual(self, p):
-        """The user's "Use fallback VPN": straight to hide.me (no test, no Browsec reconnect, no 10-min wait)."""
+    def start_check(self, p):
+        """v1.0.37 the VPN badge's refresh icon (the user clicked it): the same steps as the automatic watcher, now,
+        without the 10-minute wait. Returns 'busy' (a run is already going: the icon follows it), 'look' (browser or
+        bridge not reachable: the caller asks one read-only look), 'browsec' (on hide.me: tries Browsec first) or
+        'test' (fresh look + real internet test; the fix steps follow only when it fails)."""
         if self.busy(p):
-            return False
-        self.log(p, "manual: Use fallback VPN pressed")
-        self.fb[p.directory] = {"phase": "idle", "manual": True, "t": self.now()}
-        self.save_rec(p, last_attempt=self.now())
-        self._fallback(p)
-        return True
+            self.log(p, "manual check: a run is already going (the refresh icon follows it)")
+            return "busy"
+        if not self.ctl.bridge_seen(p, 75):
+            return "look"
+        now = self.now()
+        r = self.fb.setdefault(p.directory, {"phase": "idle"})
+        r.update({"manual": True, "t": now, "bad_since": 0, "ok_at": 0, "end_t": 0, "relaunched": False, "job": ""})
+        holder = self.ctl.vpn_holder(p)
+        if holder == HIDEME_NAME or (not holder and self.rec(p).get("active") and r.get("phase") == "on"):
+            self.log(p, "manual check (refresh icon): on hide.me -> trying Browsec first (hide.me off, Browsec on, internet test)")
+            r.update({"phase": "try_browsec", "msg": "Trying Browsec…"})
+            self._job(p, "vpn_back")
+            self.ctl.changed_soon()
+            return "browsec"
+        self.log(p, "manual check (refresh icon): fresh VPN look + real internet test (no 10-min wait)")
+        r.update({"phase": "test", "msg": "Testing internet…"})
+        self.ctl.vpn_check(p)
+        self._job(p, "vpn_nettest", tries=2)
+        self.ctl.changed_soon()
+        return "test"
 
-    def back_to_browsec(self, p):
-        if self.busy(p):
-            return False
-        self.log(p, "manual: Back to Browsec pressed")
-        self.save_rec(p, active=False)
-        self.fb[p.directory] = {"phase": "back", "t": self.now(), "msg": "Back to Browsec…"}
-        self._job(p, "vpn_back")
-        return True
+    def done_since(self, p, t0):
+        """The run that the refresh icon clicked at t0 started or joined is over."""
+        return not self.busy(p) and float(self.run(p).get("end_t") or 0) >= t0
+
+    def _mark_end(self, p):
+        r = self.fb.get(p.directory)
+        if r and not self.busy(p) and float(r.get("end_t") or 0) < float(r.get("t") or 0):
+            r["end_t"] = self.now()
 
     def tick(self):
         for p in list(self.ctl.profiles):
@@ -273,6 +297,7 @@ class Fallback:
                 self._tick(p)
             except Exception as e:
                 self.log(p, f"error: {e}")
+            self._mark_end(p)
 
     def _tick(self, p):
         r = self.fb.setdefault(p.directory, {"phase": "idle"})
@@ -350,6 +375,7 @@ class Fallback:
             self.log(p, f"answer {job.get('type')} ignored (waiting for {r.get('job') or 'nothing'})")
             return
         self._on_result(p, job["type"], job)
+        self._mark_end(p)
 
     def _on_result(self, p, typ, res):
         r = self.fb.setdefault(p.directory, {"phase": "idle"})
@@ -377,8 +403,19 @@ class Fallback:
                 if ok:
                     r.update({"phase": "idle", "ok_at": now, "bad_since": 0})
                     self.log(p, "Browsec reconnect fixed it: no fallback")
+                elif not self.auto_on():
+                    r.update({"phase": "idle", "msg": "", "bad_since": 0})
+                    self.log(p, "still no internet after the Browsec reconnect; Auto fallback VPN is OFF: hide.me not used")
                 else:
                     self.log(p, "step 2: still no internet after the Browsec reconnect -> hide.me")
+                    self._fallback(p)
+            elif ph == "browsec_test":
+                if ok:
+                    r.update({"phase": "idle", "ok_at": now, "bad_since": 0, "msg": ""})
+                    self.save_rec(p, active=False)
+                    self.log(p, "manual check: Browsec works again -> staying on Browsec (hide.me off, not loaded on the next start)")
+                else:
+                    self.log(p, "manual check: Browsec still has no internet -> back to hide.me")
                     self._fallback(p)
             elif ph == "fallback_test":
                 if ok:
@@ -403,6 +440,16 @@ class Fallback:
                 self._job(p, "vpn_nettest", tries=2)
             else:
                 self._fail(p, f"hide.me: {res.get('err') or res.get('state') or 'did not connect'}", back=True)
+            return
+        if typ == "vpn_back" and ph == "try_browsec":
+            self.log(p, f"manual check: hide.me off, Browsec on: {res}")
+            if ok:
+                r.update({"phase": "browsec_test", "msg": "Testing Browsec…"})
+                self._job(p, "vpn_nettest", tries=2)
+            else:
+                self.log(p, "manual check: Browsec could not be turned on -> back to hide.me")
+                self._fallback(p)
+            self.ctl.changed_soon()
             return
         if typ == "vpn_back":
             self.log(p, f"back to Browsec: {res}")
@@ -441,7 +488,7 @@ class Fallback:
         r = self.fb[p.directory]
         self.save_rec(p, active=True)
         if self.ctl.is_working(p):
-            r.update({"phase": "wait_idle", "t": self.now(), "msg": "Waiting for the Hark reply…"})
+            r.update({"phase": "wait_idle", "t": self.now(), "msg": "Waiting for reply…"})
             self.log(p, "hide.me not loaded yet; a Hark reply is streaming: waiting before the restart")
             return
         self._relaunch(p)
@@ -449,7 +496,7 @@ class Fallback:
     def _relaunch(self, p):
         r = self.fb[p.directory]
         urls = self.ctl.tab_urls(p.directory) or ["https://hark.com/chat"]
-        r.update({"phase": "relaunch", "t": self.now(), "urls": urls, "msg": "Restarting profile with hide.me…"})
+        r.update({"phase": "relaunch", "t": self.now(), "urls": urls, "msg": "Loading hide.me…"})
         self.log(p, f"restart with hide.me (it has no internet anyway); reopening {len(urls)} tab(s): {urls[0]}")
         self.ctl.stop_profile(p)
 

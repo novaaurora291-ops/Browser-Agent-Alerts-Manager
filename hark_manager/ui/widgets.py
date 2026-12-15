@@ -298,12 +298,18 @@ class IconLabel(QLabel):
 
 
 class VpnBadge(QFrame):
-    """One badge for a profile's VPN, read by its own bridge: 'VPN on · US' (green) / 'VPN off' / 'VPN unknown'."""
+    """One badge for a profile's VPN, read by its own bridge: 'VPN on · US' (green) / 'VPN off' / 'VPN unknown'.
+    v1.0.37: the badge has ONE fixed width (the width of 'VPN on · US (hide.me)'); a longer text ends in '…' and the full
+    text is the first line of the tooltip. So the header (Open card, list row, Multi-View tile) never grows, shrinks
+    or shifts when the VPN state changes."""
     STYLES = {"on": ("#EAF8D2", "#1F7A1F", "#1F7A1F"), "off": ("#F0F2F4", "#2B3036", "#2B3036"),
               "unknown": ("#F0F2F4", "#2B3036", "#5B616B"), "noinet": ("#FDE8E8", "#B42318", "#B42318"),
               # v1.0.36 VPN fallback: running (amber) / failed (red)
               "fbrun": ("#FFF4DB", "#8A5300", "#B26A00"), "fbfail": ("#FDE8E8", "#B42318", "#B42318")}
-    NOINET_TIP = "Browsec says connected, but nothing loads through its server. Reconnect Browsec or change its country."
+    NOINET_TIP = "Browsec says connected, but nothing loads through its server."
+    WIDTH_TEXT = "VPN on · US (hide.me)"        # v1.0.37: the badge text area is always exactly this wide
+    WIDTH_ALSO = ("Reconnecting Browsec…", "Fallback VPN failed")   # ...or the widest of these (each fix step fits uncut)
+    REFRESH_HINT = "Press ↻ to check again (it fixes the VPN automatically if needed)."
 
     # v1.0.34: what each short reason means (tooltip)
     WHY = {"Proxy not answering": "A VPN proxy is set in this profile, but the IP check through it got no answer (VPN server slow or not connected).",
@@ -324,23 +330,44 @@ class VpnBadge(QFrame):
         h.setSpacing(5)
         self.ic = QLabel()
         self.tx = QLabel()
+        self.tx.setTextFormat(Qt.PlainText)
+        self.tx.setWordWrap(False)
         self.sz = size
+        from PySide6.QtGui import QFont, QFontMetrics
+        f = QFont(self.tx.font())
+        f.setPixelSize(size)
+        f.setWeight(QFont.DemiBold)
+        self._fm = QFontMetrics(f)
+        self.text_w = max(self._fm.horizontalAdvance(t) for t in (self.WIDTH_TEXT,) + self.WIDTH_ALSO) + 4
+        self.tx.setFixedWidth(self.text_w)
+        self.ic.setFixedSize(size + 4, size + 4)
         h.addWidget(self.ic)
         h.addWidget(self.tx)
         self.state = None
-        self.listeners = []                   # v1.0.35: called with (state, info) on every change (Reconnect VPN button)
+        self.full_text = ""
+        self.listeners = []                   # called with (state, info) on every change
         self.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
         self.set_state("unknown", "")
 
-    def set_checking(self, on):
-        """v1.0.34: while its refresh icon re-checks the VPN the badge says so; the answer replaces it."""
+    def text(self):
+        """The badge's full text (the label shows it elided to the fixed width)."""
+        return self.full_text
+
+    def _set_text(self, text):
+        self.full_text = text
+        shown = self._fm.elidedText(text, Qt.ElideRight, self.text_w - 2)
+        self.tx.setText(shown)
+        return shown != text
+
+    def set_checking(self, on, text="VPN checking…"):
+        """v1.0.34: while its refresh icon checks the VPN the badge says so; the answer replaces it."""
         self._checking = bool(on)
         if on:
             self.state = None
             self.setStyleSheet(f"QFrame#vpnBadge{{background:#F0F2F4;border-radius:12px;}}"
                                f"QLabel{{color:#2B3036;font-size:{self.sz}px;font-weight:600;background:transparent;}}")
-            self.tx.setText("VPN checking…")
-            self.setToolTip("Re-checking this profile's VPN (read-only)")
+            self._set_text(text)
+            self.setToolTip("Checking this profile's VPN (a real page load; fixes it automatically if needed)")
         else:
             self.set_state(*getattr(self, "_last", ("unknown", "", "")))
 
@@ -349,8 +376,8 @@ class VpnBadge(QFrame):
             self._last = (state, info, who)           # shown when the check ends
             return
         text = {"on": f"VPN on · {info}" if info else "VPN on", "off": "VPN off",
-                "noinet": "VPN connected but no internet",
-                "fbrun": f"VPN · {info}" if info else "VPN · switching…",
+                "noinet": "VPN · No internet",
+                "fbrun": info or "Switching VPN…",           # v1.0.37: the step alone (the shield says VPN)
                 "fbfail": "Fallback VPN failed"}.get(state, f"VPN ? · {info}" if info else "VPN unknown")
         bg, fg, icol = self.STYLES.get(state, self.STYLES["unknown"])
         if (state, text) != self.state:
@@ -359,19 +386,21 @@ class VpnBadge(QFrame):
                                f"QLabel{{color:{fg};font-size:{self.sz}px;font-weight:600;background:transparent;}}")
             from .style import is_dark, adapt_color
             self.ic.setPixmap(icons.pixmap("shield", self.sz + 2, adapt_color(icol, "text") if is_dark() else icol))
-            self.tx.setText(text)
+            self._set_text(text)
         self._last = (state, info, who)
         fb1 = state == "on" and "hide.me" in (info or "")
         tip = {"on": (f"Fallback VPN hide.me connected · {info.replace('(hide.me)', '').strip() or 'country ?'} "
-                      "(Browsec had no internet). 'Back to Browsec' switches back.") if fb1 else
-               f"Browsec connected · public IP country {info} (is profile se verify kiya)" if info else
-               "Connected, country check blocked: pages load through the VPN in this profile, but the IP-country services did not answer. Press ↻ to re-check (read-only).",
-               "noinet": self.NOINET_TIP + " Press ↻ to re-check (read-only).",
-               "off": "Is profile mein koi VPN proxy on nahi (confirmed)",
-               "fbrun": f"Automatic VPN fallback running in this profile: {info}",
+                      "(Browsec had no internet). Press ↻ to try Browsec again: if Browsec works it stays on Browsec, "
+                      "else hide.me comes back.") if fb1 else
+               f"Browsec connected · public IP country {info} (checked from this profile)" if info else
+               "Connected, country check blocked: pages load through the VPN in this profile, but the IP-country services did not answer. " + self.REFRESH_HINT,
+               "noinet": self.NOINET_TIP + " " + self.REFRESH_HINT,
+               "off": "No VPN proxy is on in this profile (confirmed)",
+               "fbrun": f"Automatic VPN fix running in this profile: {info}",
                "fbfail": f"{info}: Browsec had no internet and the fallback VPN (hide.me) did not fix it. Browsec is back on. "
-                         "See the Manager log ('vpn fallback'). The next automatic try is after 10 minutes; 'Use fallback VPN' tries now."}.get(state, f"VPN status not verified: {info}. {self.WHY.get(info, '')} Press ↻ to re-check (read-only).".replace("  ", " "))
-        self.setToolTip(tip)
+                         "See the Manager log ('vpn fallback'). The next automatic try is after 10 minutes; press ↻ to try now."}.get(
+            state, f"VPN status not verified: {info}. {self.WHY.get(info, '')} {self.REFRESH_HINT}".replace("  ", " "))
+        self.setToolTip(text + "\n" + tip)
         self.setAccessibleName(f"VPN badge {who}: {text}".strip())
         for f in list(getattr(self, "listeners", [])):
             try:
@@ -403,10 +432,14 @@ def clear_layout_widgets(lay):
 
 
 class VpnRefreshButton(QPushButton):
-    """v1.0.34: the small refresh icon next to a VPN badge. A click asks THIS profile's bridge for one fresh,
-    read-only VPN look (Controller.vpn_refresh), spins while it waits and puts the answer on the badge (at most 60 s;
-    no answer -> the badge shows what the Manager knows). Never toggles or changes the VPN itself."""
-    TIMEOUT = 60.0      # v1.0.35: the check now tries a real page in the profile first, then the worker
+    """The small refresh icon next to a VPN badge; v1.0.37: the ONLY VPN control in the header. A click runs the same
+    logic as the automatic watcher, now (Controller.vpn_refresh -> Fallback.start_check): a fresh VPN look + a real
+    internet test; no internet -> Browsec reconnect once, then hide.me (Settings > VPN > Auto fallback VPN; the
+    10-minute limit does not apply to a click). On hide.me a click first tries Browsec again (stays on Browsec when it
+    works, else back to hide.me). The icon spins until the run is over; the badge shows each step."""
+    TIMEOUT = 60.0          # a read-only look (browser / bridge not reachable)
+    RUN_TIMEOUT = 900.0     # a whole fix run (test, reconnect, hide.me, a profile restart) ends long before this
+    TIP = "Check VPN (auto-fixes if needed)"
 
     def __init__(self, ctl, profile, badge, size=14):
         super().__init__()
@@ -417,11 +450,11 @@ class VpnRefreshButton(QPushButton):
         self.setFlat(True)
         self.setStyleSheet("QPushButton#vpnRefresh{border:0;background:transparent;border-radius:6px;}"
                            "QPushButton#vpnRefresh:hover{background:#EAF8D2;}")
-        self.setToolTip("Re-check this profile's VPN now (read-only)")
-        self.setAccessibleName("Refresh VPN status")
+        self.setToolTip(self.TIP)
+        self.setAccessibleName("Check VPN")
         self.t0 = 0.0
         self.angle = 0
-        self.checks = 0                      # test hook: fresh looks this button asked for
+        self.checks = 0                      # test hook: clicks that started (or joined) a check
         self._t = None                       # the spinner timer, made on the first click only (most buttons never spin)
         self._paint()
         self.clicked.connect(self.refresh)
@@ -449,176 +482,38 @@ class VpnRefreshButton(QPushButton):
         self.checks += 1
         self.badge.set_checking(True)
         self.setEnabled(False)
+        self.setToolTip("Checking the VPN… (fixes it automatically if needed)")
         if self._t is None:
             self._t = QTimer(self)
             self._t.setInterval(60)
             self._t.timeout.connect(self._tick)
         self._t.start()
 
-    def _tick(self):
+    def _done(self, p):
         import time as _time
+        f = getattr(self.ctl, "vpn_refresh_done", None)
+        if f is not None:
+            return f(p, self.t0, self.TIMEOUT) or _time.time() - self.t0 > self.RUN_TIMEOUT
+        return self.ctl.vpn_answered(p, self.t0) or _time.time() - self.t0 > self.TIMEOUT
+
+    def _tick(self):
         p = self.profile()
         self.angle = (self.angle + 30) % 360
         self._paint()
-        if p is None or self.ctl.vpn_answered(p, self.t0) or _time.time() - self.t0 > self.TIMEOUT:
+        if p is None or self._done(p):
             self._t.stop()
             self.angle = 0
             self._paint()
             self.setEnabled(True)
+            self.setToolTip(self.TIP)
             self.badge.set_checking(False)
             if p is not None:
                 self.badge.set_state(*self.ctl.vpn(p), who=p.name)
-
-
-class VpnReconnectButton(QPushButton):
-    """v1.0.35 "Reconnect VPN" next to the VPN badge, shown ONLY while the badge says "VPN connected but no internet" or
-    VPN ? (a check that got no answer through the proxy). Manual only: a click asks "Reconnect Browsec in this
-    profile?" and, on Yes, THIS profile's bridge turns its VPN extension (Browsec) off and on again (it reconnects to
-    its last location with a fresh session) and re-checks; the answer lands on the badge. Never automatic."""
-    TIMEOUT = 75.0
-    SHOW_WHY = {"Proxy not answering", "No Hark tab to check", "Not verified", "Check timed out", "Check failed"}
-    QUESTION = "Reconnect Browsec in this profile?"
-
-    def __init__(self, ctl, profile, badge, size=13):
-        super().__init__("Reconnect VPN")
-        self.ctl, self._prof, self.badge = ctl, profile, badge
-        self.setObjectName("vpnReconnect")
-        self.setCursor(Qt.PointingHandCursor)
-        self.setStyleSheet(f"QPushButton#vpnReconnect{{border:1px solid #F3B5B0;background:#FFF5F4;color:#B42318;border-radius:11px;"
-                           f"padding:2px 10px;font-size:{size - 1}px;font-weight:600;}}"
-                           "QPushButton#vpnReconnect:hover{background:#FDE8E8;}QPushButton#vpnReconnect:disabled{color:#8A9099;}")
-        self.setToolTip("Turn Browsec off and on again in this profile (it reconnects to its last location), then re-check the VPN. Asks first.")
-        self.setAccessibleName("Reconnect VPN")
-        self.t0 = 0.0
-        self.asks = 0                          # test hook: reconnects this button sent
-        self.confirm = None                    # test hook: callable() -> bool instead of the dialog
-        self._t = None
-        self.hide()
-        badge.listeners.append(self.on_badge)
-        self.on_badge(*(getattr(badge, "_last", ("unknown", ""))[:2]))
-        self.clicked.connect(self.reconnect)
-
-    def profile(self):
-        return self._prof() if callable(self._prof) else self._prof
-
-    def busy(self):
-        return self._t is not None and self._t.isActive()
-
-    def wanted(self, state, info):
-        return state in ("noinet", "fbfail") or (state == "unknown" and info in self.SHOW_WHY)
-
-    def on_badge(self, state, info):
-        if self.busy():
             return
-        self.setVisible(self.wanted(state, info))
-
-    def ask(self):
-        if self.confirm is not None:
-            return bool(self.confirm())
-        from PySide6.QtWidgets import QMessageBox
-        p = self.profile()
-        r = QMessageBox.question(self, "Reconnect VPN", self.QUESTION + (f"\n\n{p.name}: " if p is not None else "\n\n")
-                                 + "Browsec will be turned off and on again in this profile only (it reconnects to its last location), "
-                                 "then the VPN is re-checked. Other profiles are not touched.",
-                                 QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
-        return r == QMessageBox.Yes
-
-    def reconnect(self):
-        p = self.profile()
-        if p is None or self.busy() or not self.ask():
-            return
-        self.t0 = self.ctl.vpn_reconnect(p)
-        self.asks += 1
-        self.badge.set_checking(True)
-        self.badge.tx.setText("VPN reconnecting…")
-        self.setEnabled(False)
-        self.setText("Reconnecting…")
-        if self._t is None:
-            self._t = QTimer(self)
-            self._t.setInterval(250)
-            self._t.timeout.connect(self._tick)
-        self._t.start()
-
-    def _tick(self):
-        import time as _time
-        p = self.profile()
-        if p is None or self.ctl.vpn_answered(p, self.t0) or _time.time() - self.t0 > self.TIMEOUT:
-            self._t.stop()
-            self.setEnabled(True)
-            self.setText("Reconnect VPN")
+        # a fix step is running (reconnect, hide.me, back to Browsec): the badge shows that step instead of "checking"
+        step = getattr(self.ctl, "vpn_fix_step", None)
+        if step is not None and getattr(self.badge, "_checking", False) and step(p):
             self.badge.set_checking(False)
-            if p is not None:
-                self.badge.set_state(*self.ctl.vpn(p), who=p.name)
-                rc = self.ctl.vpn_reconnect_result(p, self.t0)
-                if rc and not rc.get("ok"):
-                    self.setToolTip(f"Last reconnect did not run: {rc.get('err') or 'no answer'}. Turn Browsec off and on in its own menu.")
-
-
-class VpnFallbackButton(QPushButton):
-    """v1.0.36 next to "Reconnect VPN": "Use fallback VPN" (shown with Reconnect VPN: no internet / VPN ? / fallback
-    failed) switches THIS profile to hide.me now (Browsec off; a restart of the profile when hide.me is not loaded
-    yet); "Back to Browsec" (shown while hide.me holds the proxy) turns hide.me off and Browsec on. Asks first."""
-
-    def __init__(self, ctl, profile, badge, size=13):
-        super().__init__("Use fallback VPN")
-        self.ctl, self._prof, self.badge = ctl, profile, badge
-        self.setObjectName("vpnFallback")
-        self.setCursor(Qt.PointingHandCursor)
-        self.setStyleSheet(f"QPushButton#vpnFallback{{border:1px solid #E7C580;background:#FFF9EC;color:#8A5300;border-radius:11px;"
-                           f"padding:2px 10px;font-size:{size - 1}px;font-weight:600;}}"
-                           "QPushButton#vpnFallback:hover{background:#FFF0CC;}QPushButton#vpnFallback:disabled{color:#8A9099;}")
-        self.mode = ""
-        self.asks = 0                          # test hook: actions this button started
-        self.confirm = None                    # test hook: callable() -> bool instead of the dialog
-        self.hide()
-        badge.listeners.append(self.on_badge)
-        self.on_badge(*(getattr(badge, "_last", ("unknown", ""))[:2]))
-        self.clicked.connect(self.act)
-
-    def profile(self):
-        return self._prof() if callable(self._prof) else self._prof
-
-    def on_badge(self, state, info):
-        p = self.profile()
-        one = state == "on" and "hide.me" in (info or "")
-        if not one and p is not None:
-            try:
-                one = self.ctl.vpn_holder(p) == "hide.me" and state not in ("fbrun",)
-            except Exception:
-                pass
-        if one:
-            self.mode = "back"
-        elif state in ("noinet", "fbfail") or (state == "unknown" and info in VpnReconnectButton.SHOW_WHY):
-            self.mode = "use"
-        else:
-            self.mode = ""
-        self.setText({"back": "Back to Browsec", "use": "Use fallback VPN"}.get(self.mode, "Use fallback VPN"))
-        self.setToolTip({"back": "Turn hide.me off and Browsec on again in this profile, then re-check. Asks first.",
-                         "use": "Switch this profile to hide.me now (Browsec off). Asks first."}.get(self.mode, ""))
-        self.setAccessibleName(self.text())
-        self.setVisible(bool(self.mode))
-
-    def ask(self):
-        if self.confirm is not None:
-            return bool(self.confirm())
-        from PySide6.QtWidgets import QMessageBox
-        p = self.profile()
-        who = f"\n\n{p.name}: " if p is not None else "\n\n"
-        if self.mode == "back":
-            q = "Back to Browsec in this profile?" + who + "hide.me is turned off and Browsec on again, then the VPN is re-checked."
-        else:
-            q = ("Use the fallback VPN (hide.me) in this profile?" + who + "Browsec is turned off and hide.me is turned on and "
-                 "connected. If hide.me is not loaded in this profile yet, the profile restarts once (its tabs reopen).")
-        r = QMessageBox.question(self, self.text(), q, QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
-        return r == QMessageBox.Yes
-
-    def act(self):
-        p = self.profile()
-        if p is None or not self.mode or not self.ask():
-            return
-        ok = self.ctl.vpn_back_to_browsec(p) if self.mode == "back" else self.ctl.vpn_use_fallback(p)
-        if ok:
-            self.asks += 1
             self.badge.set_state(*self.ctl.vpn(p), who=p.name)
 
 

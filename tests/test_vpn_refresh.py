@@ -1,11 +1,17 @@
-"""v1.0.34 VPN badge refresh icon (offscreen Qt, no browser, no network): a click asks ONE fresh read-only VPN look of
-THAT profile only (exactly one vpn_check command to its bridge, none to any other profile), the badge shows
-"VPN checking..." with the icon spinning, and the answer (None/unknown -> on . US) lands on the badge; no answer ->
-back to what the Manager knows after the timeout; a second click while it waits asks nothing more. The icon sits next
-to the badge on the Open-tab card, the list row and the Live Multi-View tile header.
+"""VPN badge refresh icon (offscreen Qt, no browser, no network). v1.0.37: the icon is the ONLY VPN control in the
+header and runs the same logic as the automatic watcher (Controller.vpn_refresh -> Fallback.start_check):
+  - a click asks a fresh look + ONE real internet test for THAT profile only (none for any other profile), the badge
+    says "VPN checking…" and the icon spins; a second click while it runs sends nothing more; the answer lands on the
+    badge (None/unknown -> on . US)
+  - a profile whose bridge is not reachable gets one read-only look; no answer -> the known state after the timeout
+  - a click on "no internet": test fails -> Browsec reconnect (amber step on the badge, icon still spinning) -> test
+    ok -> "VPN on . FR", icon stops
+  - the icon sits next to the badge on the Open-tab card, the list row and the Live Multi-View tile header; no
+    Reconnect VPN / Use fallback VPN / Back to Browsec buttons anywhere
 usage: python tests/test_vpn_refresh.py [code_root]"""
 import os
 import sys
+import tempfile
 import time
 
 ROOT = sys.argv[1] if len(sys.argv) > 1 else os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -15,11 +21,13 @@ try:
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 except Exception:
     pass
-from PySide6.QtWidgets import QApplication, QWidget, QHBoxLayout   # noqa: E402
+from PySide6.QtWidgets import QApplication   # noqa: E402
 app = QApplication.instance() or QApplication([])
-from hark_manager import core                 # noqa: E402
+from hark_manager import core, config, vpn_fallback as vf   # noqa: E402
 from hark_manager.bridge import Bridge        # noqa: E402
-from hark_manager.ui.widgets import VpnBadge, VpnRefreshButton, VpnReconnectButton   # noqa: E402
+from hark_manager.ui import widgets as W      # noqa: E402
+from hark_manager.ui.widgets import VpnBadge, VpnRefreshButton   # noqa: E402
+config.TOOL_DIR = tempfile.mkdtemp(prefix="hbm_vpnref_")
 
 R = []
 
@@ -34,16 +42,27 @@ class P:
         self.tag, self.directory, self.name, self.managed, self.email = tag, "dir_" + tag, "Cent " + tag[-1], True, ""
 
 
+class Settings(dict):
+    def __getitem__(self, k):
+        return self.get(k, config.DEFAULTS.get(k))
+
+    def save(self):
+        pass
+
+
 class Ctl:
-    """The real Controller VPN methods on a small stand-in (no Qt object, no browsers)."""
+    """The real Controller VPN methods + the real Fallback on a small stand-in (no Qt object, no browsers)."""
     vpn = core.Controller.vpn
     vpn_base = core.Controller.vpn_base          # v1.0.36: vpn() = vpn_base() + the fallback states
     vpn_raw = core.Controller.vpn_raw
     vpn_holder = core.Controller.vpn_holder
     vpn_check = core.Controller.vpn_check
     vpn_refresh = core.Controller.vpn_refresh
+    vpn_refresh_done = core.Controller.vpn_refresh_done
+    vpn_fix_step = core.Controller.vpn_fix_step
     vpn_answered = core.Controller.vpn_answered
     bridge_key = core.Controller.bridge_key
+    bridge_seen = core.Controller.bridge_seen
     fresh_unknown = core.Controller.fresh_unknown
     vpn_reconnect = core.Controller.vpn_reconnect
     vpn_reconnect_result = core.Controller.vpn_reconnect_result
@@ -52,6 +71,21 @@ class Ctl:
         self.bridge = Bridge()
         self.state, self.windows, self.embedded = {}, {}, {}
         self.fr = None
+        self.settings = Settings()
+        self.profiles = []
+        self.vpnfb = vf.Fallback(self)
+
+    def changed_soon(self):
+        pass
+
+    def is_working(self, p):
+        return False
+
+    def profile(self, d):
+        return next((p for p in self.profiles if p.directory == d), None)
+
+    def vpn_alert(self, d, text):
+        pass
 
 
 def pump(s):
@@ -68,12 +102,18 @@ def answer(ctl, p, country):
     st.update(vpn={"state": "on", "country": country, "lvl": "controlled_by_other_extensions", "mode": "pac_script"}, vpn_t=now, vpn_fresh_t=now, t=now)
 
 
+def types(ctl, key):
+    return [c["type"] for c in ctl.bridge.commands.get(key, [])]
+
+
 ctl = Ctl()
 a, b = P("cent001"), P("cent002")
+ctl.profiles = [a, b]
 for p in (a, b):
     ctl.windows[p.directory] = [(1, "w", "", False)]
     # a stale look: the last VPN report is old -> the badge shows unknown (the user's "None")
     ctl.state[p.directory] = {"t": time.time(), "vpn": {"state": "unknown", "why": "ip check failed"}, "vpn_t": time.time() - 200}
+ctl.state[b.directory]["t"] = time.time() - 300          # B's bridge is not reachable
 try:
     st0 = ctl.vpn(a)
 except Exception as e:
@@ -85,45 +125,49 @@ btn = VpnRefreshButton(ctl, lambda: a, badge, 13)
 badge_b = VpnBadge(13)
 btn_b = VpnRefreshButton(ctl, lambda: b, badge_b, 13)
 btn.show()
-check("refresh icon: tooltip + accessible name say it re-checks the VPN (read-only)",
-      "read-only" in btn.toolTip() and btn.accessibleName() == "Refresh VPN status", (btn.toolTip(), btn.accessibleName()))
-check("badge before: unknown WITH its reason on the badge + tooltip ('VPN ? · Extension not connected')", badge.tx.text() == "VPN ? · Extension not connected"
-      and "Extension not connected" in badge.toolTip() and "re-check" in badge.toolTip(), (badge.tx.text(), badge.toolTip()))
+check("refresh icon: tooltip 'Check VPN (auto-fixes if needed)', accessible name 'Check VPN'",
+      btn.toolTip() == "Check VPN (auto-fixes if needed)" and btn.accessibleName() == "Check VPN", (btn.toolTip(), btn.accessibleName()))
+check("badge before: unknown WITH its reason on the badge + tooltip ('VPN ? · Extension not connected')", badge.text() == "VPN ? · Extension not connected"
+      and "Extension not connected" in badge.toolTip() and "check again" in badge.toolTip(), (badge.text(), badge.toolTip()))
 btn.click()
 pump(0.15)
-cmds = dict(ctl.bridge.commands)
-check("click -> exactly ONE vpn_check, for profile A only (none for B)",
-      [c["type"] for c in cmds.get("cent001", [])] == ["vpn_check"] and not cmds.get("cent002"), cmds)
+check("click -> a fresh look + ONE real internet test, for profile A only (none for B)",
+      types(ctl, "cent001") == ["vpn_check", "vpn_nettest"] and not ctl.bridge.commands.get("cent002"), dict(ctl.bridge.commands))
 check("while waiting: 'VPN checking…' on the badge, icon disabled + spinning", badge.tx.text() == "VPN checking…" and not btn.isEnabled() and btn.busy() and btn.angle != 0,
       (badge.tx.text(), btn.isEnabled(), btn.busy(), btn.angle))
 btn.click()
 pump(0.1)
-check("a second click while waiting asks nothing more", len(ctl.bridge.commands.get("cent001", [])) == 1 and btn.checks == 1, ctl.bridge.commands)
+check("a second click while waiting asks nothing more", len(ctl.bridge.commands.get("cent001", [])) == 2 and btn.checks == 1, ctl.bridge.commands)
+check("a click on the badge's own check while it runs (another icon / auto) joins it: 'busy', nothing sent",
+      ctl.vpnfb.start_check(a) == "busy" and len(ctl.bridge.commands.get("cent001", [])) == 2)
 badge.set_state("unknown", "periodic refresh", who=a.name)       # a periodic UI refresh during the check does not flash
 check("a periodic refresh during the check keeps 'VPN checking…'", badge.tx.text() == "VPN checking…", badge.tx.text())
 answer(ctl, a, "US")
+ctl.vpnfb.on_job(a, {"type": "vpn_nettest", "ok": True, "tries": [{"via": "hark tab", "net": True}]})
 pump(0.3)
-check("fresh answer -> badge 'VPN on · US', spinner stopped, icon enabled again", badge.tx.text() == "VPN on · US" and btn.isEnabled() and not btn.busy(),
-      (badge.tx.text(), btn.isEnabled(), btn.busy()))
+check("fresh answer + internet test ok -> badge 'VPN on · US', spinner stopped, icon enabled again, nothing else sent",
+      badge.tx.text() == "VPN on · US" and btn.isEnabled() and not btn.busy() and types(ctl, "cent001") == ["vpn_check", "vpn_nettest"],
+      (badge.tx.text(), btn.isEnabled(), btn.busy(), types(ctl, "cent001")))
 check("profile B untouched (still unknown, no command)", ctl.vpn(b)[0] == "unknown" and not ctl.bridge.commands.get("cent002"), ctl.vpn(b))
-# no answer: back to what the Manager knows after the timeout
+# B: its bridge is not reachable -> one read-only look; no answer -> what the Manager knows after the timeout
 btn_b.TIMEOUT = 0.5
 btn_b.click()
 pump(0.9)
-check("no answer -> after the timeout the badge shows the known state again (unknown), icon enabled",
-      badge_b.tx.text() == "VPN ? · Extension not connected" and btn_b.isEnabled() and not btn_b.busy() and len(ctl.bridge.commands.get("cent002", [])) == 1,
-      (badge_b.tx.text(), btn_b.isEnabled(), ctl.bridge.commands.get("cent002")))
+check("bridge not reachable -> ONE read-only look; no answer -> after the timeout the known state again, icon enabled",
+      badge_b.text() == "VPN ? · Extension not connected" and btn_b.isEnabled() and not btn_b.busy() and types(ctl, "cent002") == ["vpn_check"],
+      (badge_b.text(), btn_b.isEnabled(), ctl.bridge.commands.get("cent002")))
+ctl.state[b.directory]["t"] = time.time()
 # reasons from the bridge
 ctl.state[b.directory].update(vpn={"state": "unknown", "why": "ip check failed"}, vpn_t=time.time())
 badge_b.set_state(*ctl.vpn(b), who=b.name)
-check("bridge 'ip check failed' -> 'VPN ? · Proxy not answering' with the explanation in the tooltip", badge_b.tx.text() == "VPN ? · Proxy not answering"
+check("bridge 'ip check failed' -> 'VPN ? · Proxy not answering' with the explanation in the tooltip", badge_b.text() == "VPN ? · Proxy not answering"
       and "no answer" in badge_b.toolTip(), (badge_b.tx.text(), badge_b.toolTip()))
 # v1.0.35: the page-context look's answers
 ctl.state[b.directory].update(vpn={"state": "noinet", "why": "no internet through vpn", "pac_country": "NL"}, vpn_t=time.time())
 badge_b.set_state(*ctl.vpn(b), who=b.name)
-check("v1.0.35 bridge 'noinet' -> red 'VPN connected but no internet' + the Browsec tooltip (never 'VPN on')",
-      ctl.vpn(b) == ("noinet", "No internet") and badge_b.tx.text() == "VPN connected but no internet"
-      and "Browsec says connected, but nothing loads through its server. Reconnect Browsec or change its country." in badge_b.toolTip()
+check("bridge 'noinet' -> red 'VPN · No internet' (v1.0.37 shorter text) + the Browsec tooltip (never 'VPN on')",
+      ctl.vpn(b) == ("noinet", "No internet") and badge_b.text() == "VPN · No internet"
+      and "Browsec says connected, but nothing loads through its server." in badge_b.toolTip() and "Press ↻" in badge_b.toolTip()
       and "#B42318" in badge_b.styleSheet(), (ctl.vpn(b), badge_b.tx.text(), badge_b.toolTip()))
 ctl.state[b.directory].update(vpn={"state": "on", "country": "", "why": "country check blocked"}, vpn_t=time.time())
 badge_b.set_state(*ctl.vpn(b), who=b.name)
@@ -136,59 +180,43 @@ check("v1.0.35 country from the VPN's proxy setup -> 'VPN on · NL'", badge_b.tx
 ctl.state[b.directory].update(vpn={"state": "unknown", "why": "no page check"}, vpn_t=time.time())
 badge_b.set_state(*ctl.vpn(b), who=b.name)
 check("v1.0.35 no hark.com tab to test page traffic -> 'VPN ? · No Hark tab to check' with how to fix it",
-      badge_b.tx.text() == "VPN ? · No Hark tab to check" and "Open Hark in this profile" in badge_b.toolTip(), (badge_b.tx.text(), badge_b.toolTip()))
+      badge_b.text() == "VPN ? · No Hark tab to check" and "Open Hark in this profile" in badge_b.toolTip(), (badge_b.tx.text(), badge_b.toolTip()))
 ctl.state[b.directory].update(vpn={"state": "off"}, vpn_t=time.time())
 check("v1.0.35 VPN off stays 'off'", ctl.vpn(b) == ("off", ""), ctl.vpn(b))
 ctl.windows.pop(b.directory)
 check("browser not running -> 'Browser closed'", ctl.vpn(b) == ("unknown", "Browser closed"), ctl.vpn(b))
 ctl.windows[b.directory] = [(1, "w", "", False)]
-# ---------- v1.0.35 Reconnect VPN (manual, asks first) ----------
+# ---------- v1.0.37 a click on "no internet": the automatic fix runs from the icon ----------
 c = P("cent003")
+ctl.profiles.append(c)
 ctl.windows[c.directory] = [(1, "w", "", False)]
-ctl.state[c.directory] = {"t": time.time(), "vpn": {"state": "on", "country": "NL"}, "vpn_t": time.time()}
+ctl.state[c.directory] = {"t": time.time(), "vpn": {"state": "noinet", "why": "no internet through vpn", "ext": "Browsec VPN"}, "vpn_t": time.time()}
 badge_c = VpnBadge(13)
-rcb = VpnReconnectButton(ctl, lambda: c, badge_c, 13)
-rcb_win = QWidget(); lay = QHBoxLayout(rcb_win); lay.addWidget(badge_c); lay.addWidget(rcb); rcb_win.show(); pump(0.05)
 badge_c.set_state(*ctl.vpn(c), who=c.name)
-check("Reconnect VPN hidden while the VPN is on", not rcb.isVisible(), rcb.isVisible())
-badge_c.set_state("off", "", who=c.name)
-check("Reconnect VPN hidden while the VPN is off", not rcb.isVisible())
-badge_c.set_state("unknown", "Browser closed", who=c.name)
-check("Reconnect VPN hidden when the browser is closed (nothing to reconnect)", not rcb.isVisible())
-ctl.state[c.directory].update(vpn={"state": "noinet", "why": "no internet through vpn"}, vpn_t=time.time())
-badge_c.set_state(*ctl.vpn(c), who=c.name)
-check("Reconnect VPN SHOWN on 'VPN connected but no internet'", rcb.isVisible() and rcb.text() == "Reconnect VPN", rcb.isVisible())
-badge_c.set_state("unknown", "Proxy not answering", who=c.name)
-check("Reconnect VPN SHOWN on 'VPN ? · Proxy not answering'", rcb.isVisible())
-check("its question is exactly 'Reconnect Browsec in this profile?'", VpnReconnectButton.QUESTION == "Reconnect Browsec in this profile?")
-n0 = {k: list(v) for k, v in ctl.bridge.commands.items()}
-rcb.confirm = lambda: False
-rcb.click(); pump(0.1)
-check("user says No -> nothing is sent, nothing toggled", {k: list(v) for k, v in ctl.bridge.commands.items()} == n0 and rcb.asks == 0, ctl.bridge.commands)
-rcb.confirm = lambda: True
-rcb.click(); pump(0.1)
-check("user says Yes -> exactly ONE vpn_reconnect, for THIS profile only", [x["type"] for x in ctl.bridge.commands.get("cent003", [])] == ["vpn_reconnect"]
-      and all(x["type"] != "vpn_reconnect" for k, q in ctl.bridge.commands.items() if k != "cent003" for x in q) and rcb.asks == 1, ctl.bridge.commands)
-check("while it runs: badge 'VPN reconnecting…', button disabled 'Reconnecting…'", badge_c.tx.text() == "VPN reconnecting…" and not rcb.isEnabled() and rcb.text() == "Reconnecting…",
-      (badge_c.tx.text(), rcb.isEnabled(), rcb.text()))
-rcb.click(); pump(0.1)
-check("a second click while it runs sends nothing more", len(ctl.bridge.commands.get("cent003", [])) == 1)
+ic = VpnRefreshButton(ctl, lambda: c, badge_c, 13)
+ic.show()
+ic.click(); pump(0.1)
+check("click on 'VPN · No internet' -> fresh look + internet test for THIS profile", types(ctl, "cent003") == ["vpn_check", "vpn_nettest"], types(ctl, "cent003"))
+ctl.vpnfb.on_job(c, {"type": "vpn_nettest", "ok": False, "tries": [{"via": "hark tab", "net": False}]})
+pump(0.2)
+check("test fails -> Browsec reconnect sent; the badge shows the step (amber 'Reconnecting Browsec…'), icon still spinning",
+      types(ctl, "cent003")[-1] == "vpn_reconnect" and badge_c.text() == "Reconnecting Browsec…" and ic.busy(), (types(ctl, "cent003"), badge_c.text()))
 now = time.time()
-ctl.state[c.directory].update(vpn={"state": "on", "country": "FR", "via": "page"}, vpn_t=now, vpn_fresh_t=now, vpn_reconnect={"ok": True, "name": "Browsec", "proxy_back": True}, vpn_reconnect_t=now)
-pump(0.5)
-check("bridge answers (Browsec back, look on) -> badge 'VPN on · FR', Reconnect hidden again", badge_c.tx.text() == "VPN on · FR" and not rcb.isVisible() and rcb.isEnabled(),
-      (badge_c.tx.text(), rcb.isVisible()))
-check("reconnect result readable for that request", (ctl.vpn_reconnect_result(c, rcb.t0) or {}).get("ok") is True, ctl.vpn_reconnect_result(c, rcb.t0))
-# placement: next to the badge on the Open card, the list row and the Multi-View tile header
-src = {f: open(os.path.join(ROOT, "hark_manager", "ui", f), encoding="utf-8").read() for f in ("pages.py", "multiview.py")}
+ctl.state[c.directory].update(vpn={"state": "on", "country": "FR", "via": "page", "ext": "Browsec VPN"}, vpn_t=now, vpn_fresh_t=now,
+                              vpn_reconnect={"ok": True, "name": "Browsec", "proxy_back": True}, vpn_reconnect_t=now + 0.01)
+ctl.vpnfb.tick()
+check("reconnect answered -> internet test again", types(ctl, "cent003")[-1] == "vpn_nettest", types(ctl, "cent003"))
+ctl.vpnfb.on_job(c, {"type": "vpn_nettest", "ok": True})
+pump(0.3)
+check("Browsec reconnect fixed it -> 'VPN on · FR', icon stops, no hide.me", badge_c.text() == "VPN on · FR" and not ic.busy() and ic.isEnabled()
+      and "vpn_fallback" not in types(ctl, "cent003"), (badge_c.text(), ic.busy(), types(ctl, "cent003")))
+# placement: next to the badge on the Open card, the list row and the Multi-View tile header; no other VPN buttons
+src = {f: open(os.path.join(ROOT, "hark_manager", "ui", f), encoding="utf-8").read() for f in ("pages.py", "multiview.py", "widgets.py")}
 check("the refresh icon is placed right after the VPN badge on the Open card + row (pages) and the tile header (multiview)",
       src["pages.py"].count("VpnRefreshButton(page.ctl, lambda: self.p, self.vpn, 13)") == 2
       and "VpnRefreshButton(mv.ctl, lambda: mv.ctl.profile(self.dir), self.vpn, 14)" in src["multiview.py"])
-check("v1.0.35 Reconnect VPN sits next to the badge on the Open card + row (pages) and the Multi-View tile header",
-      src["pages.py"].count("VpnReconnectButton(page.ctl, lambda: self.p, self.vpn, 13)") == 2
-      and "VpnReconnectButton(mv.ctl, lambda: mv.ctl.profile(self.dir), self.vpn, 14)" in src["multiview.py"])
-check("the refresh only ever queues vpn_check; the ONLY VPN-changing command is the confirmed vpn_reconnect (once, cent003)",
-      all(x["type"] == "vpn_check" for k, q in ctl.bridge.commands.items() if k != "cent003" for x in q)
-      and [x["type"] for x in ctl.bridge.commands.get("cent003", [])] == ["vpn_reconnect"])
+check("v1.0.37 no Reconnect VPN / Use fallback VPN / Back to Browsec buttons in the header (pages, multiview, widgets)",
+      not hasattr(W, "VpnReconnectButton") and not hasattr(W, "VpnFallbackButton")
+      and all("VpnReconnectButton" not in t and "VpnFallbackButton" not in t for t in src.values()))
 print(f"SUMMARY {sum(R)}/{len(R)} PASS")
 sys.exit(0 if all(R) else 1)
