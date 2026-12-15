@@ -1,22 +1,23 @@
 r"""v1.0.36 automatic VPN fallback: when Browsec says "connected" but a profile has no internet, switch THAT profile to
-"Urban VPN Proxy" (Chrome Web Store id eppiocemhmnlbhjplcgkofciiegomcon), and back on request.
+"Free VPN for Chrome & Ad blocker - Planet VPN" (Chrome Web Store id hipncndjamdcmphkgngojegjblibadbe), and back on request.
 
 Why this way (tested on Cent 5.3, see tests/vpn_fallback_e2e.py):
 - Install: no extension may script the Web Store page or press its native "Add extension" dialog, and the Manager's
   profiles run without remote debugging. So the Manager downloads the store CRX once (clients2.google.com update
-  service), unpacks it to TOOL_DIR\vpn_fallback\urbanvpn with the store public key as manifest "key" (the unpacked copy
+  service), unpacks it to TOOL_DIR\vpn_fallback\planetvpn with the store public key as manifest "key" (the unpacked copy
   keeps the store id) and adds that folder to the profile's --load-extension list next to the bridge = one relaunch.
-- Connect: Chrome lets no extension script or debug another extension's pages, and Urban VPN has no external API. Our
+- Connect: Chrome lets no extension script or debug another extension's pages, and Planet VPN has no external API. Our
   copy of its popup page gets one extra script (hbm_auto.js): opened as a tab with ?hbm_auto=1 by the bridge it walks the
   first-run screens and presses Connect, and writes its progress into the tab title for the bridge to read.
-Security note shown in Settings: Urban VPN was reported (Koi Security, Dec 2025) to collect AI chat text. The user
-asked for this fallback knowing that.
+Planet VPN free plan: no sign-up, no data cap, free locations US (New York, Portland), UK, France, Netherlands, Germany.
+Tested on the test PC (Dec 2026): it connects without any registration, sets fixed_servers (*.freeconnect.link:9251)
+and pages leave through the chosen country (NL, DE, US seen). The user picked it.
 
 The steps for one profile (auto: Settings > VPN > Auto fallback VPN, default ON):
   bad VPN badge (no internet / VPN ?) for >= 20 s -> real internet test (2 tries, ~10 s apart) -> still failing:
-  Reconnect Browsec once -> test -> still failing: Urban VPN in (relaunch when it is not loaded yet; never while a Hark
-  reply streams), Browsec off, Urban VPN on + connected (Browsec's country when Urban VPN offers it) -> test ->
-  "VPN on . XX (Urban VPN)" or red "Fallback VPN failed" + notification (and Browsec back on).
+  Reconnect Browsec once -> test -> still failing: Planet VPN in (relaunch when it is not loaded yet; never while a Hark
+  reply streams), Browsec off, Planet VPN on + connected (Browsec's country when Planet VPN offers it) -> test ->
+  "VPN on . XX (Planet VPN)" or red "Fallback VPN failed" + notification (and Browsec back on).
   At most ONE attempt per profile per 10 minutes; every step is logged ("vpn fallback <tag>: ...")."""
 import base64
 import hashlib
@@ -33,18 +34,17 @@ import zipfile
 from . import config
 from .config import log
 
-URBAN_ID = "eppiocemhmnlbhjplcgkofciiegomcon"
-URBAN_NAME = "Urban VPN"
+PLANET_ID = "hipncndjamdcmphkgngojegjblibadbe"
+PLANET_NAME = "Planet VPN"
 CRX_URL = ("https://clients2.google.com/service/update2/crx?response=redirect&prodversion={ver}"
-           "&acceptformat=crx2,crx3&x=id%3D" + URBAN_ID + "%26uc")
-PATCH_VER = "1"                      # bump when hbm_auto.js changes: the unpacked copy is patched again
+           "&acceptformat=crx2,crx3&x=id%3D" + PLANET_ID + "%26uc")
+PATCH_VER = "2"                      # bump when hbm_auto.js changes: the unpacked copy is patched again
 COOLDOWN = 600                       # one fallback attempt per profile per 10 minutes
 BAD_FOR = 20                         # a bad badge must last this long before the internet test (no blips)
 OK_QUIET = 180                       # after a test said "internet works": no new test for 3 minutes
 JOB_TIMEOUT = {"vpn_nettest": 75, "vpn_fallback": 150, "vpn_back": 60}
 RELAUNCH_WAIT = 120
 STREAM_WAIT = 600                    # wait at most this long for a streaming Hark reply before giving up this round
-WARNING = "Urban VPN was reported (Koi Security, Dec 2025) to collect AI chat text."
 # badge reasons that mean "a VPN proxy is set but nothing was verified through it" (the bridge can act on these)
 BAD_UNKNOWN = {"Proxy not answering", "Not verified", "No Hark tab to check", "Check failed"}
 
@@ -54,7 +54,7 @@ def tool_dir():
 
 
 def ext_dir():
-    return os.path.join(tool_dir(), "urbanvpn")
+    return os.path.join(tool_dir(), "planetvpn")
 
 
 # ---------------- package: download + unpack + patch ----------------
@@ -100,9 +100,9 @@ def unpack_crx(data, out):
         raise ValueError(f"CRX version {ver}")
     hdr, z = data[12:12 + hl], data[12 + hl:]
     keys = [w for f, v in _fields(hdr) if f in (2, 3) for g, w in _fields(v) if g == 1]
-    pub = next((k for k in keys if crx_id(k) == URBAN_ID), None)
+    pub = next((k for k in keys if crx_id(k) == PLANET_ID), None)
     if not pub:
-        raise ValueError("CRX is not signed by Urban VPN's store key")
+        raise ValueError("CRX is not signed by Planet VPN's store key")
     tmp = out + ".new"
     shutil.rmtree(tmp, ignore_errors=True)
     zipfile.ZipFile(io.BytesIO(z)).extractall(tmp)
@@ -121,7 +121,7 @@ def unpack_crx(data, out):
 
 
 def _patch(d):
-    pop = os.path.join(d, "popup", "index.html")
+    pop = os.path.join(d, "popup.html")
     with open(pop, encoding="utf-8") as f:
         html = f.read()
     tag = '<script src="./hbm_auto.js"></script>'
@@ -129,7 +129,7 @@ def _patch(d):
         html = html.replace("</body>", tag + "\n</body>") if "</body>" in html else html + tag
         with open(pop, "w", encoding="utf-8") as f:
             f.write(html)
-    with open(os.path.join(d, "popup", "hbm_auto.js"), "w", encoding="utf-8") as f:
+    with open(os.path.join(d, "hbm_auto.js"), "w", encoding="utf-8") as f:
         f.write(HBM_AUTO_JS)
     with open(os.path.join(d, ".hbm_patch"), "w") as f:
         f.write(PATCH_VER)
@@ -140,18 +140,18 @@ def package_ready(d=None):
     try:
         with open(os.path.join(d, ".hbm_patch")) as f:
             ok = f.read().strip() == PATCH_VER
-        return ok and os.path.isfile(os.path.join(d, "manifest.json")) and os.path.isfile(os.path.join(d, "popup", "hbm_auto.js"))
+        return ok and os.path.isfile(os.path.join(d, "manifest.json")) and os.path.isfile(os.path.join(d, "hbm_auto.js"))
     except OSError:
         return False
 
 
 def ensure_package(fetch=None, chromium="131.0.0.0"):
-    """The unpacked, patched Urban VPN folder (downloaded once). Returns (dir, error)."""
+    """The unpacked, patched Planet VPN folder (downloaded once). Returns (dir, error)."""
     d = ext_dir()
     if package_ready(d):
         return d, ""
     os.makedirs(tool_dir(), exist_ok=True)
-    crx = os.path.join(tool_dir(), "urbanvpn.crx")
+    crx = os.path.join(tool_dir(), "planetvpn.crx")
     try:
         data = b""
         if os.path.isfile(crx):
@@ -159,7 +159,7 @@ def ensure_package(fetch=None, chromium="131.0.0.0"):
         if not data.startswith(b"Cr24"):
             data = (fetch or _fetch)(CRX_URL.format(ver=chromium))
             if not data.startswith(b"Cr24"):
-                return "", "the Chrome Web Store did not send the Urban VPN package"
+                return "", "the Chrome Web Store did not send the Planet VPN package"
             with open(crx, "wb") as f:
                 f.write(data)
         try:
@@ -170,12 +170,12 @@ def ensure_package(fetch=None, chromium="131.0.0.0"):
                 os.remove(crx)
             except OSError:
                 pass
-            return "", f"Urban VPN package broken ({e}); it is downloaded again next time"
-        log(f"vpn fallback: Urban VPN {v} unpacked to {d} (store id kept, Hark auto-connect page added)")
+            return "", f"Planet VPN package broken ({e}); it is downloaded again next time"
+        log(f"vpn fallback: Planet VPN {v} unpacked to {d} (store id kept, Hark auto-connect page added)")
         return d, ""
     except Exception as e:
-        log(f"vpn fallback: Urban VPN package failed: {e}")
-        return "", f"Urban VPN package: {e}"
+        log(f"vpn fallback: Planet VPN package failed: {e}")
+        return "", f"Planet VPN package: {e}"
 
 
 def _fetch(url):
@@ -212,7 +212,7 @@ class Fallback:
             pass
 
     def active(self, p):
-        """This profile should load Urban VPN (it was switched to it and not back yet)."""
+        """This profile should load Planet VPN (it was switched to it and not back yet)."""
         return bool(self.rec(p).get("active")) and package_ready()
 
     def launch_dirs(self, p, bridge_dir):
@@ -248,7 +248,7 @@ class Fallback:
 
     # ----- entry points -----
     def start_manual(self, p):
-        """The user's "Use fallback VPN": straight to Urban VPN (no test, no Browsec reconnect, no 10-min wait)."""
+        """The user's "Use fallback VPN": straight to Planet VPN (no test, no Browsec reconnect, no 10-min wait)."""
         if self.busy(p):
             return False
         self.log(p, "manual: Use fallback VPN pressed")
@@ -293,12 +293,12 @@ class Fallback:
             if not self.ctl.is_working(p):
                 self._relaunch(p)
             elif now - r.get("t", now) > STREAM_WAIT:
-                self._fail(p, "a Hark reply kept streaming; Urban VPN was not loaded (needs a restart of this profile)")
+                self._fail(p, "a Hark reply kept streaming; Planet VPN was not loaded (needs a restart of this profile)")
             return
         if ph == "relaunch_wait":
             st = self.ctl.state.get(p.directory) or {}
             if st.get("t", 0) > r.get("t", now) + 3 and self.ctl.bridge_seen(p, 30):
-                self.log(p, "profile back with Urban VPN loaded")
+                self.log(p, "profile back with Planet VPN loaded")
                 self._fallback(p, relaunched=True)
             elif now - r.get("t", now) > RELAUNCH_WAIT:
                 self._fail(p, "profile did not come back after the restart")
@@ -308,7 +308,7 @@ class Fallback:
                 if self.pkg["dir"]:
                     self._fallback(p)
                 else:
-                    self._fail(p, self.pkg["err"] or "Urban VPN could not be downloaded")
+                    self._fail(p, self.pkg["err"] or "Planet VPN could not be downloaded")
             return
         if ph not in ("idle", "on", "failed"):
             return
@@ -366,8 +366,8 @@ class Fallback:
                 else:
                     self.save_rec(p, last_attempt=now)
                     holder = (self.ctl.vpn_raw(p) or {}).get("ext") or ""
-                    if holder == URBAN_NAME:
-                        self.log(p, "the profile already uses Urban VPN: reconnecting it")
+                    if holder == PLANET_NAME:
+                        self.log(p, "the profile already uses Planet VPN: reconnecting it")
                         self._fallback(p)
                     else:
                         r.update({"phase": "reconnect", "rc_t": self.ctl.vpn_reconnect(p), "msg": "Reconnecting Browsec…"})
@@ -377,17 +377,17 @@ class Fallback:
                     r.update({"phase": "idle", "ok_at": now, "bad_since": 0})
                     self.log(p, "Browsec reconnect fixed it: no fallback")
                 else:
-                    self.log(p, "step 2: still no internet after the Browsec reconnect -> Urban VPN")
+                    self.log(p, "step 2: still no internet after the Browsec reconnect -> Planet VPN")
                     self._fallback(p)
             elif ph == "fallback_test":
                 if ok:
                     v = self.ctl.vpn_raw(p) or {}
                     r.update({"phase": "on", "msg": "", "bad_since": 0, "ok_at": now})
                     self.save_rec(p, active=True, on_at=now)
-                    self.log(p, f"DONE: internet back through Urban VPN ({v.get('country') or r.get('country') or '?'})")
+                    self.log(p, f"DONE: internet back through Planet VPN ({v.get('country') or r.get('country') or '?'})")
                 else:
-                    self.log(p, "Urban VPN connected but the internet test still fails")
-                    self._fail(p, "Urban VPN connected but nothing loads")
+                    self.log(p, "Planet VPN connected but the internet test still fails")
+                    self._fail(p, "Planet VPN connected but nothing loads")
             self.ctl.changed_soon()
             return
         if typ == "vpn_fallback":
@@ -397,11 +397,11 @@ class Fallback:
                 self._install(p)
                 return
             if ok:
-                r.update({"phase": "fallback_test", "country": res.get("country", ""), "msg": "Testing Urban VPN…"})
-                self.log(p, f"Urban VPN connected ({res.get('country') or '?'}{', wanted ' + res['wanted'] if res.get('wanted') and res.get('wanted') != res.get('country') else ''}): internet test")
+                r.update({"phase": "fallback_test", "country": res.get("country", ""), "msg": "Testing Planet VPN…"})
+                self.log(p, f"Planet VPN connected ({res.get('country') or '?'}{', wanted ' + res['wanted'] if res.get('wanted') and res.get('wanted') != res.get('country') else ''}): internet test")
                 self._job(p, "vpn_nettest", tries=2)
             else:
-                self._fail(p, f"Urban VPN: {res.get('err') or res.get('state') or 'did not connect'}", back=True)
+                self._fail(p, f"Planet VPN: {res.get('err') or res.get('state') or 'did not connect'}", back=True)
             return
         if typ == "vpn_back":
             self.log(p, f"back to Browsec: {res}")
@@ -424,15 +424,15 @@ class Fallback:
         if not package_ready():
             if not self.pkg["busy"]:
                 self._get_package()
-            r.update({"phase": "package", "msg": "Getting Urban VPN…"})
-            self.log(p, "getting the Urban VPN package (download once)")
+            r.update({"phase": "package", "msg": "Getting Planet VPN…"})
+            self.log(p, "getting the Planet VPN package (download once)")
             return
         v = self.ctl.vpn_raw(p) or {}
         cc = (v.get("country") or v.get("pac_country") or self.rec(p).get("country") or "").upper()
-        if (v.get("ext") or "") != URBAN_NAME and len(cc) == 2:
+        if (v.get("ext") or "") != PLANET_NAME and len(cc) == 2:
             self.save_rec(p, country=cc)
-        r.update({"phase": "fallback", "msg": "Connecting Urban VPN…", "relaunched": relaunched or r.get("relaunched", False)})
-        self.log(p, f"step 3: Browsec off, Urban VPN on + connect (country {cc or 'any'})")
+        r.update({"phase": "fallback", "msg": "Connecting Planet VPN…", "relaunched": relaunched or r.get("relaunched", False)})
+        self.log(p, f"step 3: Browsec off, Planet VPN on + connect (country {cc or 'any'})")
         self._job(p, "vpn_fallback", country=cc if len(cc) == 2 else "")
         self.ctl.changed_soon()
 
@@ -441,15 +441,15 @@ class Fallback:
         self.save_rec(p, active=True)
         if self.ctl.is_working(p):
             r.update({"phase": "wait_idle", "t": self.now(), "msg": "Waiting for the Hark reply…"})
-            self.log(p, "Urban VPN not loaded yet; a Hark reply is streaming: waiting before the restart")
+            self.log(p, "Planet VPN not loaded yet; a Hark reply is streaming: waiting before the restart")
             return
         self._relaunch(p)
 
     def _relaunch(self, p):
         r = self.fb[p.directory]
         urls = self.ctl.tab_urls(p.directory) or ["https://hark.com/chat"]
-        r.update({"phase": "relaunch", "t": self.now(), "urls": urls, "msg": "Restarting profile with Urban VPN…"})
-        self.log(p, f"restart with Urban VPN (it has no internet anyway); reopening {len(urls)} tab(s): {urls[0]}")
+        r.update({"phase": "relaunch", "t": self.now(), "urls": urls, "msg": "Restarting profile with Planet VPN…"})
+        self.log(p, f"restart with Planet VPN (it has no internet anyway); reopening {len(urls)} tab(s): {urls[0]}")
         self.ctl.stop_profile(p)
 
     def on_stop_done(self, d, ok, msg):
@@ -466,7 +466,7 @@ class Fallback:
             return
         r.update({"phase": "relaunch_wait", "t": self.now(), "relaunched": True})
         self.ctl.open_in(p, urls[0], extra=urls[1:])
-        self.log(p, "restart: launched with the bridge + Urban VPN")
+        self.log(p, "restart: launched with the bridge + Planet VPN")
 
     def _get_package(self):
         self.pkg.update(busy=True, dir="", err="")
@@ -490,7 +490,7 @@ class Fallback:
         except Exception:
             pass
         if back:
-            # leave the profile as it was: Urban VPN off, Browsec on again
+            # leave the profile as it was: Planet VPN off, Browsec on again
             r["phase"] = "failed_back"
             self.log(p, "putting Browsec back on")
             self.save_rec(p, active=False)
@@ -498,106 +498,116 @@ class Fallback:
         self.ctl.changed_soon()
 
 
-HBM_AUTO_JS = r"""// Hark Browser Manager (v1.0.36): added by the Manager to ITS OWN unpacked copy of "Urban VPN Proxy".
+HBM_AUTO_JS = r"""// Hark Browser Manager (v1.0.36): added by the Manager to ITS OWN unpacked copy of "Planet VPN" (Free VPN for Chrome).
 // Does nothing unless this popup page was opened as a tab with ?hbm_auto=1 (the Manager's VPN fallback, through the
-// profile's Hark Bridge). Then it walks Urban VPN's first-run screens and presses Connect - the same clicks a person
-// would make - and writes its progress into the tab title ("HBM:<state>:<detail>") for the bridge to read.
-// Choices: the optional "Advanced Protection & Data Usage" consent is DECLINED; the "Welcome to Urban VPN" consent is
-// accepted only when Urban VPN cannot be used without it; "Disable other extension" is NEVER pressed (it turns off every
-// extension with the proxy permission, the Hark Bridge too) - the bridge turns Browsec off itself; upgrade/premium
-// offers are closed, never bought.
+// profile's Hark Bridge). Then it does what a person would do in the popup - and writes its progress into the tab
+// title ("HBM:<state>:<detail>") for the bridge to read:
+//   privacy screen: UNTICK every optional data box, then "Agree and Continue";
+//   Premium offers / short ads: closed or skipped (never "Get Premium" / "Log in");
+//   location: the free location of the wanted country (US, UK, France, Netherlands, Germany), else USA New York;
+//   connect, and report "connected" once Planet VPN shows Protected and holds the proxy.
+// "Disable other extensions" is NEVER pressed (it would turn off every extension that can set a proxy, the Hark
+// Bridge too) - the bridge turns Browsec off itself before it opens this page.
 (function () {
   const q = new URLSearchParams(location.search);
   if (q.get("hbm_auto") !== "1") return;
-  const want = (q.get("cc") || "").toUpperCase();
-  let wantName = "";
-  try { if (want) wantName = new Intl.DisplayNames(["en"], { type: "region" }).of(want) || ""; } catch (e) {}
+  const FREE = { US: /^USA New York - Free$/i, GB: /^United Kingdom - Free$/i, UK: /^United Kingdom - Free$/i, FR: /^France - Free$/i,
+                 NL: /^Netherlands - Free$/i, DE: /^Germany - Free$/i };
+  const CODE = [[/^USA/i, "US"], [/^United Kingdom/i, "GB"], [/^France/i, "FR"], [/^Netherlands/i, "NL"], [/^Germany/i, "DE"]];
+  let want = (q.get("cc") || "").toUpperCase();
+  const asked = want;
+  if (!FREE[want]) want = "US";                       // not a free Planet VPN country: US
   const t0 = Date.now(), LIMIT = 95000;
-  const st = { retries: 0, retryAt: 0, declined: 0, plays: 0, playAt: 0, ccTried: false, ccAt: 0, lastScreen: "", intAt: 0, intReload: 0 };
+  const st = { picks: 0, pickAt: 0, connects: 0, connectAt: 0, agreed: 0, closed: 0, lastScreen: "" };
   const say = (s, d) => { document.title = "HBM:" + s + (d ? ":" + d : ""); };
-  const vis = el => { if (!el) return false; const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
+  const shown = el => {
+    if (!el) return false;
+    for (let a = el, i = 0; a && i < 12; a = a.parentElement, i++) {
+      const cs = getComputedStyle(a);
+      if (cs.display === "none" || cs.visibility === "hidden" || parseFloat(cs.opacity) === 0) return false;
+    }
+    const r = el.getBoundingClientRect();
+    return r.width > 0 && r.height > 0 && r.bottom > 0 && r.right > 0 && r.top < innerHeight + 2000;
+  };
   const txt = el => String((el && (el.innerText || el.textContent)) || "").trim();
-  const btns = () => Array.from(document.querySelectorAll("button, [role=button], .base-button, a")).filter(vis);
-  const btn = rx => btns().find(b => rx.test(txt(b)));
-  const click = el => { el.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, view: window })); };
+  const all = sel => Array.from(document.querySelectorAll(sel)).filter(shown);
+  const find = (sel, rx) => all(sel).find(e => rx.test(txt(e)));
+  const codeOf = name => { for (const [rx, c] of CODE) if (rx.test(name)) return c; return ""; };
   async function proxyOn() {
     try { const p = await chrome.proxy.settings.get({ incognito: false }); return (p.value || {}).mode === "fixed_servers" && /this_extension/.test(p.levelOfControl || ""); } catch (e) { return false; }
   }
-  function currentName() {
-    const w = document.querySelector(".main-page__location-selector-wrapper, .location-selector-wrapper, .location-view");
-    const n = w && (w.querySelector(".location-view__name") || w);
-    return txt(n).split("\n")[0].trim();
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+  // the location shown at the top of the main screen ("Netherlands - Free")
+  function current() {
+    const m = txt(document.body).match(/^([^\n]*? - (Free|Premium))\s*\n/);
+    return m ? m[1].trim() : "";
+  }
+  function closeOffers() {
+    // a Premium offer / ad over the popup: Skip / No thanks / Close / an X button inside a fixed overlay
+    const skip = find("button, a, [role=button]", /^(Skip( ad)?|No,? thanks|Not now|Maybe later|Close|Continue (for|with) free|Continue free|Later)$/i);
+    if (skip) { skip.click(); return "skip " + txt(skip); }
+    for (const ov of all("div")) {
+      const cs = getComputedStyle(ov);
+      if (!(cs.position === "fixed" || cs.position === "absolute")) continue;
+      const r = ov.getBoundingClientRect();
+      if (r.width < innerWidth * 0.8 || r.height < innerHeight * 0.6) continue;
+      if (!/premium|offer|discount|% off|trial|upgrade|\bad\b|advert/i.test(txt(ov).slice(0, 600))) continue;
+      if (/Available locations/i.test(txt(ov))) continue;        // that is the main screen itself
+      const x = Array.from(ov.querySelectorAll("button, [role=button]")).filter(shown)
+        .find(b => !txt(b) || /close|×|✕/i.test((b.getAttribute("aria-label") || "") + txt(b)));
+      if (x) { x.click(); return "closed offer"; }
+    }
+    return "";
   }
   async function tick() {
     if (Date.now() - t0 > LIMIT) { say("fail", "timeout on " + (st.lastScreen || "start")); return; }
     const body = txt(document.body);
+    // privacy / consent screen: untick the optional boxes, agree
+    // (Planet VPN keeps its privacy layer in the page after Agree: handle it at most twice, then go on)
+    const agree = st.agreed < 2 ? find("button", /^Agree and Continue$/i) : null;
+    if (agree) {
+      st.lastScreen = "privacy";
+      let n = 0;
+      for (const cb of Array.from(document.querySelectorAll("input[type=checkbox]"))) if (cb.checked && !cb.disabled) { cb.click(); n++; }
+      if (n) { say("privacy", "unticked " + n); await sleep(400); }
+      st.agreed++; say("privacy", "agreed (optional data off)" + (st.agreed > 1 ? " " + st.agreed : "")); agree.click();
+      return setTimeout(safe, 1500);
+    }
+    const c = closeOffers();
+    if (c) { st.closed++; st.lastScreen = "offer"; say("offer", c); return setTimeout(safe, 1000); }
+    const connectBtn = find("button", /^Connect to VPN$/i), disc = find("button", /^Disconnect$/i), cancel = find("button", /^Cancel$/i);
+    if (!connectBtn && !disc && !cancel) { st.lastScreen = "loading"; say("wait", "screen"); return setTimeout(safe, 800); }
+    st.lastScreen = "main";
+    const cur = current();
+    const protectedNow = /\bProtected\b/.test(body.replace(/Not Protected/g, ""));
+    if (disc && protectedNow && await proxyOn()) {
+      const cc = codeOf(cur);
+      if (cc && cc !== want && FREE[want] && st.picks < 2) {
+        // connected, but not to the wanted country: switch once (Planet VPN reconnects on a location click)
+        const item = find("div, li, button, a", FREE[want]);
+        if (item) { st.picks++; say("country", "switch to " + want); item.click(); return setTimeout(safe, 2500); }
+      }
+      say("connected", (cc || "") + "|" + cur + (asked && asked !== cc ? " (asked " + asked + ")" : ""));
+      return;
+    }
+    if (cancel) { say("connecting", cur); return setTimeout(safe, 800); }
     const now = Date.now();
-    if (document.querySelector(".interruption-page") || /being interrupted/i.test(body)) {
-      st.lastScreen = "interrupted";
-      if (!st.intAt) st.intAt = now;
-      // the bridge turns Browsec off before opening this page; give Urban VPN a moment, reload once, never press its button
-      if (now - st.intAt > 6000 && !st.intReload) { st.intReload = 1; say("wait", "interrupted, reload"); location.reload(); return; }
-      if (now - st.intAt > 20000) { say("fail", "interrupted by another proxy extension"); return; }
-      say("wait", "interrupted by another proxy extension");
-      return setTimeout(tick, 800);
+    // the wanted free location: one click on it connects
+    if (codeOf(cur) !== want && st.picks < 2 && now - st.pickAt > 8000) {
+      const items = all("div, li, button, a").filter(e => FREE[want].test(txt(e)));
+      const item = items[items.length - 1];
+      if (item) { st.picks++; st.pickAt = now; say("country", want + " pick " + st.picks); item.click(); return setTimeout(safe, 2000); }
     }
-    if (document.querySelector(".country-restricted-page")) { say("fail", "Urban VPN is restricted in this country"); return; }
-    if (/Registration error/i.test(body) || (document.querySelector(".init-page__error-container") && btn(/^(Retry|Reset)$/i))) {
-      st.lastScreen = "init error";
-      const b = btn(/^(Retry|Reset)$/i);
-      if (st.retries >= 4) { say("fail", "registration error (Urban VPN server busy / rate limit)"); return; }
-      if (b && now - st.retryAt > 7000) { st.retries++; st.retryAt = now; say("init_retry", String(st.retries)); click(b); }
-      return setTimeout(tick, 800);
+    if (connectBtn && now - st.connectAt > 9000 && st.connects < 3) {
+      st.connects++; st.connectAt = now; say("connect", "press " + st.connects + " " + cur); connectBtn.click();
+    } else if (st.connects >= 3 && now - st.connectAt > 15000) {
+      say("fail", "Planet VPN did not connect after 3 tries" + (/blocking access to proxy settings/i.test(body) ? " (it says another extension holds the proxy)" : ""));
+      return;
     }
-    if (document.querySelector(".permissions-page")) { say("fail", "Urban VPN asks for site access (permissions page)"); return; }
-    const dec = btn(/^Decline$/i), acc = btn(/^Accept$/i);
-    if (dec || acc) {
-      st.lastScreen = "consent";
-      const main = /Welcome to Urban VPN/i.test(body);
-      if (dec && !(main && st.declined >= 1)) { st.declined++; say("consent", "declined" + (main ? " welcome" : " data usage")); click(dec); }
-      else if (acc) { say("consent", "accepted welcome terms"); click(acc); }
-      return setTimeout(tick, 1300);
-    }
-    // premium / rate-us / notices: close, never upgrade
-    const notice = btn(/^(Got it|Ok|Close|No,? thanks|Maybe later|Not now|Skip)$/i);
-    if (notice && !document.querySelector(".play-button")) { st.lastScreen = "notice"; click(notice); return setTimeout(tick, 800); }
-    if (/Connecting to extension|Initializing/i.test(body) && !document.querySelector(".play-button")) { st.lastScreen = "init"; say("init"); return setTimeout(tick, 800); }
-    const play = document.querySelector("button.play-button");
-    if (play) {
-      st.lastScreen = "main";
-      const playing = play.classList.contains("play-button--playing"), loading = play.classList.contains("play-button--loading");
-      if (playing && !loading && await proxyOn()) {
-        const nm = currentName();
-        say("connected", (want && wantName && nm.toLowerCase().includes(wantName.toLowerCase()) ? want : "") + "|" + nm);
-        return;
-      }
-      if (loading || /Connecting/i.test(txt(document.querySelector(".connection-state__status-text")))) { say("connecting"); return setTimeout(tick, 800); }
-      // the wanted country first (only while not connected, once): search box, first free match
-      if (want && wantName && !st.ccTried && !currentName().toLowerCase().includes(wantName.toLowerCase())) {
-        st.ccTried = true; st.ccAt = now;
-        const inp = document.querySelector("input.location-selector-input__native");
-        const opener = document.querySelector(".main-page__location-selector-wrapper .location-view, .main-page__location-selector-wrapper");
-        if (!inp && opener) { click(opener); await new Promise(r => setTimeout(r, 900)); }
-        const box = document.querySelector("input.location-selector-input__native");
-        if (box) {
-          box.value = wantName; box.dispatchEvent(new Event("input", { bubbles: true }));
-          await new Promise(r => setTimeout(r, 900));
-          const opt = Array.from(document.querySelectorAll(".selector-option")).filter(vis)
-            .find(o => !o.classList.contains("selector-option--not-available") && txt(o).toLowerCase().includes(wantName.toLowerCase()));
-          if (opt) { say("country", want); click(opt); return setTimeout(tick, 1500); }
-          say("country", want + " not free, default");
-          box.value = ""; box.dispatchEvent(new Event("input", { bubbles: true }));
-          document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
-        }
-        return setTimeout(tick, 900);
-      }
-      if (!playing && now - st.playAt > 9000 && st.plays < 3) { st.plays++; st.playAt = now; say("connect", "press " + st.plays); click(play); }
-      return setTimeout(tick, 900);
-    }
-    say("wait", "screen");
-    setTimeout(tick, 900);
+    return setTimeout(safe, 900);
   }
+  const safe = () => tick().catch(e => { say("wait", "error " + String(e && e.message || e).slice(0, 60)); setTimeout(safe, 1500); });
   say("start", want);
-  setTimeout(tick, 1200);
+  setTimeout(safe, 1200);
 })();
 """

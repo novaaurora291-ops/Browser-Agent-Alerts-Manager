@@ -361,15 +361,15 @@ class VpnBadge(QFrame):
             self.ic.setPixmap(icons.pixmap("shield", self.sz + 2, adapt_color(icol, "text") if is_dark() else icol))
             self.tx.setText(text)
         self._last = (state, info, who)
-        fb1 = state == "on" and "Urban VPN" in (info or "")
-        tip = {"on": (f"Fallback VPN Urban VPN connected · {info.replace('(Urban VPN)', '').strip() or 'country ?'}. "
-                      "Urban VPN was reported (Koi Security, Dec 2025) to collect AI chat text. 'Back to Browsec' switches back.") if fb1 else
+        fb1 = state == "on" and "Planet VPN" in (info or "")
+        tip = {"on": (f"Fallback VPN Planet VPN connected · {info.replace('(Planet VPN)', '').strip() or 'country ?'} "
+                      "(Browsec had no internet). 'Back to Browsec' switches back.") if fb1 else
                f"Browsec connected · public IP country {info} (is profile se verify kiya)" if info else
                "Connected, country check blocked: pages load through the VPN in this profile, but the IP-country services did not answer. Press ↻ to re-check (read-only).",
                "noinet": self.NOINET_TIP + " Press ↻ to re-check (read-only).",
                "off": "Is profile mein koi VPN proxy on nahi (confirmed)",
                "fbrun": f"Automatic VPN fallback running in this profile: {info}",
-               "fbfail": f"{info}: Browsec had no internet and the fallback VPN (Urban VPN) did not fix it. Browsec is back on. "
+               "fbfail": f"{info}: Browsec had no internet and the fallback VPN (Planet VPN) did not fix it. Browsec is back on. "
                          "See the Manager log ('vpn fallback'). The next automatic try is after 10 minutes; 'Use fallback VPN' tries now."}.get(state, f"VPN status not verified: {info}. {self.WHY.get(info, '')} Press ↻ to re-check (read-only).".replace("  ", " "))
         self.setToolTip(tip)
         self.setAccessibleName(f"VPN badge {who}: {text}".strip())
@@ -556,9 +556,8 @@ class VpnReconnectButton(QPushButton):
 
 class VpnFallbackButton(QPushButton):
     """v1.0.36 next to "Reconnect VPN": "Use fallback VPN" (shown with Reconnect VPN: no internet / VPN ? / fallback
-    failed) switches THIS profile to Urban VPN now (Browsec off; a restart of the profile when Urban VPN is not loaded
-    yet); "Back to Browsec" (shown while Urban VPN holds the proxy) turns Urban VPN off and Browsec on. Asks first."""
-    WARN = "Urban VPN was reported (Koi Security, Dec 2025) to collect AI chat text."
+    failed) switches THIS profile to Planet VPN now (Browsec off; a restart of the profile when Planet VPN is not loaded
+    yet); "Back to Browsec" (shown while Planet VPN holds the proxy) turns Planet VPN off and Browsec on. Asks first."""
 
     def __init__(self, ctl, profile, badge, size=13):
         super().__init__("Use fallback VPN")
@@ -581,10 +580,10 @@ class VpnFallbackButton(QPushButton):
 
     def on_badge(self, state, info):
         p = self.profile()
-        one = state == "on" and "Urban VPN" in (info or "")
+        one = state == "on" and "Planet VPN" in (info or "")
         if not one and p is not None:
             try:
-                one = self.ctl.vpn_holder(p) == "Urban VPN" and state not in ("fbrun",)
+                one = self.ctl.vpn_holder(p) == "Planet VPN" and state not in ("fbrun",)
             except Exception:
                 pass
         if one:
@@ -594,8 +593,8 @@ class VpnFallbackButton(QPushButton):
         else:
             self.mode = ""
         self.setText({"back": "Back to Browsec", "use": "Use fallback VPN"}.get(self.mode, "Use fallback VPN"))
-        self.setToolTip({"back": "Turn Urban VPN off and Browsec on again in this profile, then re-check. Asks first.",
-                         "use": "Switch this profile to Urban VPN now (Browsec off). " + self.WARN + " Asks first."}.get(self.mode, ""))
+        self.setToolTip({"back": "Turn Planet VPN off and Browsec on again in this profile, then re-check. Asks first.",
+                         "use": "Switch this profile to Planet VPN now (Browsec off). Asks first."}.get(self.mode, ""))
         self.setAccessibleName(self.text())
         self.setVisible(bool(self.mode))
 
@@ -606,10 +605,10 @@ class VpnFallbackButton(QPushButton):
         p = self.profile()
         who = f"\n\n{p.name}: " if p is not None else "\n\n"
         if self.mode == "back":
-            q = "Back to Browsec in this profile?" + who + "Urban VPN is turned off and Browsec on again, then the VPN is re-checked."
+            q = "Back to Browsec in this profile?" + who + "Planet VPN is turned off and Browsec on again, then the VPN is re-checked."
         else:
-            q = ("Use the fallback VPN (Urban VPN) in this profile?" + who + "Browsec is turned off and Urban VPN is turned on and "
-                 "connected. If Urban VPN is not loaded in this profile yet, the profile restarts once (its tabs reopen).\n\n" + self.WARN)
+            q = ("Use the fallback VPN (Planet VPN) in this profile?" + who + "Browsec is turned off and Planet VPN is turned on and "
+                 "connected. If Planet VPN is not loaded in this profile yet, the profile restarts once (its tabs reopen).")
         r = QMessageBox.question(self, self.text(), q, QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
         return r == QMessageBox.Yes
 

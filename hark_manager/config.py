@@ -71,8 +71,8 @@ DEFAULTS = {
     "phone_link_type": "quick",   # v1.0.29: "quick" (cloudflared, link changes on restart) / "ngrok" (fixed link, static domain)
     "ngrok_domain": "",           # v1.0.29: the ngrok static domain (dashboard.ngrok.com > Domains); the authtoken is in Credential Manager
     "update_check": True,         # v1.0.29: check GitHub for a newer version every 30 min (PC + phone notice)
-    "vpn_auto_fallback": True,    # v1.0.36 Settings > VPN: Browsec has no internet -> reconnect once, then Urban VPN (his request: ON)
-    "vpn_fallback": {},           # v1.0.36 per profile tag: {active: loads Urban VPN, last_attempt, country}
+    "vpn_auto_fallback": True,    # v1.0.36 Settings > VPN: Browsec has no internet -> reconnect once, then Planet VPN (his request: ON)
+    "vpn_fallback": {},           # v1.0.36 per profile tag: {active: loads Planet VPN, last_attempt, country}
     "update_mode": "auto",        # v1.0.31: "auto" (source run: sync + restart, EXE run: rebuild) / "source" (sync + restart, never build)
 }
 

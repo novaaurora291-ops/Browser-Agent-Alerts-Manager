@@ -204,7 +204,7 @@ class Controller(QObject):
         self.t_dispatch.start()
         self.t_snap = QTimer(self, timeout=self._write_snapshot, interval=4000)
         self.t_snap.start()
-        # v1.0.36 VPN fallback (Urban VPN) watcher: every 5 s, per profile, never more than one attempt per 10 min
+        # v1.0.36 VPN fallback (Planet VPN) watcher: every 5 s, per profile, never more than one attempt per 10 min
         self.t_vpnfb = QTimer(self, timeout=self.vpnfb.tick, interval=5000)
         self.t_vpnfb.start()
         QTimer.singleShot(8000, self.vpnfb.prefetch)
@@ -327,7 +327,7 @@ class Controller(QObject):
         dock = bool(self.settings["keep_docked"]) and p.directory not in self.no_dock
         try:
             ext = config.ensure_profile_extension(p.data_dir, p.tag)
-            # v1.0.36: a profile switched to the fallback VPN loads Urban VPN next to the bridge
+            # v1.0.36: a profile switched to the fallback VPN loads Planet VPN next to the bridge
             ext = self.vpnfb.launch_dirs(p, ext) if getattr(self, "vpnfb", None) else ext
             chrome.launch_managed(p, exe, url, new_window, ext, extra, minimized=dock)
         except Exception as e:
@@ -423,22 +423,22 @@ class Controller(QObject):
         return (self.state.get(p.directory) or {}).get("ver", "")
 
     def vpn(self, p):
-        """The VPN badge: vpn_base() plus v1.0.36 fallback states: ('on', 'US (Urban VPN)') when Urban VPN holds the
+        """The VPN badge: vpn_base() plus v1.0.36 fallback states: ('on', 'US (Planet VPN)') when Planet VPN holds the
         proxy, ('fbrun', step) while the fallback runs, ('fbfail', ...) when it failed and the VPN is still bad."""
         fb = getattr(self, "vpnfb", None)
         o = fb.badge(p) if fb else None
         if o:
             return o
         st, info = self.vpn_base(p)
-        if st == "on" and (self.vpn_raw(p) or {}).get("ext") == "Urban VPN":
-            return "on", (info + " (Urban VPN)") if info else "(Urban VPN)"
+        if st == "on" and (self.vpn_raw(p) or {}).get("ext") == "Planet VPN":
+            return "on", (info + " (Planet VPN)") if info else "(Planet VPN)"
         return st, info
 
     def vpn_raw(self, p):
         return (self.state.get(p.directory) or {}).get("vpn") or {}
 
     def vpn_holder(self, p):
-        """v1.0.36: name of the VPN extension that holds this profile's proxy ('Browsec', 'Urban VPN', '')."""
+        """v1.0.36: name of the VPN extension that holds this profile's proxy ('Browsec', 'Planet VPN', '')."""
         return self.vpn_raw(p).get("ext") or ""
 
     def changed_soon(self):

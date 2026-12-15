@@ -678,30 +678,30 @@ async function vpnReconnect() {
     return { ok: true, name: ext.name || "", proxy_back: mode === "pac_script" || mode === "fixed_servers", ms: Date.now() - t0 };
   } catch (e) { return { ok: false, err: String(e && e.message || e).slice(0, 200) }; }
 }
-// ---------- v1.0.36 VPN fallback (Urban VPN) ----------
+// ---------- v1.0.36 VPN fallback (Planet VPN) ----------
 // When Browsec says "connected" but nothing loads, the Manager (Settings > VPN > Auto fallback VPN, or the user's
-// "Use fallback VPN") switches THIS profile to "Urban VPN Proxy": Browsec off, Urban VPN on and connected.
-// Urban VPN has no API for other extensions and Chrome lets no extension script or debug another extension's pages
+// "Use fallback VPN") switches THIS profile to "Free VPN for Chrome & Ad blocker - Planet VPN Proxy": Browsec off, Planet VPN on and connected.
+// Planet VPN has no API for other extensions and Chrome lets no extension script or debug another extension's pages
 // ("Cannot access a chrome-extension:// URL of different extension", tested). The Manager therefore loads its own
-// unpacked copy of Urban VPN (same store id, from the store CRX) with one extra file, hbm_auto.js, in the popup page:
+// unpacked copy of Planet VPN (same store id, from the store CRX) with one extra file, hbm_auto.js, in the popup page:
 // opened as a tab with ?hbm_auto=1 it walks the first-run screens and presses Connect itself, and reports its state in
 // the tab title ("HBM:<state>:<detail>"), which this bridge can read (tabs permission).
-const URBAN_ID = "eppiocemhmnlbhjplcgkofciiegomcon";
-const URBAN_RX = /urban ?vpn/i;
-function isUrban(x) { return x && (x.id === URBAN_ID || URBAN_RX.test(x.name || "")); }
+const PLANET_ID = "hipncndjamdcmphkgngojegjblibadbe";
+const PLANET_RX = /planet ?vpn/i;   // "Free VPN for Chrome & Ad blocker - Planet VPN Proxy"
+function isPlanet(x) { return x && (x.id === PLANET_ID || PLANET_RX.test(x.name || "")); }
 async function vpnExts() {
   if (!chrome.management || !chrome.management.getAll) return [];
   return (await chrome.management.getAll()).filter(x => x.type === "extension" && x.id !== chrome.runtime.id && (x.permissions || []).includes("proxy"));
 }
 // which VPN extension holds this profile's proxy (Chrome does not say which one): the only enabled one; with both on,
-// Urban VPN sets fixed_servers and Browsec a PAC script
+// Planet VPN sets fixed_servers and Browsec a PAC script
 async function vpnHolder(mode) {
   try {
     const on = (await vpnExts()).filter(x => x.enabled);
     if (!on.length || !(mode === "pac_script" || mode === "fixed_servers")) return {};
-    if (on.length === 1) return { name: isUrban(on[0]) ? "Urban VPN" : on[0].name, id: on[0].id };
-    const one = on.find(isUrban), other = on.find(x => !isUrban(x));
-    if (mode === "fixed_servers" && one) return { name: "Urban VPN", id: one.id };
+    if (on.length === 1) return { name: isPlanet(on[0]) ? "Planet VPN" : on[0].name, id: on[0].id };
+    const one = on.find(isPlanet), other = on.find(x => !isPlanet(x));
+    if (mode === "fixed_servers" && one) return { name: "Planet VPN", id: one.id };
     if (mode === "pac_script" && other) return { name: other.name, id: other.id };
   } catch (e) {}
   return {};
@@ -712,7 +712,9 @@ async function pageNetLook() {
     const ac = new AbortController(); const tm = setTimeout(() => ac.abort(), 7000);
     try { await fetch(u, { mode: "no-cors", cache: "no-store", credentials: "omit", signal: ac.signal }); return true; } catch (e) { return false; } finally { clearTimeout(tm); }
   };
-  for (const u of ["https://www.google.com/generate_204?hbm=" + Date.now(), "https://example.com/?hbm=" + Date.now()]) if (await one(u)) return { net: true, url: u.split("?")[0] };
+  // hark.com's own site first (same origin: never blocked by the page's CSP), then two well-known pages
+  for (const u of [location.origin + "/favicon.ico?hbm=" + Date.now(), "https://www.google.com/generate_204?hbm=" + Date.now(), "https://example.com/?hbm=" + Date.now()])
+    if (await one(u)) return { net: true, url: u.split("?")[0] };
   return { net: false };
 }
 // a real page load in this profile (when no hark.com tab is open): a background tab to example.com
@@ -731,7 +733,8 @@ async function tabNetLook() {
           return { net: true, url: "example.com", title: (r && r.result) || "" };
         } catch (e) {
           if (/error page/i.test(String(e && e.message))) return { net: false, why: "error page" };
-          return { net: /example/i.test(x.title || ""), why: "no script access" };
+          // no script access: the real page's title is "Example Domain"; Chrome's error page is titled with the host
+          return { net: /^Example Domain$/i.test(x.title || ""), why: "title " + (x.title || "").slice(0, 40) };
         }
       }
     }
@@ -773,36 +776,36 @@ async function waitProxy(pred, ms) {
   }
   return null;
 }
-async function closeUrbanTabs(keepId) {
+async function closePlanetTabs(keepId) {
   try {
     for (const t of await chrome.tabs.query({})) {
       const u = t.url || t.pendingUrl || "";
       if (t.id === keepId) continue;
-      // Urban VPN opens its own site after install / on start ("thank you", store redirects)
-      if (/^https?:\/\/([a-z0-9-]+\.)?urban-vpn\.com\//i.test(u) || /^https:\/\/([a-z0-9-]+\.)?falais\.com\/rest\/v1\/redirect/i.test(u) ||
-          u.startsWith(`chrome-extension://${URBAN_ID}/`)) await chrome.tabs.remove(t.id).catch(() => {});
+      // Planet VPN opens its own site after install ("freevpnplanet.com/install/...", offers)
+      if (/^https?:\/\/([a-z0-9-]+\.)?(freevpnplanet\.(com|net)|planetvpnarab\.com)\//i.test(u) ||
+          u.startsWith(`chrome-extension://${PLANET_ID}/`)) await chrome.tabs.remove(t.id).catch(() => {});
     }
   } catch (e) {}
 }
-// Browsec off, Urban VPN on + connected (any free location; the same country as Browsec's when it has it)
+// Browsec off, Planet VPN on + connected (its free location in Browsec's country when it has one: US, UK, FR, NL, DE; else US)
 async function vpnFallback(c) {
   const t0 = Date.now(), steps = [];
   const step = s => { steps.push(Math.round((Date.now() - t0) / 1000) + "s " + s); };
   let tab = null;
   try {
     const all = await vpnExts();
-    const one = all.find(isUrban);
-    if (!one) return { ok: false, err: "Urban VPN not installed", need_install: true, steps };
+    const one = all.find(isPlanet);
+    if (!one) return { ok: false, err: "Planet VPN not installed", need_install: true, steps };
     // remember what we turn off, for "Back to Browsec"
-    const others = all.filter(x => !isUrban(x) && x.enabled);
+    const others = all.filter(x => !isPlanet(x) && x.enabled);
     const prev = ((await chrome.storage.local.get("hbm_vpn_prev").catch(() => ({}))) || {}).hbm_vpn_prev || [];
     const ids = Array.from(new Set(prev.concat(others.map(x => x.id))));
     await chrome.storage.local.set({ hbm_vpn_prev: ids });
     for (const x of others) { await chrome.management.setEnabled(x.id, false); step("off " + x.name); }
-    if (!one.enabled) { await chrome.management.setEnabled(one.id, true); step("on Urban VPN"); await sleep(2500); }
+    if (!one.enabled) { await chrome.management.setEnabled(one.id, true); step("on Planet VPN"); await sleep(2500); }
     // the popup page as a tab, with our automation switched on
     const cc = /^[A-Z]{2}$/.test(c.country || "") ? c.country : "";
-    tab = await chrome.tabs.create({ url: `chrome-extension://${one.id}/popup/index.html?hbm_auto=1&cc=${cc}#/`, active: false });
+    tab = await chrome.tabs.create({ url: `chrome-extension://${one.id}/popup.html?hbm_auto=1&cc=${cc}`, active: false });
     step("popup tab open" + (cc ? " (wants " + cc + ")" : ""));
     let state = "", detail = "", last = "";
     const end = Date.now() + (c.timeout_ms || 100000);
@@ -814,10 +817,10 @@ async function vpnFallback(c) {
       if (m && m[0] !== last) { last = m[0]; step("popup " + m[1] + (m[2] ? " " + m[2] : "")); }
       if (m && (m[1] === "connected" || m[1] === "fail")) { state = m[1]; detail = m[2]; break; }
     }
-    if (!state) { state = "fail"; detail = "timeout (" + (last || "no answer from the Urban VPN page") + ")"; }
+    if (!state) { state = "fail"; detail = "timeout (" + (last || "no answer from the Planet VPN page") + ")"; }
     const ps = await waitProxy(p => (p.value || {}).mode === "fixed_servers", state === "connected" ? 8000 : 1000);
     const held = !!ps;
-    step("proxy " + (held ? "fixed_servers (Urban VPN)" : "not set by Urban VPN"));
+    step("proxy " + (held ? "fixed_servers (Planet VPN)" : "not set by Planet VPN"));
     const country = state === "connected" ? (detail.match(/^[A-Z]{2}/) || [""])[0] : "";
     return { ok: state === "connected" && held, state, err: state === "connected" ? (held ? "" : "connected but no proxy") : detail, country,
              wanted: cc, steps, ms: Date.now() - t0 };
@@ -825,18 +828,18 @@ async function vpnFallback(c) {
     return { ok: false, err: String(e && e.message || e).slice(0, 200), steps, ms: Date.now() - t0 };
   } finally {
     if (tab) chrome.tabs.remove(tab.id).catch(() => {});
-    closeUrbanTabs(-1);
+    closePlanetTabs(-1);
   }
 }
-// "Back to Browsec": Urban VPN off, the VPN it replaced (Browsec) on again
+// "Back to Browsec": Planet VPN off, the VPN it replaced (Browsec) on again
 async function vpnBack() {
   const t0 = Date.now();
   try {
     const all = await vpnExts();
     const prev = ((await chrome.storage.local.get("hbm_vpn_prev").catch(() => ({}))) || {}).hbm_vpn_prev || [];
-    for (const x of all.filter(isUrban)) if (x.enabled) await chrome.management.setEnabled(x.id, false);
-    let back = all.filter(x => !isUrban(x) && prev.includes(x.id));
-    if (!back.length) back = all.filter(x => !isUrban(x) && /browsec/i.test(x.name || ""));
+    for (const x of all.filter(isPlanet)) if (x.enabled) await chrome.management.setEnabled(x.id, false);
+    let back = all.filter(x => !isPlanet(x) && prev.includes(x.id));
+    if (!back.length) back = all.filter(x => !isPlanet(x) && /browsec/i.test(x.name || ""));
     for (const x of back) await chrome.management.setEnabled(x.id, true);
     await chrome.storage.local.remove("hbm_vpn_prev").catch(() => {});
     const ps = await waitProxy(p => ["pac_script", "fixed_servers"].includes((p.value || {}).mode), 10000);
