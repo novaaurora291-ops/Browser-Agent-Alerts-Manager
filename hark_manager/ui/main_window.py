@@ -219,6 +219,7 @@ class MainWindow(QMainWindow):
         ctl.need_telegram_setup.connect(self.open_secure_input)
         self.low_popups = {}       # profile dir -> its Low Usage popup (one per profile)
         ctl.low_usage_alert.connect(self.on_low_usage)
+        ctl.vpn_alert_sig.connect(self.on_vpn_alert)      # v1.0.36 "Fallback VPN failed"
         self.update_badge()
 
     def _build_tray(self):
@@ -354,6 +355,13 @@ class MainWindow(QMainWindow):
                 winsound.MessageBeep(winsound.MB_ICONASTERISK)
             except Exception:
                 QApplication.beep()
+
+    def on_vpn_alert(self, directory, text):
+        """v1.0.36: the automatic VPN fallback failed in a profile (also in the Manager log)."""
+        try:
+            self.tray.showMessage("Hark Browser Manager: VPN", text[:240], icons.icon("logo", 32), 15000)
+        except Exception:
+            pass
 
     def on_low_usage(self, directory, info):
         """Low Usage Voice Alert: the voice line was already played by the controller; show the popup with the profile name and

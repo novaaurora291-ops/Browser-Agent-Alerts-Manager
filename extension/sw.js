@@ -380,6 +380,11 @@ async function runCommands(cmds) {
         vpnCache.at = 0;
         await postReport({ email: await getEmail(), tag: await getTag(), ext_id: chrome.runtime.id, ver: chrome.runtime.getManifest().version, build: CODE_BUILD,
                            tabs: [], windows: [], hark: null, vpn_only: true, vpn_reconnect: rc, vpn: await vpnState(true) });
+      } else if (c.type === "vpn_nettest" || c.type === "vpn_fallback" || c.type === "vpn_back") {
+        // v1.0.36: the VPN fallback steps the Manager runs (auto when Browsec has no internet, or the user's
+        // "Use fallback VPN" / "Back to Browsec"). They take up to ~90 s: run in the background (one at a time) and
+        // post their own answer, so other commands for this profile are not held up.
+        vpnJob(c).catch(() => {});
       } else if (c.type === "rescan") {
         // Manager Refresh: every Hark tab re-sends its live state now, then a fresh tab/window report
         const tabs = await chrome.tabs.query({ url: "https://hark.com/*" });
@@ -623,6 +628,12 @@ async function vpnState(force) {
     }
   }
   const pc = pacCountry(ps);
+  const ext = await vpnHolder(mode);
+  const r = vpnState2(force, ps, key, lvl, mode, pc);
+  r.ext = ext.name || ""; r.ext_id = ext.id || "";
+  return r;
+}
+function vpnState2(force, ps, key, lvl, mode, pc) {
   if (vpnCache.country) return { state: "on", country: vpnCache.country, lvl, mode, at: vpnCache.at, via: vpnCache.via, pac_country: pc };
   // a real page in this profile could not load ANYTHING through the VPN's proxy (and the worker check failed too):
   // the VPN extension may say "connected", but this profile has no internet
@@ -666,6 +677,196 @@ async function vpnReconnect() {
     await sleep(1500);
     return { ok: true, name: ext.name || "", proxy_back: mode === "pac_script" || mode === "fixed_servers", ms: Date.now() - t0 };
   } catch (e) { return { ok: false, err: String(e && e.message || e).slice(0, 200) }; }
+}
+// ---------- v1.0.36 VPN fallback (hide.me) ----------
+// When Browsec says "connected" but nothing loads, the Manager (Settings > VPN > Auto fallback VPN, or the user's
+// "Use fallback VPN") switches THIS profile to "hide.me Proxy" (free, no account, no data cap): Browsec off, hide.me on
+// and connected. hide.me has no API for other extensions and Chrome lets no extension script or debug another
+// extension's pages ("Cannot access a chrome-extension:// URL of different extension", tested). The Manager therefore
+// loads its own unpacked copy of hide.me (same store id, from the store CRX) with one extra file, hbm_auto.js, in the
+// popup page: opened as a tab with ?hbm_auto=1 it picks a free location and switches the proxy on, checks a real page
+// load through it, and reports its state in the tab title ("HBM:<state>:<detail>"), which this bridge can read (tabs).
+const HIDEME_ID = "ohjocgmpmlfahafbipehkhbaacoemojp";
+const HIDEME_RX = /hide\.?me/i;   // "hide.me Proxy"
+function isHideme(x) { return x && (x.id === HIDEME_ID || HIDEME_RX.test(x.name || "")); }
+async function vpnExts() {
+  if (!chrome.management || !chrome.management.getAll) return [];
+  return (await chrome.management.getAll()).filter(x => x.type === "extension" && x.id !== chrome.runtime.id && (x.permissions || []).includes("proxy"));
+}
+// which VPN extension holds this profile's proxy (Chrome does not say which one): the only enabled one; with both on,
+// hide.me sets fixed_servers (SOCKS5) and Browsec a PAC script
+async function vpnHolder(mode) {
+  try {
+    const on = (await vpnExts()).filter(x => x.enabled);
+    if (!on.length || !(mode === "pac_script" || mode === "fixed_servers")) return {};
+    if (on.length === 1) return { name: isHideme(on[0]) ? "hide.me" : on[0].name, id: on[0].id };
+    const one = on.find(isHideme), other = on.find(x => !isHideme(x));
+    if (mode === "fixed_servers" && one) return { name: "hide.me", id: one.id };
+    if (mode === "pac_script" && other) return { name: other.name, id: other.id };
+  } catch (e) {}
+  return {};
+}
+// runs IN a page (injected): can this profile load anything? opaque no-cors loads of two well-known small pages
+async function pageNetLook() {
+  const one = async u => {
+    const ac = new AbortController(); const tm = setTimeout(() => ac.abort(), 7000);
+    try { await fetch(u, { mode: "no-cors", cache: "no-store", credentials: "omit", signal: ac.signal }); return true; } catch (e) { return false; } finally { clearTimeout(tm); }
+  };
+  // hark.com's own site first (same origin: never blocked by the page's CSP), then two well-known pages
+  for (const u of [location.origin + "/favicon.ico?hbm=" + Date.now(), "https://www.google.com/generate_204?hbm=" + Date.now(), "https://example.com/?hbm=" + Date.now()])
+    if (await one(u)) return { net: true, url: u.split("?")[0] };
+  return { net: false };
+}
+// a real page load in this profile (when no hark.com tab is open): a background tab to example.com
+async function tabNetLook() {
+  let t = null;
+  try {
+    t = await chrome.tabs.create({ url: "https://example.com/?hbm_nettest=" + Date.now(), active: false });
+    const end = Date.now() + 15000;
+    while (Date.now() < end) {
+      await sleep(700);
+      const x = await chrome.tabs.get(t.id).catch(() => null);
+      if (!x) return { net: false, why: "tab gone" };
+      if (x.status === "complete") {
+        try {
+          const [r] = await chrome.scripting.executeScript({ target: { tabId: t.id }, func: () => document.title || "" });
+          return { net: true, url: "example.com", title: (r && r.result) || "" };
+        } catch (e) {
+          if (/error page/i.test(String(e && e.message))) return { net: false, why: "error page" };
+          // no script access: the real page's title is "Example Domain"; Chrome's error page is titled with the host
+          return { net: /^Example Domain$/i.test(x.title || ""), why: "title " + (x.title || "").slice(0, 40) };
+        }
+      }
+    }
+    return { net: false, why: "timeout" };
+  } catch (e) { return { net: false, why: String(e && e.message || e).slice(0, 120) }; }
+  finally { if (t) chrome.tabs.remove(t.id).catch(() => {}); }
+}
+// v1.0.36 the REAL internet test before any fallback: a page-context load inside the hark.com tab (Browsec answers
+// proxy auth for page traffic, not for this worker's own fetches), else a background test tab. Two tries ~10 s
+// apart: one blip never counts as "no internet".
+async function vpnNetTest(tries) {
+  const out = [];
+  for (let i = 0; i < (tries || 2); i++) {
+    if (i) await sleep(10000);
+    let r = null;
+    const t = await vpnPageTab();
+    if (t) {
+      for (const world of ["ISOLATED", "MAIN"]) {
+        try {
+          const [x] = await chrome.scripting.executeScript({ target: { tabId: t.id }, world, func: pageNetLook });
+          if (x && x.result && typeof x.result.net === "boolean") { r = Object.assign({ via: "hark tab" }, x.result); break; }
+        } catch (e) { if (/error page/i.test(String(e && e.message))) { r = { net: false, via: "hark tab", why: "error page" }; break; } }
+      }
+    }
+    if (!r || !r.net) {
+      const y = await tabNetLook();
+      r = Object.assign({ via: "test tab" }, y, r && !r.net ? { hark_tab: false } : {});
+    }
+    out.push(r);
+    if (r.net) return { ok: true, tries: out, at: Date.now() };
+  }
+  return { ok: false, tries: out, at: Date.now() };
+}
+async function waitProxy(pred, ms) {
+  const end = Date.now() + ms;
+  while (Date.now() < end) {
+    try { const ps = await chrome.proxy.settings.get({ incognito: false }); if (pred(ps)) return ps; } catch (e) {}
+    await sleep(500);
+  }
+  return null;
+}
+async function closeHidemeTabs(keepId) {
+  try {
+    for (const t of await chrome.tabs.query({})) {
+      const u = t.url || t.pendingUrl || "";
+      if (t.id === keepId) continue;
+      // hide.me opens its welcome page (chrome-extension://<id>/welcome.html) on install; its links go to hide.me
+      if (/^https?:\/\/([a-z0-9-]+\.)?hide\.me\//i.test(u) || u.startsWith(`chrome-extension://${HIDEME_ID}/`)) await chrome.tabs.remove(t.id).catch(() => {});
+    }
+  } catch (e) {}
+}
+// Browsec off, hide.me on + connected (its free location in Browsec's country when it has one: US, NL, CH; else US)
+async function vpnFallback(c) {
+  const t0 = Date.now(), steps = [];
+  const step = s => { steps.push(Math.round((Date.now() - t0) / 1000) + "s " + s); };
+  let tab = null, prevTab = null;
+  try {
+    const all = await vpnExts();
+    const one = all.find(isHideme);
+    if (!one) return { ok: false, err: "hide.me not installed", need_install: true, steps };
+    // remember what we turn off, for "Back to Browsec"
+    const others = all.filter(x => !isHideme(x) && x.enabled);
+    const prev = ((await chrome.storage.local.get("hbm_vpn_prev").catch(() => ({}))) || {}).hbm_vpn_prev || [];
+    const ids = Array.from(new Set(prev.concat(others.map(x => x.id))));
+    await chrome.storage.local.set({ hbm_vpn_prev: ids });
+    for (const x of others) { await chrome.management.setEnabled(x.id, false); step("off " + x.name); }
+    if (!one.enabled) { await chrome.management.setEnabled(one.id, true); step("on hide.me"); await sleep(2500); }
+    // the popup page as a tab, with our automation switched on
+    const cc = /^[A-Z]{2}$/.test(c.country || "") ? c.country : "";
+    // v1.0.36: the popup tab opens in the FOREGROUND (a VPN popup page in a background tab was seen to stall on the
+    // test PC); the tab the user was on is made active again as soon as the popup tab is closed
+    try { const [a] = await chrome.tabs.query({ active: true, lastFocusedWindow: true }); if (a) prevTab = a.id; } catch (e) {}
+    tab = await chrome.tabs.create({ url: `chrome-extension://${one.id}/popup.html?hbm_auto=1&cc=${cc}`, active: true });
+    step("popup tab open" + (cc ? " (wants " + cc + ")" : ""));
+    let state = "", detail = "", last = "";
+    const end = Date.now() + (c.timeout_ms || 125000);
+    while (Date.now() < end) {
+      await sleep(800);
+      const x = await chrome.tabs.get(tab.id).catch(() => null);
+      if (!x) { state = "fail"; detail = "popup tab closed"; break; }
+      const m = String(x.title || "").match(/^HBM:([a-z_]+):?(.*)$/);
+      if (m && m[0] !== last) { last = m[0]; step("popup " + m[1] + (m[2] ? " " + m[2] : "")); }
+      if (m && (m[1] === "connected" || m[1] === "fail")) { state = m[1]; detail = m[2]; break; }
+    }
+    if (!state) { state = "fail"; detail = "timeout (" + (last || "no answer from the hide.me page") + ")"; }
+    const ps = await waitProxy(p => (p.value || {}).mode === "fixed_servers", state === "connected" ? 8000 : 1000);
+    const held = !!ps;
+    step("proxy " + (held ? "fixed_servers (hide.me)" : "not set by hide.me"));
+    const country = state === "connected" ? (detail.match(/^[A-Z]{2}/) || [""])[0] : "";
+    return { ok: state === "connected" && held, state, err: state === "connected" ? (held ? "" : "connected but no proxy") : detail, country,
+             wanted: cc, steps, ms: Date.now() - t0 };
+  } catch (e) {
+    return { ok: false, err: String(e && e.message || e).slice(0, 200), steps, ms: Date.now() - t0 };
+  } finally {
+    if (tab) await chrome.tabs.remove(tab.id).catch(() => {});
+    await closeHidemeTabs(-1);
+    if (prevTab != null) await chrome.tabs.update(prevTab, { active: true }).catch(() => {});
+  }
+}
+// "Back to Browsec": hide.me off, the VPN it replaced (Browsec) on again
+async function vpnBack() {
+  const t0 = Date.now();
+  try {
+    const all = await vpnExts();
+    const prev = ((await chrome.storage.local.get("hbm_vpn_prev").catch(() => ({}))) || {}).hbm_vpn_prev || [];
+    for (const x of all.filter(isHideme)) if (x.enabled) await chrome.management.setEnabled(x.id, false);
+    let back = all.filter(x => !isHideme(x) && prev.includes(x.id));
+    if (!back.length) back = all.filter(x => !isHideme(x) && /browsec/i.test(x.name || ""));
+    for (const x of back) await chrome.management.setEnabled(x.id, true);
+    await chrome.storage.local.remove("hbm_vpn_prev").catch(() => {});
+    const ps = await waitProxy(p => ["pac_script", "fixed_servers"].includes((p.value || {}).mode), 10000);
+    await sleep(1500);
+    return { ok: back.length > 0, names: back.map(x => x.name), proxy_back: !!ps, err: back.length ? "" : "no Browsec to turn on", ms: Date.now() - t0 };
+  } catch (e) { return { ok: false, err: String(e && e.message || e).slice(0, 200), ms: Date.now() - t0 }; }
+}
+let vpnJobBusy = false;
+async function vpnJob(c) {
+  if (vpnJobBusy) {
+    await postReport(Object.assign(await baseBody(), { build: CODE_BUILD, vpn_only: true, vpn_job: { type: c.type, id: c.id || "", ok: false, err: "busy", at: Date.now() }, vpn: await vpnState(false).catch(() => ({ state: "unknown", why: "error" })) }));
+    return;
+  }
+  vpnJobBusy = true;
+  let res;
+  try {
+    if (c.type === "vpn_nettest") res = await vpnNetTest(c.tries || 2);
+    else if (c.type === "vpn_fallback") res = await vpnFallback(c);
+    else res = await vpnBack();
+  } catch (e) { res = { ok: false, err: String(e && e.message || e).slice(0, 200) }; }
+  finally { vpnJobBusy = false; }
+  vpnCache.at = 0;
+  await postReport(Object.assign(await baseBody(), { build: CODE_BUILD, tabs: [], windows: [], hark: null, vpn_only: true,
+    vpn_job: Object.assign({ type: c.type, id: c.id || "", at: Date.now() }, res), vpn: await vpnState(true).catch(() => ({ state: "unknown", why: "error" })) }));
 }
 try { chrome.proxy.settings.onChange.addListener(() => { vpnCache.at = 0; report().catch(() => {}); }); } catch (e) {}
 async function report(extra) {

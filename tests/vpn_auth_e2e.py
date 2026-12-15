@@ -1,5 +1,5 @@
-"""v1.0.35 VPN look with a REAL Cent + the REAL bridge, fully isolated (own profile under D:\\hbm36_test, ports 4815x, a copy
-of the bridge pointed at port 48153 where nothing listens; never the user's profiles / port 47823). A test "VPN" extension
+"""v1.0.35 VPN look with a REAL Cent + the REAL bridge, fully isolated (own profile under D:\\hbm37_test\\e2e_auth, ports 4816x
+(v1.0.36 run), a copy of the bridge pointed at port 48168 where nothing listens; never the user's profiles / port 47823). A test "VPN" extension
 holds chrome.proxy (PAC, like Browsec) to tests/vpn_auth_proxy.py, which demands proxy auth (407) like Browsec's servers;
 the test VPN answers it in webRequest.onAuthRequired, like Browsec.
   E1 the bridge sees the VPN's PAC; normal mode -> vpnState on + country, looked up in the hark.com page
@@ -16,9 +16,9 @@ import websocket
 
 ROOT = sys.argv[1] if len(sys.argv) > 1 else os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CENT = os.environ.get("HBM_TEST_CENT") or r"C:\Users\PC LINK\AppData\Local\CentBrowser\Application\chrome.exe"
-BASE = os.environ.get("HBM_E2E_DIR") or r"D:\hbm36_test\e2e"
-PX, CTRL, MGR, DBG = 48151, 48152, 48153, 48154
-assert "hbm36_test" in BASE or os.environ.get("HBM_E2E_DIR"), "isolated test dir only"
+BASE = os.environ.get("HBM_E2E_DIR") or r"D:\hbm37_test\e2e_auth"
+PX, CTRL, MGR, DBG = 48160, 48166, 48168, 48169     # v1.0.36 run: 4816x (the 1.0.35 run used 4815x)
+assert ("hbm36_test" in BASE or "hbm37_test" in BASE) or os.environ.get("HBM_E2E_DIR"), "isolated test dir only"
 R = []
 def check(name, ok, info=""):
     R.append(bool(ok)); print(("PASS " if ok else "FAIL ") + name + ("" if ok else f"  -> {info!r}"[:600]) + ("" if not ok or not info else f"  [{str(info)[:200]}]"), flush=True)
@@ -87,13 +87,14 @@ def main():
     open(os.path.join(vpn, "bg.js"), "w").write(AUTHVPN_BG)
     px = subprocess.Popen([sys.executable, os.path.join(ROOT, "tests", "vpn_auth_proxy.py"), str(PX), str(CTRL), os.path.join(run, "proxy.jsonl")])
     time.sleep(2)
-    # E6 part 1: the profile first runs the OLD bridge manifest (no management), then the new one = an extension update
+    # E6 part 1: the profile first runs the OLD bridge manifest (1.0.35), then the new one = an extension update (v1.0.36)
+    NEWV = json.load(open(os.path.join(bridge, "manifest.json")))["version"]
     old = os.path.join(run, "bridge_old"); shutil.copytree(bridge, old)
-    mf = os.path.join(old, "manifest.json"); m = json.load(open(mf)); m["permissions"] = [x for x in m["permissions"] if x != "management"]; m["version"] = "1.0.34"; json.dump(m, open(mf, "w"))
+    mf = os.path.join(old, "manifest.json"); m = json.load(open(mf)); m["version"] = "1.0.35"; json.dump(m, open(mf, "w"))
     prof = os.path.join(run, "prof")
     p = launch(prof, [vpn, old]); time.sleep(7)
     ids = ext_ids(); bid = ids.get("sw")
-    ok_old = bid and ev(bid, "chrome.runtime.getManifest().version") == "1.0.34"
+    ok_old = bid and ev(bid, "chrome.runtime.getManifest().version") == "1.0.35"
     kill(prof)
     # same folder path = same unpacked id; swap the new manifest in, like a SYNC + restart does
     shutil.rmtree(old); shutil.copytree(bridge, old)
@@ -101,8 +102,8 @@ def main():
     try:
         ids = ext_ids(); bid = ids.get("sw")
         info = ev(bid, "chrome.management.getSelf().then(s=>({v:s.version,en:s.enabled,perm:s.permissions.includes('management'),dis:s.disabledReason||''}))") if bid else None
-        check("E6 bridge updated 1.0.34 -> 1.0.35 with the new 'management' permission: still enabled, no prompt/disable (unpacked --load-extension)",
-              ok_old and isinstance(info, dict) and info.get("en") and info.get("perm") and info.get("v") == "1.0.35", info)
+        check(f"E6 bridge updated 1.0.35 -> {NEWV} ('management' kept): still enabled, no prompt/disable (unpacked --load-extension)",
+              ok_old and isinstance(info, dict) and info.get("en") and info.get("perm") and info.get("v") == NEWV == "1.0.36", info)
         ps = ev(bid, "chrome.proxy.settings.get({}).then(p=>({lvl:p.levelOfControl,mode:p.value.mode}))")
         check("E1 the bridge sees the test VPN's PAC (held by another extension)", ps.get("mode") == "pac_script", ps)
         call(page_ws("about:blank"), "Page.navigate", {"url": "https://hark.com/"}); time.sleep(10)

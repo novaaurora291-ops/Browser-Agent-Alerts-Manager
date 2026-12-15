@@ -2,7 +2,7 @@
 import threading
 import os
 import time
-EXT_VERSION = "1.0.35"   # must equal extension/manifest.json "version"
+EXT_VERSION = "1.0.36"   # must equal extension/manifest.json "version"
 # v1.0.34: the bridge's reason for an unverified VPN look -> the short text on the badge
 VPN_WHY = {"ip check failed": "Proxy not answering", "proxy api": "Proxy API error", "error": "Check failed",
            "old bridge script": "Extension updating", "no page check": "No Hark tab to check"}
@@ -82,6 +82,7 @@ class Controller(QObject):
     stop_done = Signal(str, bool, str)   # profile_dir, closed, detail (Stop button: that profile's own Cent only)
     delete_done = Signal(list, list)     # deleted [{key, name, ...}], refused / failed [{key, name, why}]
     low_usage_alert = Signal(str, dict)  # profile_dir, {tag, name, left, text}: Low Usage Alert popup (voice already played)
+    vpn_alert_sig = Signal(str, str)     # v1.0.36 profile_dir, text: "Fallback VPN failed" desktop notification
     _del_finish = Signal(list, list)     # worker thread -> UI thread: folders removed / refused
 
     def __init__(self, staged=False):
@@ -112,6 +113,9 @@ class Controller(QObject):
         self.alerts = AlertStore()
 
     def _init_bridge(self):
+        from .vpn_fallback import Fallback
+        self.vpnfb = Fallback(self)
+        self.stop_done.connect(self.vpnfb.on_stop_done)
         self.bridge = Bridge()
         self.bridge.ext_version = EXT_VERSION
         self.bridge_ok = self.bridge.start()
@@ -200,6 +204,10 @@ class Controller(QObject):
         self.t_dispatch.start()
         self.t_snap = QTimer(self, timeout=self._write_snapshot, interval=4000)
         self.t_snap.start()
+        # v1.0.36 VPN fallback (hide.me) watcher: every 5 s, per profile, never more than one attempt per 10 min
+        self.t_vpnfb = QTimer(self, timeout=self.vpnfb.tick, interval=5000)
+        self.t_vpnfb.start()
+        QTimer.singleShot(8000, self.vpnfb.prefetch)
         self.t_usage = QTimer(self, timeout=lambda: self.usage_check_all("monitor"), interval=USAGE_INTERVAL * 1000)
         if self.settings["usage_monitor"]:
             self.t_usage.start()
@@ -318,8 +326,10 @@ class Controller(QObject):
             url = "https://hark.com/"
         dock = bool(self.settings["keep_docked"]) and p.directory not in self.no_dock
         try:
-            chrome.launch_managed(p, exe, url, new_window, config.ensure_profile_extension(p.data_dir, p.tag), extra,
-                                  minimized=dock)
+            ext = config.ensure_profile_extension(p.data_dir, p.tag)
+            # v1.0.36: a profile switched to the fallback VPN loads hide.me next to the bridge
+            ext = self.vpnfb.launch_dirs(p, ext) if getattr(self, "vpnfb", None) else ext
+            chrome.launch_managed(p, exe, url, new_window, ext, extra, minimized=dock)
         except Exception as e:
             log(f"open {p.directory}: {e}")
             return False
@@ -413,6 +423,38 @@ class Controller(QObject):
         return (self.state.get(p.directory) or {}).get("ver", "")
 
     def vpn(self, p):
+        """The VPN badge: vpn_base() plus v1.0.36 fallback states: ('on', 'US (hide.me)') when hide.me holds the
+        proxy, ('fbrun', step) while the fallback runs, ('fbfail', ...) when it failed and the VPN is still bad."""
+        fb = getattr(self, "vpnfb", None)
+        o = fb.badge(p) if fb else None
+        if o:
+            return o
+        st, info = self.vpn_base(p)
+        if st == "on" and (self.vpn_raw(p) or {}).get("ext") == "hide.me":
+            return "on", (info + " (hide.me)") if info else "(hide.me)"
+        return st, info
+
+    def vpn_raw(self, p):
+        return (self.state.get(p.directory) or {}).get("vpn") or {}
+
+    def vpn_holder(self, p):
+        """v1.0.36: name of the VPN extension that holds this profile's proxy ('Browsec', 'hide.me', '')."""
+        return self.vpn_raw(p).get("ext") or ""
+
+    def changed_soon(self):
+        QTimer.singleShot(0, self.changed.emit)
+
+    def vpn_alert(self, d, text):
+        log(f"vpn alert {d}: {text}")
+        self.vpn_alert_sig.emit(d, text)
+
+    def vpn_use_fallback(self, p):
+        return self.vpnfb.start_manual(p)
+
+    def vpn_back_to_browsec(self, p):
+        return self.vpnfb.back_to_browsec(p)
+
+    def vpn_base(self, p):
         """('on', 'US') / ('off', '') / ('unknown', why) - read by this profile's own bridge, never guessed."""
         st = self.state.get(p.directory) or {}
         # v1.0.34: an unknown state carries a short, plain reason (shown on the badge + its tooltip)
@@ -623,6 +665,9 @@ class Controller(QObject):
         if rep.get("vpn_reconnect") is not None:
             st["vpn_reconnect"], st["vpn_reconnect_t"] = rep["vpn_reconnect"], rep["_t"]
             log(f"vpn reconnect {p.directory}: {rep['vpn_reconnect']}")
+        if rep.get("vpn_job") is not None and not old_script:     # v1.0.36 fallback step answers
+            st["vpn_job"], st["vpn_job_t"] = rep["vpn_job"], rep["_t"]
+            QTimer.singleShot(0, lambda p=p, j=rep["vpn_job"]: self.vpnfb.on_job(p, j))
         if rep.get("vpn_only"):
             st["t"] = rep["_t"]
             if not old_script:     # an older script's answer is no fresh VPN look (Refresh shows Unknown)

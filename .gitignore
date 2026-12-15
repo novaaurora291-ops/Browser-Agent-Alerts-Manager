@@ -7,3 +7,4 @@ BrowserProfiles/
 cloudflared.exe
 cloudflared.exe.part
 *.b64
+vpn_fallback/

@@ -37,7 +37,7 @@ check("is_newer: only a higher number counts (suffix ignored, 100 > 99, junk nev
 check("read_app_version", up.read_app_version('"""x"""\nimport os\n\nAPP_VERSION = "1.0.30-getnote"\n') == "1.0.30-getnote"
       and up.read_app_version("nothing") == "")
 cur = up.read_app_version(open(os.path.join(ROOT, "hark_manager", "version.py"), encoding="utf-8").read())
-check("this code's version.py is 1.0.35-getnote", cur == "1.0.35-getnote", cur)
+check("this code's version.py is 1.0.36-getnote", cur == "1.0.36-getnote", cur)
 
 
 # ---------- find_repo ----------
