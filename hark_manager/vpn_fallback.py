@@ -1,23 +1,24 @@
 r"""v1.0.36 automatic VPN fallback: when Browsec says "connected" but a profile has no internet, switch THAT profile to
-"Free VPN for Chrome & Ad blocker - Planet VPN" (Chrome Web Store id hipncndjamdcmphkgngojegjblibadbe), and back on request.
+"hide.me Proxy" (Chrome Web Store id ohjocgmpmlfahafbipehkhbaacoemojp, EVENTURE LIMITED), and back on request.
 
 Why this way (tested on Cent 5.3, see tests/vpn_fallback_e2e.py):
 - Install: no extension may script the Web Store page or press its native "Add extension" dialog, and the Manager's
   profiles run without remote debugging. So the Manager downloads the store CRX once (clients2.google.com update
-  service), unpacks it to TOOL_DIR\vpn_fallback\planetvpn with the store public key as manifest "key" (the unpacked copy
+  service), unpacks it to TOOL_DIR\vpn_fallback\hideme with the store public key as manifest "key" (the unpacked copy
   keeps the store id) and adds that folder to the profile's --load-extension list next to the bridge = one relaunch.
-- Connect: Chrome lets no extension script or debug another extension's pages, and Planet VPN has no external API. Our
-  copy of its popup page gets one extra script (hbm_auto.js): opened as a tab with ?hbm_auto=1 by the bridge it walks the
-  first-run screens and presses Connect, and writes its progress into the tab title for the bridge to read.
-Planet VPN free plan: no sign-up, no data cap, free locations US (New York, Portland), UK, France, Netherlands, Germany.
-Tested on the test PC (Dec 2026): it connects without any registration, sets fixed_servers (*.freeconnect.link:9251)
-and pages leave through the chosen country (NL, DE, US seen). The user picked it.
+- Connect: Chrome lets no extension script or debug another extension's pages, and hide.me has no external API. Our
+  copy of its popup page gets one extra script (hbm_auto.js): opened as a tab with ?hbm_auto=1 by the bridge it picks a
+  free location and switches the proxy on through hide.me's own background messages, checks a real page load through
+  the proxy, and writes its progress into the tab title for the bridge to read.
+hide.me free plan: no account, no sign-up, no data cap; free locations (Dec 2026, from its server list): USA,
+Netherlands, Switzerland. Connect = chrome.proxy fixed_servers SOCKS5 (no proxy password). The user tested it by
+hand on his own PC (Dec 2026) and picked it.
 
 The steps for one profile (auto: Settings > VPN > Auto fallback VPN, default ON):
   bad VPN badge (no internet / VPN ?) for >= 20 s -> real internet test (2 tries, ~10 s apart) -> still failing:
-  Reconnect Browsec once -> test -> still failing: Planet VPN in (relaunch when it is not loaded yet; never while a Hark
-  reply streams), Browsec off, Planet VPN on + connected (Browsec's country when Planet VPN offers it) -> test ->
-  "VPN on . XX (Planet VPN)" or red "Fallback VPN failed" + notification (and Browsec back on).
+  Reconnect Browsec once -> test -> still failing: hide.me in (relaunch when it is not loaded yet; never while a Hark
+  reply streams), Browsec off, hide.me on + connected (Browsec's country when hide.me has it free, else USA) -> test ->
+  "VPN on . XX (hide.me)" or red "Fallback VPN failed" + notification (and Browsec back on).
   At most ONE attempt per profile per 10 minutes; every step is logged ("vpn fallback <tag>: ...")."""
 import base64
 import hashlib
@@ -34,15 +35,15 @@ import zipfile
 from . import config
 from .config import log
 
-PLANET_ID = "hipncndjamdcmphkgngojegjblibadbe"
-PLANET_NAME = "Planet VPN"
+HIDEME_ID = "ohjocgmpmlfahafbipehkhbaacoemojp"
+HIDEME_NAME = "hide.me"
 CRX_URL = ("https://clients2.google.com/service/update2/crx?response=redirect&prodversion={ver}"
-           "&acceptformat=crx2,crx3&x=id%3D" + PLANET_ID + "%26uc")
-PATCH_VER = "2"                      # bump when hbm_auto.js changes: the unpacked copy is patched again
+           "&acceptformat=crx2,crx3&x=id%3D" + HIDEME_ID + "%26uc")
+PATCH_VER = "3"                      # bump when hbm_auto.js changes: the unpacked copy is patched again
 COOLDOWN = 600                       # one fallback attempt per profile per 10 minutes
 BAD_FOR = 20                         # a bad badge must last this long before the internet test (no blips)
 OK_QUIET = 180                       # after a test said "internet works": no new test for 3 minutes
-JOB_TIMEOUT = {"vpn_nettest": 75, "vpn_fallback": 150, "vpn_back": 60}
+JOB_TIMEOUT = {"vpn_nettest": 75, "vpn_fallback": 170, "vpn_back": 60}
 RELAUNCH_WAIT = 120
 STREAM_WAIT = 600                    # wait at most this long for a streaming Hark reply before giving up this round
 # badge reasons that mean "a VPN proxy is set but nothing was verified through it" (the bridge can act on these)
@@ -54,7 +55,7 @@ def tool_dir():
 
 
 def ext_dir():
-    return os.path.join(tool_dir(), "planetvpn")
+    return os.path.join(tool_dir(), "hideme")
 
 
 # ---------------- package: download + unpack + patch ----------------
@@ -100,9 +101,9 @@ def unpack_crx(data, out):
         raise ValueError(f"CRX version {ver}")
     hdr, z = data[12:12 + hl], data[12 + hl:]
     keys = [w for f, v in _fields(hdr) if f in (2, 3) for g, w in _fields(v) if g == 1]
-    pub = next((k for k in keys if crx_id(k) == PLANET_ID), None)
+    pub = next((k for k in keys if crx_id(k) == HIDEME_ID), None)
     if not pub:
-        raise ValueError("CRX is not signed by Planet VPN's store key")
+        raise ValueError("CRX is not signed by hide.me's store key")
     tmp = out + ".new"
     shutil.rmtree(tmp, ignore_errors=True)
     zipfile.ZipFile(io.BytesIO(z)).extractall(tmp)
@@ -146,12 +147,12 @@ def package_ready(d=None):
 
 
 def ensure_package(fetch=None, chromium="131.0.0.0"):
-    """The unpacked, patched Planet VPN folder (downloaded once). Returns (dir, error)."""
+    """The unpacked, patched hide.me folder (downloaded once). Returns (dir, error)."""
     d = ext_dir()
     if package_ready(d):
         return d, ""
     os.makedirs(tool_dir(), exist_ok=True)
-    crx = os.path.join(tool_dir(), "planetvpn.crx")
+    crx = os.path.join(tool_dir(), "hideme.crx")
     try:
         data = b""
         if os.path.isfile(crx):
@@ -159,23 +160,23 @@ def ensure_package(fetch=None, chromium="131.0.0.0"):
         if not data.startswith(b"Cr24"):
             data = (fetch or _fetch)(CRX_URL.format(ver=chromium))
             if not data.startswith(b"Cr24"):
-                return "", "the Chrome Web Store did not send the Planet VPN package"
+                return "", "the Chrome Web Store did not send the hide.me package"
             with open(crx, "wb") as f:
                 f.write(data)
         try:
             v = unpack_crx(data, d)
         except (ValueError, zipfile.BadZipFile) as e:
-            # a cut download (it is ~10 MB) is not kept: next try downloads it again
+            # a cut download (it is ~3 MB) is not kept: next try downloads it again
             try:
                 os.remove(crx)
             except OSError:
                 pass
-            return "", f"Planet VPN package broken ({e}); it is downloaded again next time"
-        log(f"vpn fallback: Planet VPN {v} unpacked to {d} (store id kept, Hark auto-connect page added)")
+            return "", f"hide.me package broken ({e}); it is downloaded again next time"
+        log(f"vpn fallback: hide.me {v} unpacked to {d} (store id kept, Hark auto-connect page added)")
         return d, ""
     except Exception as e:
-        log(f"vpn fallback: Planet VPN package failed: {e}")
-        return "", f"Planet VPN package: {e}"
+        log(f"vpn fallback: hide.me package failed: {e}")
+        return "", f"hide.me package: {e}"
 
 
 def _fetch(url):
@@ -212,7 +213,7 @@ class Fallback:
             pass
 
     def active(self, p):
-        """This profile should load Planet VPN (it was switched to it and not back yet)."""
+        """This profile should load hide.me (it was switched to it and not back yet)."""
         return bool(self.rec(p).get("active")) and package_ready()
 
     def launch_dirs(self, p, bridge_dir):
@@ -248,7 +249,7 @@ class Fallback:
 
     # ----- entry points -----
     def start_manual(self, p):
-        """The user's "Use fallback VPN": straight to Planet VPN (no test, no Browsec reconnect, no 10-min wait)."""
+        """The user's "Use fallback VPN": straight to hide.me (no test, no Browsec reconnect, no 10-min wait)."""
         if self.busy(p):
             return False
         self.log(p, "manual: Use fallback VPN pressed")
@@ -293,12 +294,12 @@ class Fallback:
             if not self.ctl.is_working(p):
                 self._relaunch(p)
             elif now - r.get("t", now) > STREAM_WAIT:
-                self._fail(p, "a Hark reply kept streaming; Planet VPN was not loaded (needs a restart of this profile)")
+                self._fail(p, "a Hark reply kept streaming; hide.me was not loaded (needs a restart of this profile)")
             return
         if ph == "relaunch_wait":
             st = self.ctl.state.get(p.directory) or {}
             if st.get("t", 0) > r.get("t", now) + 3 and self.ctl.bridge_seen(p, 30):
-                self.log(p, "profile back with Planet VPN loaded")
+                self.log(p, "profile back with hide.me loaded")
                 self._fallback(p, relaunched=True)
             elif now - r.get("t", now) > RELAUNCH_WAIT:
                 self._fail(p, "profile did not come back after the restart")
@@ -308,7 +309,7 @@ class Fallback:
                 if self.pkg["dir"]:
                     self._fallback(p)
                 else:
-                    self._fail(p, self.pkg["err"] or "Planet VPN could not be downloaded")
+                    self._fail(p, self.pkg["err"] or "hide.me could not be downloaded")
             return
         if ph not in ("idle", "on", "failed"):
             return
@@ -366,8 +367,8 @@ class Fallback:
                 else:
                     self.save_rec(p, last_attempt=now)
                     holder = (self.ctl.vpn_raw(p) or {}).get("ext") or ""
-                    if holder == PLANET_NAME:
-                        self.log(p, "the profile already uses Planet VPN: reconnecting it")
+                    if holder == HIDEME_NAME:
+                        self.log(p, "the profile already uses hide.me: reconnecting it")
                         self._fallback(p)
                     else:
                         r.update({"phase": "reconnect", "rc_t": self.ctl.vpn_reconnect(p), "msg": "Reconnecting Browsec…"})
@@ -377,17 +378,17 @@ class Fallback:
                     r.update({"phase": "idle", "ok_at": now, "bad_since": 0})
                     self.log(p, "Browsec reconnect fixed it: no fallback")
                 else:
-                    self.log(p, "step 2: still no internet after the Browsec reconnect -> Planet VPN")
+                    self.log(p, "step 2: still no internet after the Browsec reconnect -> hide.me")
                     self._fallback(p)
             elif ph == "fallback_test":
                 if ok:
                     v = self.ctl.vpn_raw(p) or {}
                     r.update({"phase": "on", "msg": "", "bad_since": 0, "ok_at": now})
                     self.save_rec(p, active=True, on_at=now)
-                    self.log(p, f"DONE: internet back through Planet VPN ({v.get('country') or r.get('country') or '?'})")
+                    self.log(p, f"DONE: internet back through hide.me ({v.get('country') or r.get('country') or '?'})")
                 else:
-                    self.log(p, "Planet VPN connected but the internet test still fails")
-                    self._fail(p, "Planet VPN connected but nothing loads")
+                    self.log(p, "hide.me connected but the internet test still fails")
+                    self._fail(p, "hide.me connected but nothing loads")
             self.ctl.changed_soon()
             return
         if typ == "vpn_fallback":
@@ -397,11 +398,11 @@ class Fallback:
                 self._install(p)
                 return
             if ok:
-                r.update({"phase": "fallback_test", "country": res.get("country", ""), "msg": "Testing Planet VPN…"})
-                self.log(p, f"Planet VPN connected ({res.get('country') or '?'}{', wanted ' + res['wanted'] if res.get('wanted') and res.get('wanted') != res.get('country') else ''}): internet test")
+                r.update({"phase": "fallback_test", "country": res.get("country", ""), "msg": "Testing hide.me…"})
+                self.log(p, f"hide.me connected ({res.get('country') or '?'}{', wanted ' + res['wanted'] if res.get('wanted') and res.get('wanted') != res.get('country') else ''}): internet test")
                 self._job(p, "vpn_nettest", tries=2)
             else:
-                self._fail(p, f"Planet VPN: {res.get('err') or res.get('state') or 'did not connect'}", back=True)
+                self._fail(p, f"hide.me: {res.get('err') or res.get('state') or 'did not connect'}", back=True)
             return
         if typ == "vpn_back":
             self.log(p, f"back to Browsec: {res}")
@@ -424,15 +425,15 @@ class Fallback:
         if not package_ready():
             if not self.pkg["busy"]:
                 self._get_package()
-            r.update({"phase": "package", "msg": "Getting Planet VPN…"})
-            self.log(p, "getting the Planet VPN package (download once)")
+            r.update({"phase": "package", "msg": "Getting hide.me…"})
+            self.log(p, "getting the hide.me package (download once)")
             return
         v = self.ctl.vpn_raw(p) or {}
         cc = (v.get("country") or v.get("pac_country") or self.rec(p).get("country") or "").upper()
-        if (v.get("ext") or "") != PLANET_NAME and len(cc) == 2:
+        if (v.get("ext") or "") != HIDEME_NAME and len(cc) == 2:
             self.save_rec(p, country=cc)
-        r.update({"phase": "fallback", "msg": "Connecting Planet VPN…", "relaunched": relaunched or r.get("relaunched", False)})
-        self.log(p, f"step 3: Browsec off, Planet VPN on + connect (country {cc or 'any'})")
+        r.update({"phase": "fallback", "msg": "Connecting hide.me…", "relaunched": relaunched or r.get("relaunched", False)})
+        self.log(p, f"step 3: Browsec off, hide.me on + connect (country {cc or 'any'})")
         self._job(p, "vpn_fallback", country=cc if len(cc) == 2 else "")
         self.ctl.changed_soon()
 
@@ -441,15 +442,15 @@ class Fallback:
         self.save_rec(p, active=True)
         if self.ctl.is_working(p):
             r.update({"phase": "wait_idle", "t": self.now(), "msg": "Waiting for the Hark reply…"})
-            self.log(p, "Planet VPN not loaded yet; a Hark reply is streaming: waiting before the restart")
+            self.log(p, "hide.me not loaded yet; a Hark reply is streaming: waiting before the restart")
             return
         self._relaunch(p)
 
     def _relaunch(self, p):
         r = self.fb[p.directory]
         urls = self.ctl.tab_urls(p.directory) or ["https://hark.com/chat"]
-        r.update({"phase": "relaunch", "t": self.now(), "urls": urls, "msg": "Restarting profile with Planet VPN…"})
-        self.log(p, f"restart with Planet VPN (it has no internet anyway); reopening {len(urls)} tab(s): {urls[0]}")
+        r.update({"phase": "relaunch", "t": self.now(), "urls": urls, "msg": "Restarting profile with hide.me…"})
+        self.log(p, f"restart with hide.me (it has no internet anyway); reopening {len(urls)} tab(s): {urls[0]}")
         self.ctl.stop_profile(p)
 
     def on_stop_done(self, d, ok, msg):
@@ -466,7 +467,7 @@ class Fallback:
             return
         r.update({"phase": "relaunch_wait", "t": self.now(), "relaunched": True})
         self.ctl.open_in(p, urls[0], extra=urls[1:])
-        self.log(p, "restart: launched with the bridge + Planet VPN")
+        self.log(p, "restart: launched with the bridge + hide.me")
 
     def _get_package(self):
         self.pkg.update(busy=True, dir="", err="")
@@ -490,7 +491,7 @@ class Fallback:
         except Exception:
             pass
         if back:
-            # leave the profile as it was: Planet VPN off, Browsec on again
+            # leave the profile as it was: hide.me off, Browsec on again
             r["phase"] = "failed_back"
             self.log(p, "putting Browsec back on")
             self.save_rec(p, active=False)
@@ -498,116 +499,119 @@ class Fallback:
         self.ctl.changed_soon()
 
 
-HBM_AUTO_JS = r"""// Hark Browser Manager (v1.0.36): added by the Manager to ITS OWN unpacked copy of "Planet VPN" (Free VPN for Chrome).
-// Does nothing unless this popup page was opened as a tab with ?hbm_auto=1 (the Manager's VPN fallback, through the
-// profile's Hark Bridge). Then it does what a person would do in the popup - and writes its progress into the tab
-// title ("HBM:<state>:<detail>") for the bridge to read:
-//   privacy screen: UNTICK every optional data box, then "Agree and Continue";
-//   Premium offers / short ads: closed or skipped (never "Get Premium" / "Log in");
-//   location: the free location of the wanted country (US, UK, France, Netherlands, Germany), else USA New York;
-//   connect, and report "connected" once Planet VPN shows Protected and holds the proxy.
-// "Disable other extensions" is NEVER pressed (it would turn off every extension that can set a proxy, the Hark
-// Bridge too) - the bridge turns Browsec off itself before it opens this page.
+HBM_AUTO_JS = r"""// Hark Browser Manager (v1.0.36): added by the Manager to ITS OWN unpacked copy of "hide.me Proxy" (Chrome Web Store
+// id ohjocgmpmlfahafbipehkhbaacoemojp). Does nothing unless this popup page was opened as a tab with ?hbm_auto=1 (the
+// Manager's VPN fallback, through the profile's Hark Bridge). Then it does what a person does in the popup - pick a
+// free location, switch the proxy on - through hide.me's own background messages ("refresh_servers",
+// "connect_proxy"), and writes its progress into the tab title ("HBM:<state>:<detail>") for the bridge to read.
+// hide.me free plan: no account, no data cap; free locations (Dec 2026): USA, Netherlands, Switzerland (SOCKS5).
+// "connected" is reported ONLY when hide.me holds the proxy, shows no error, AND a real page load through it works
+// (hark.com + an IP lookup for the exit country). Otherwise the next free location is tried (max 3), then "fail".
 (function () {
   const q = new URLSearchParams(location.search);
   if (q.get("hbm_auto") !== "1") return;
-  const FREE = { US: /^USA New York - Free$/i, GB: /^United Kingdom - Free$/i, UK: /^United Kingdom - Free$/i, FR: /^France - Free$/i,
-                 NL: /^Netherlands - Free$/i, DE: /^Germany - Free$/i };
-  const CODE = [[/^USA/i, "US"], [/^United Kingdom/i, "GB"], [/^France/i, "FR"], [/^Netherlands/i, "NL"], [/^Germany/i, "DE"]];
-  let want = (q.get("cc") || "").toUpperCase();
-  const asked = want;
-  if (!FREE[want]) want = "US";                       // not a free Planet VPN country: US
-  const t0 = Date.now(), LIMIT = 95000;
-  const st = { picks: 0, pickAt: 0, connects: 0, connectAt: 0, agreed: 0, closed: 0, lastScreen: "" };
-  const say = (s, d) => { document.title = "HBM:" + s + (d ? ":" + d : ""); };
-  const shown = el => {
-    if (!el) return false;
-    for (let a = el, i = 0; a && i < 12; a = a.parentElement, i++) {
-      const cs = getComputedStyle(a);
-      if (cs.display === "none" || cs.visibility === "hidden" || parseFloat(cs.opacity) === 0) return false;
-    }
-    const r = el.getBoundingClientRect();
-    return r.width > 0 && r.height > 0 && r.bottom > 0 && r.right > 0 && r.top < innerHeight + 2000;
-  };
-  const txt = el => String((el && (el.innerText || el.textContent)) || "").trim();
-  const all = sel => Array.from(document.querySelectorAll(sel)).filter(shown);
-  const find = (sel, rx) => all(sel).find(e => rx.test(txt(e)));
-  const codeOf = name => { for (const [rx, c] of CODE) if (rx.test(name)) return c; return ""; };
-  async function proxyOn() {
-    try { const p = await chrome.proxy.settings.get({ incognito: false }); return (p.value || {}).mode === "fixed_servers" && /this_extension/.test(p.levelOfControl || ""); } catch (e) { return false; }
-  }
+  const ID_OF = { US: "usa", NL: "netherlands", CH: "switzerland", DE: "germany", CA: "canada", SG: "singapore" };
+  const CC_OF = { usa: "US", united_states: "US", netherlands: "NL", switzerland: "CH", germany: "DE", canada: "CA", singapore: "SG" };
+  const asked = (q.get("cc") || "").toUpperCase();
+  const t0 = Date.now(), LIMIT = 110000;
+  const say = (s, d) => { document.title = "HBM:" + s + (d ? ":" + String(d).replace(/[\r\n]+/g, " ").slice(0, 160) : ""); };
   const sleep = ms => new Promise(r => setTimeout(r, ms));
-  // the location shown at the top of the main screen ("Netherlands - Free")
-  function current() {
-    const m = txt(document.body).match(/^([^\n]*? - (Free|Premium))\s*\n/);
-    return m ? m[1].trim() : "";
+  const msg = m => new Promise(r => {
+    const tm = setTimeout(() => r(null), 25000);
+    try { chrome.runtime.sendMessage(m, x => { void chrome.runtime.lastError; clearTimeout(tm); r(x || null); }); } catch (e) { clearTimeout(tm); r(null); }
+  });
+  // hide.me keeps its state in storage.sync (storage.local when sync fails), like its own Utils.getStorage
+  const get = k => new Promise(r => {
+    try {
+      chrome.storage.sync.get([k], i => {
+        if (chrome.runtime.lastError) return chrome.storage.local.get([k], j => { void chrome.runtime.lastError; r(j ? j[k] : undefined); });
+        r(i ? i[k] : undefined);
+      });
+    } catch (e) { r(undefined); }
+  });
+  const set = o => new Promise(r => {
+    try { chrome.storage.sync.set(o, () => { if (chrome.runtime.lastError) chrome.storage.local.set(o, () => { void chrome.runtime.lastError; r(); }); else r(); }); } catch (e) { r(); }
+  });
+  const del = k => new Promise(r => { try { chrome.storage.sync.remove([k], () => { void chrome.runtime.lastError; chrome.storage.local.remove([k], () => { void chrome.runtime.lastError; r(); }); }); } catch (e) { r(); } });
+  const proxy = () => new Promise(r => { try { chrome.proxy.settings.get({ incognito: false }, p => { void chrome.runtime.lastError; r(p || {}); }); } catch (e) { r({}); } });
+  const shown = sel => { const e = document.querySelector(sel); if (!e) return false; const cs = getComputedStyle(e); return cs.display !== "none" && cs.visibility !== "hidden"; };
+  // the popup's own error marks: red toggle (proxy error) or the "cannot work because another extension..." view
+  const popupError = () => (document.querySelector("label.proxy_toggle.error") ? "proxy error shown in hide.me" : "") ||
+                           (shown(".main .not_controllable") ? "hide.me says another extension controls the proxy" : "");
+  async function held() {
+    const p = await proxy(), v = p.value || {}, sp = (v.rules || {}).singleProxy || {};
+    return { ok: v.mode === "fixed_servers" && /controlled_by_this_extension/.test(p.levelOfControl || "") && !!sp.host,
+             lvl: p.levelOfControl || "", host: sp.host || "", port: sp.port || "" };
   }
-  function closeOffers() {
-    // a Premium offer / ad over the popup: Skip / No thanks / Close / an X button inside a fixed overlay
-    const skip = find("button, a, [role=button]", /^(Skip( ad)?|No,? thanks|Not now|Maybe later|Close|Continue (for|with) free|Continue free|Later)$/i);
-    if (skip) { skip.click(); return "skip " + txt(skip); }
-    for (const ov of all("div")) {
-      const cs = getComputedStyle(ov);
-      if (!(cs.position === "fixed" || cs.position === "absolute")) continue;
-      const r = ov.getBoundingClientRect();
-      if (r.width < innerWidth * 0.8 || r.height < innerHeight * 0.6) continue;
-      if (!/premium|offer|discount|% off|trial|upgrade|\bad\b|advert/i.test(txt(ov).slice(0, 600))) continue;
-      if (/Available locations/i.test(txt(ov))) continue;        // that is the main screen itself
-      const x = Array.from(ov.querySelectorAll("button, [role=button]")).filter(shown)
-        .find(b => !txt(b) || /close|×|✕/i.test((b.getAttribute("aria-label") || "") + txt(b)));
-      if (x) { x.click(); return "closed offer"; }
-    }
-    return "";
+  async function fetchT(u, opt, ms) {
+    const ac = new AbortController(); const tm = setTimeout(() => ac.abort(), ms || 12000);
+    try { return await fetch(u, Object.assign({ cache: "no-store", credentials: "omit", signal: ac.signal }, opt || {})); } finally { clearTimeout(tm); }
   }
-  async function tick() {
-    if (Date.now() - t0 > LIMIT) { say("fail", "timeout on " + (st.lastScreen || "start")); return; }
-    const body = txt(document.body);
-    // privacy / consent screen: untick the optional boxes, agree
-    // (Planet VPN keeps its privacy layer in the page after Agree: handle it at most twice, then go on)
-    const agree = st.agreed < 2 ? find("button", /^Agree and Continue$/i) : null;
-    if (agree) {
-      st.lastScreen = "privacy";
-      let n = 0;
-      for (const cb of Array.from(document.querySelectorAll("input[type=checkbox]"))) if (cb.checked && !cb.disabled) { cb.click(); n++; }
-      if (n) { say("privacy", "unticked " + n); await sleep(400); }
-      st.agreed++; say("privacy", "agreed (optional data off)" + (st.agreed > 1 ? " " + st.agreed : "")); agree.click();
-      return setTimeout(safe, 1500);
+  // a REAL page load through the proxy (this page's fetches use the profile's proxy = hide.me's SOCKS5 server)
+  async function netLook() {
+    let page = false;
+    for (const u of ["https://hark.com/favicon.ico", "https://www.google.com/generate_204"]) {
+      try { await fetchT(u + "?hbm=" + Date.now(), { mode: "no-cors" }, 8000); page = u.replace(/^https:\/\/([^/]+).*/, "$1"); break; } catch (e) {}
     }
-    const c = closeOffers();
-    if (c) { st.closed++; st.lastScreen = "offer"; say("offer", c); return setTimeout(safe, 1000); }
-    const connectBtn = find("button", /^Connect to VPN$/i), disc = find("button", /^Disconnect$/i), cancel = find("button", /^Cancel$/i);
-    if (!connectBtn && !disc && !cancel) { st.lastScreen = "loading"; say("wait", "screen"); return setTimeout(safe, 800); }
-    st.lastScreen = "main";
-    const cur = current();
-    const protectedNow = /\bProtected\b/.test(body.replace(/Not Protected/g, ""));
-    if (disc && protectedNow && await proxyOn()) {
-      const cc = codeOf(cur);
-      if (cc && cc !== want && FREE[want] && st.picks < 2) {
-        // connected, but not to the wanted country: switch once (Planet VPN reconnects on a location click)
-        const item = find("div, li, button, a", FREE[want]);
-        if (item) { st.picks++; say("country", "switch to " + want); item.click(); return setTimeout(safe, 2500); }
+    if (!page) return { net: false };
+    let cc = "";
+    for (const [u, f] of [["https://ipinfo.io/json", j => j.country], ["https://api.country.is/", j => j.country], ["https://ipwho.is/", j => j.country_code]]) {
+      try { const r = await fetchT(u, {}, 10000); if (r.ok) { cc = String(f(await r.json()) || "").toUpperCase(); if (/^[A-Z]{2}$/.test(cc)) break; cc = ""; } } catch (e) {}
+    }
+    return { net: true, page, country: cc };
+  }
+  async function connectTo(id, list) {
+    await del("_error_state");
+    await set({ _selected_server: list[id] });                 // = a click on that location in the popup
+    say("connect", id);
+    const r = await msg({ type: "connect_proxy" });            // = the On switch (hide.me's background connects)
+    if (r && r.ok === false) return { err: "hide.me: " + (r.error || "connect failed") };
+    for (let i = 0; i < 24; i++) {                             // up to ~12 s for the proxy to be set
+      await sleep(500);
+      const h = await held(), es = await get("_error_state"), con = await get("connected");
+      if (es === "PROXY_NOT_CONTROLLABLE") return { err: "hide.me says another extension controls the proxy (" + h.lvl + ")", stop: true };
+      if (es) return { err: "hide.me error: " + ((await get("_error_message")) || es) };
+      if (h.ok && con === true) return { host: h.host + ":" + h.port };
+    }
+    const h = await held();
+    return { err: "hide.me did not take the proxy (" + (h.lvl || "?") + ")" };
+  }
+  async function main() {
+    say("start", asked || "any");
+    for (let i = 0; i < 30 && !window.jQuery; i++) await sleep(200);
+    await sleep(800);                                          // let the popup run its own start-up checks
+    const p0 = await proxy();
+    if (/controlled_by_other_extensions|not_controllable/.test(p0.levelOfControl || ""))
+      return say("fail", "another extension still holds the proxy (" + p0.levelOfControl + ")");
+    if (await get("_enable_socks")) await set({ _enable_socks: false });   // the paid "hide.me SOCKS" mode: off
+    say("servers", "refresh");
+    const rf = await msg({ type: "refresh_servers" });
+    const list = (await get("_servers_list")) || {};
+    const free = Object.keys(list).filter(k => k !== "automatic" && k !== "hideme" && list[k] && list[k].host);
+    if (!free.length) return say("fail", "hide.me has no server list (" + ((rf && rf.error) || "refresh failed") + ")");
+    // order: the country Browsec had (when hide.me has it free), then USA, then the rest
+    const order = [];
+    const pushId = id => { if (id && free.includes(id) && !order.includes(id)) order.push(id); };
+    pushId(ID_OF[asked]); pushId("usa"); pushId("united_states"); free.sort().forEach(pushId);
+    say("servers", order.join(","));
+    let lastErr = "";
+    for (const id of order.slice(0, 3)) {
+      if (Date.now() - t0 > LIMIT) { lastErr = lastErr || "timeout"; break; }
+      const c = await connectTo(id, list);
+      if (c.err) { lastErr = c.err; if (c.stop) break; continue; }
+      say("testing", id + " " + c.host);
+      let n = await netLook();
+      if (!n.net) { await sleep(3000); n = await netLook(); }
+      const pe = popupError(), es = await get("_error_state");
+      if (n.net && !pe && !es && (await held()).ok) {
+        const cc = n.country || CC_OF[id] || "";
+        return say("connected", cc + "|" + ((list[id] && list[id].name) || id) + " via " + n.page + (asked && asked !== cc ? " (asked " + asked + ")" : ""));
       }
-      say("connected", (cc || "") + "|" + cur + (asked && asked !== cc ? " (asked " + asked + ")" : ""));
-      return;
+      lastErr = (list[id] && list[id].name || id) + ": " + (pe || (es ? "hide.me error " + es : "") || "connected but nothing loads through it");
+      say("retry", lastErr);
     }
-    if (cancel) { say("connecting", cur); return setTimeout(safe, 800); }
-    const now = Date.now();
-    // the wanted free location: one click on it connects
-    if (codeOf(cur) !== want && st.picks < 2 && now - st.pickAt > 8000) {
-      const items = all("div, li, button, a").filter(e => FREE[want].test(txt(e)));
-      const item = items[items.length - 1];
-      if (item) { st.picks++; st.pickAt = now; say("country", want + " pick " + st.picks); item.click(); return setTimeout(safe, 2000); }
-    }
-    if (connectBtn && now - st.connectAt > 9000 && st.connects < 3) {
-      st.connects++; st.connectAt = now; say("connect", "press " + st.connects + " " + cur); connectBtn.click();
-    } else if (st.connects >= 3 && now - st.connectAt > 15000) {
-      say("fail", "Planet VPN did not connect after 3 tries" + (/blocking access to proxy settings/i.test(body) ? " (it says another extension holds the proxy)" : ""));
-      return;
-    }
-    return setTimeout(safe, 900);
+    say("fail", "hide.me did not give internet (" + (lastErr || "no server") + ")");
   }
-  const safe = () => tick().catch(e => { say("wait", "error " + String(e && e.message || e).slice(0, 60)); setTimeout(safe, 1500); });
-  say("start", want);
-  setTimeout(safe, 1200);
+  setTimeout(() => main().catch(e => say("fail", "script error " + String(e && e.message || e).slice(0, 80))), 300);
 })();
 """

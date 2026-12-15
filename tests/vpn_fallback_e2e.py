@@ -3,19 +3,23 @@ the user's profiles / port 47823). Browsec's real broken state cannot be reprodu
 bridge treats it as Browsec) holds the proxy with a PAC to tests/vpn_auth_proxy.py (407 proxy auth like Browsec), and
 that proxy is switched to 'down' = "Browsec connected but no internet".
 The fallback VPN is:
-  SIM  a stand-in with Planet VPN's store key (= the same id hipncndjamdcmphkgngojegjblibadbe), Planet VPN's screen
-       screens (privacy screen with two ticked data boxes + Agree and Continue, main screen "Germany - Free / Not
-       Protected / Connect to VPN", free location list, a full-screen Premium offer after connecting) and the
-       Manager's REAL patch (vpn_fallback._patch -> hbm_auto.js); Connect sets fixed_servers to a second, working test proxy
-  REAL the real Planet VPN from the Chrome Web Store, through vpn_fallback.ensure_package (download + unpack + patch);
-       needs Planet VPN's own servers - reported, not faked, when they cannot be reached
+  SIM  a stand-in with hide.me's store key (= the same id ohjocgmpmlfahafbipehkhbaacoemojp) and hide.me's own interface as
+       hbm_auto.js uses it: background messages "refresh_servers" (fills _servers_list in storage.sync with USA,
+       Netherlands, Switzerland) and "connect_proxy" (fixed_servers to _selected_server, connected=true), the popup's
+       error marks (label.proxy_toggle / .not_controllable), plus the Manager's REAL patch (vpn_fallback._patch ->
+       hbm_auto.js). Its "servers" are a second, working local test proxy without a password (hide.me: SOCKS5, no
+       password); "Switzerland" points at a dead port.
+  REAL the real hide.me from the Chrome Web Store, through vpn_fallback.ensure_package (download + unpack + patch);
+       needs hide.me's own servers - reported, not faked, when they cannot be reached
 Chain (the bridge commands the Manager sends, in its order):
   W0 internet works through the "Browsec" proxy -> real test OK (never a fallback)
   E1 proxy down -> badge 'noinet', real internet test fails (2 tries)        E2 Browsec reconnect -> still fails
-  E3 vpn_fallback without Planet VPN loaded -> need_install                    E4 relaunch with bridge + Planet VPN (Manager's list)
-  E5 vpn_fallback -> Browsec off, Planet VPN on, privacy boxes unticked + Agree by hbm_auto, Browsec's NL picked
-  E6 real internet test OK, vpnState on + ext 'Planet VPN'                     E7 Back to Browsec -> Browsec on, Planet VPN off
-  R1 real Planet VPN package: store id kept, loads in Cent; R2 its popup auto-connect (needs its servers)
+  E3 vpn_fallback without hide.me loaded -> need_install                    E4 relaunch with bridge + hide.me (Manager's list)
+  E5 vpn_fallback -> Browsec off, hide.me on, popup tab in the foreground, Browsec's NL picked, real page load via the
+     proxy before "connected", the user's tab active again afterwards
+  E6 real internet test OK, vpnState on + ext 'hide.me'                     E7 Back to Browsec -> Browsec on, hide.me off
+  R1 real hide.me package: store id kept, loads in Cent; R2 its auto-connect (needs its servers + a network that lets
+     SOCKS5 through)
 usage: python tests/vpn_fallback_e2e.py [code_root]"""
 import json, os, re, shutil, subprocess, sys, time, urllib.request
 import websocket
@@ -38,43 +42,29 @@ const PAC = "const globalReturn=\\"nl\\";function FindProxyForURL(url,host){ if 
 chrome.proxy.settings.set({ scope: "regular", value: { mode: "pac_script", pacScript: { data: PAC } } });
 chrome.webRequest.onAuthRequired.addListener(d => ({ authCredentials: { username: "hbmtest", password: "secret" } }), { urls: ["<all_urls>"] }, ["blocking"]);
 """ % PX
-PLANET_BG = """
-chrome.webRequest.onAuthRequired.addListener(d => ({ authCredentials: { username: "hbmtest", password: "secret" } }), { urls: ["<all_urls>"] }, ["blocking"]);
+HIDEME_BG = """
+const S = { get: k => chrome.storage.sync.get(k), set: o => chrome.storage.sync.set(o) };
+const LIST = { automatic: { name: "Automatic", host: "127.0.0.1", port: %d, ttl: 60 },
+               usa: { name: "USA", host: "127.0.0.1", port: %d, ttl: 60 }, netherlands: { name: "Netherlands", host: "127.0.0.1", port: %d, ttl: 60 },
+               switzerland: { name: "Switzerland", host: "127.0.0.1", port: 1, ttl: 60 } };
 chrome.runtime.onMessage.addListener((m, s, send) => {
-  if (m && m.connect) chrome.proxy.settings.set({ scope: "regular", value: { mode: "fixed_servers", rules: { singleProxy: { scheme: "http", host: "127.0.0.1", port: %d }, bypassList: ["127.0.0.1"] } } }).then(() => send({ ok: true }));
+  (async () => {
+    if (m && m.type === "refresh_servers") { await S.set({ _servers_list: LIST }); send({ ok: true }); return; }
+    if (m && m.type === "connect_proxy") {
+      const sel = (await S.get("_selected_server"))._selected_server || LIST.automatic;
+      await chrome.proxy.settings.set({ scope: "regular", value: { mode: "fixed_servers", rules: { singleProxy: { scheme: "http", host: sel.host, port: sel.port }, bypassList: ["localhost"] } } });
+      await S.set({ connected: true, hbm_connects: ((await S.get("hbm_connects")).hbm_connects || 0) + 1 }); send({ ok: true }); return;
+    }
+    send(null);
+  })();
   return true;
 });
-""" % PX2
-# Planet VPN's screens as hbm_auto.js sees them (texts from the real Planet VPN 3.12.1 popup, seen on the test PC)
-PLANET_POPUP_JS = r"""
-const app = document.getElementById("app");
-const S = { loc: "Germany - Free", state: "off", offer: true };
-const FREE = ["Netherlands - Free", "Germany - Free", "USA New York - Free", "USA Portland - Free", "United Kingdom - Free", "France - Free"];
-async function render() {
-  const st = await chrome.storage.local.get(["agreed"]);
-  if (!st.agreed) {
-    app.innerHTML = '<h2>Your privacy is important</h2><label><input type="checkbox" checked> Non-personal data</label>' +
-      '<label><input type="checkbox" checked> Personal data</label><p>Ads for free users</p><button id="ag">Agree and Continue</button>';
-    document.getElementById("ag").onclick = async () => {
-      const boxes = Array.from(document.querySelectorAll("input[type=checkbox]")).map(x => x.checked);
-      await chrome.storage.local.set({ agreed: true, optional_boxes_at_agree: boxes }); render();
-    };
-    return;
-  }
-  const prot = S.state === "on";
-  app.innerHTML = '<div>' + S.loc + '</div><div>Your location:</div><div>' + (prot ? 'Protected' : (S.state === 'busy' ? 'Connecting' : 'Not Protected')) + '</div>' +
-    (S.state === "off" ? '<button id="c">Connect to VPN</button>' : S.state === "busy" ? '<button id="x">Cancel</button>' : '<button id="d">Disconnect</button>') +
-    '<a>More options with PREMIUM</a><div>Available locations</div>' + FREE.map((n, i) => '<div class="loc" data-i="' + i + '"><div>' + n + '</div></div>').join("") +
-    '<a>Get Premium</a>' +
-    (S.offer && prot ? '<div id="ov" style="position:fixed;left:0;top:0;width:100%;height:100%;background:#fff"><button id="xo"></button><h1>Get Premium -70% offer</h1><a>Get Premium</a></div>' : '');
-  const go = async () => { S.state = "busy"; render(); await new Promise(r => setTimeout(r, 1500));
-                           await chrome.runtime.sendMessage({ connect: S.loc }); S.state = "on"; render(); };
-  if (document.getElementById("c")) document.getElementById("c").onclick = go;
-  document.querySelectorAll(".loc").forEach(el => el.onclick = () => { S.loc = FREE[+el.dataset.i]; go(); });
-  if (document.getElementById("xo")) document.getElementById("xo").onclick = () => { S.offer = false; render(); };
-}
-render();
-"""
+""" % (PX2, PX2, PX2)
+# hide.me's popup page as far as hbm_auto.js reads it (the real one: jQuery + popup.js module + these marks)
+HIDEME_POPUP_HTML = ('<!doctype html><html><head><meta charset="UTF-8"/><title>hide.me Proxy for Chrome</title><script src="jq.js"></script></head>'
+                     '<body><div class="main"><section class="connection_status disconnected">Not connected</section>'
+                     '<input id="cmn-toggle-1" type="checkbox"/><label class="proxy_toggle" for="cmn-toggle-1"></label>'
+                     '<div class="not_controllable" style="display:none">hide.me Proxy cannot work because another extension is controlling your proxy settings.</div></div></body></html>')
 
 def mode(m, ctrl=CTRL): return urllib.request.urlopen(f"http://127.0.0.1:{ctrl}/mode?m={m}", timeout=5).read().decode()
 def targets(): return json.loads(urllib.request.urlopen(f"http://127.0.0.1:{DBG}/json/list", timeout=5).read())
@@ -138,14 +128,14 @@ def make_browsec(run):
                "host_permissions": ["<all_urls>"], "background": {"service_worker": "bg.js"}}, open(os.path.join(d, "manifest.json"), "w"))
     open(os.path.join(d, "bg.js"), "w").write(BROWSEC_BG)
     return d
-def make_planet_sim(run, key):
-    d = os.path.join(run, "planet_sim"); os.makedirs(d)
-    json.dump({"manifest_version": 3, "name": "Free VPN for Chrome & Ad blocker - Planet VPN Proxy", "version": "5.16.0", "key": key,
-               "permissions": ["proxy", "webRequest", "webRequestAuthProvider", "storage", "management", "tabs"], "host_permissions": ["<all_urls>"],
+def make_hideme_sim(run, key):
+    d = os.path.join(run, "hideme_sim"); os.makedirs(d)
+    json.dump({"manifest_version": 3, "name": "hide.me Proxy", "version": "2.0.1", "key": key,
+               "permissions": ["proxy", "storage", "alarms", "privacy"], "host_permissions": ["https://hide.me/*"],
                "background": {"service_worker": "bg.js"}, "action": {"default_popup": "popup.html"}}, open(os.path.join(d, "manifest.json"), "w"))
-    open(os.path.join(d, "bg.js"), "w").write(PLANET_BG)
-    open(os.path.join(d, "popup.html"), "w").write('<!doctype html><html><head><meta charset="UTF-8"/><title>PlanetVPN</title></head><body><div id="app"></div><script type="module" src="./popup.js"></script></body></html>')
-    open(os.path.join(d, "popup.js"), "w").write(PLANET_POPUP_JS)
+    open(os.path.join(d, "bg.js"), "w").write(HIDEME_BG)
+    open(os.path.join(d, "popup.html"), "w").write(HIDEME_POPUP_HTML)
+    open(os.path.join(d, "jq.js"), "w").write("window.jQuery = function () {};")
     vf._patch(d)                       # the Manager's real patch: hbm_auto.js into the popup
     return d
 def hark_tab():
@@ -158,10 +148,10 @@ def main():
     bridge = make_bridge(run); browsec = make_browsec(run)
     pkg, perr = vf.ensure_package()
     key = json.load(open(os.path.join(pkg, "manifest.json")))["key"] if pkg else None
-    check("R0 real Planet VPN package from the Chrome Web Store: unpacked + patched, store key kept", bool(pkg) and vf.package_ready(pkg), perr or pkg)
-    planet = make_planet_sim(run, key) if key else None
+    check("R0 real hide.me package from the Chrome Web Store: unpacked + patched, store key kept", bool(pkg) and vf.package_ready(pkg), perr or pkg)
+    hsim = make_hideme_sim(run, key) if key else None
     px = subprocess.Popen([sys.executable, os.path.join(ROOT, "tests", "vpn_auth_proxy.py"), str(PX), str(CTRL), os.path.join(run, "proxy.jsonl")])
-    px2 = subprocess.Popen([sys.executable, os.path.join(ROOT, "tests", "vpn_auth_proxy.py"), str(PX2), str(CTRL2), os.path.join(run, "proxy2.jsonl")])
+    px2 = subprocess.Popen([sys.executable, os.path.join(ROOT, "tests", "vpn_auth_proxy.py"), str(PX2), str(CTRL2), os.path.join(run, "proxy2.jsonl"), "noauth"])
     time.sleep(2)
     prof = os.path.join(run, "prof")
     try:
@@ -179,34 +169,37 @@ def main():
         nt = ev(bid, "vpnNetTest(1)")
         check("E2 Browsec reconnect (off/on) ran, still no internet", rc.get("ok") and not nt.get("ok"), [rc, nt])
         fb = ev(bid, "vpnFallback({country:'NL'})")
-        check("E3 vpn_fallback with Planet VPN not loaded -> need_install, nothing turned off", fb.get("need_install") and any(x["en"] for x in exts(bid) if "Browsec" in x["name"]), fb)
-        if not planet:
-            not_run("E4-E7", "no Planet VPN key (package download failed)")
+        check("E3 vpn_fallback with hide.me not loaded -> need_install, nothing turned off", fb.get("need_install") and any(x["en"] for x in exts(bid) if "Browsec" in x["name"]), fb)
+        if not hsim:
+            not_run("E4-E7", "no hide.me key (package download failed)")
         kill(prof)
-        if not planet:
+        if not hsim:
             return
-        launch(prof, [browsec, bridge, planet], "https://hark.com/"); time.sleep(10)
+        launch(prof, [browsec, bridge, hsim], "https://hark.com/"); time.sleep(10)
         bid = bridge_id(); ex = exts(bid)
-        u = [x for x in ex if x["id"] == vf.PLANET_ID]
-        check("E4 relaunched with the Manager's list: Planet VPN (store id) loaded + enabled, Browsec still there", u and u[0]["en"] and any("Browsec" in x["name"] for x in ex), ex)
+        u = [x for x in ex if x["id"] == vf.HIDEME_ID]
+        check("E4 relaunched with the Manager's list: hide.me (store id) loaded + enabled, Browsec still there", u and u[0]["en"] and any("Browsec" in x["name"] for x in ex), ex)
         t0 = time.time()
         fb = ev(bid, "vpnFallback({country:'NL', timeout_ms: 90000})")
         ex = exts(bid)
-        check("E5 Browsec turned off, Planet VPN on", any(x["id"] == vf.PLANET_ID and x["en"] for x in ex) and not any("Browsec" in x["name"] and x["en"] for x in ex), ex)
-        check("E5 hbm_auto: privacy boxes unticked + Agree, Netherlands (Browsec's country) picked -> connected NL",
-              fb.get("ok") and fb.get("country") == "NL" and any("privacy" in s for s in fb.get("steps", [])) and any("connected" in s for s in fb.get("steps", [])), fb)
-        print("   steps:", fb.get("steps"), round(time.time() - t0, 1), "s")
-        check("E5 both optional data boxes were unticked before Agree", any("unticked 2" in s for s in fb.get("steps", [])), fb.get("steps"))
+        check("E5 Browsec turned off, hide.me on", any(x["id"] == vf.HIDEME_ID and x["en"] for x in ex) and not any("Browsec" in x["name"] and x["en"] for x in ex), ex)
+        st = fb.get("steps", [])
+        check("E5 hbm_auto: Netherlands (Browsec's country) picked, a real page load through it, then connected (exit = what the IP lookup saw)",
+              fb.get("ok") and any("popup testing netherlands" in x for x in st) and any(re.search(r"popup connected [A-Z]{2}\|Netherlands via", x) for x in st)
+              and re.fullmatch(r"[A-Z]{2}", fb.get("country") or ""), fb)
+        print("   steps:", st, round(time.time() - t0, 1), "s")
+        act = ev(bid, "chrome.tabs.query({active:true}).then(t=>t.map(x=>x.url))")
+        check("E5 the user's tab (hark.com) is the active tab again after the popup tab closed", any("hark.com" in (u or "") for u in act), act)
         tabs = ev(bid, "chrome.tabs.query({}).then(t=>t.map(x=>x.url))")
-        check("E5 Planet VPN's popup tab closed again", not any(vf.PLANET_ID in (u or "") for u in tabs), tabs)
+        check("E5 hide.me's popup tab closed again", not any(vf.HIDEME_ID in (u or "") for u in tabs), tabs)
         nt = ev(bid, "vpnNetTest(2)")
         v = ev(bid, "vpnState(true)")
-        check("E6 internet back: real test OK, badge on + ext 'Planet VPN' + a country", nt.get("ok") and v.get("state") == "on" and v.get("ext") == "Planet VPN" and re.fullmatch(r"[A-Z]{2}", v.get("country") or ""), [nt, v])
+        check("E6 internet back: real test OK, badge on + ext 'hide.me' + a country", nt.get("ok") and v.get("state") == "on" and v.get("ext") == "hide.me" and re.fullmatch(r"[A-Z]{2}", v.get("country") or ""), [nt, v])
         used = sum(1 for l in open(os.path.join(run, "proxy2.jsonl")) if '"MODE"' not in l)
         check("E6 traffic really goes through the fallback proxy", used > 3, used)
         bk = ev(bid, "vpnBack()")
         ex = exts(bid); v = ev(bid, "vpnState(true)")
-        check("E7 Back to Browsec: Planet VPN off, Browsec on, its (still dead) proxy back -> noinet", bk.get("ok") and not any(x["id"] == vf.PLANET_ID and x["en"] for x in ex)
+        check("E7 Back to Browsec: hide.me off, Browsec on, its (still dead) proxy back -> noinet", bk.get("ok") and not any(x["id"] == vf.HIDEME_ID and x["en"] for x in ex)
               and any("Browsec" in x["name"] and x["en"] for x in ex) and v.get("state") == "noinet", [bk, ex, v])
         mode("normal")
         pg = page_ws("hark.com")
@@ -217,33 +210,31 @@ def main():
         try: mode("normal")
         except Exception: pass
         kill(prof)
-    # ---- the REAL Planet VPN ----
+    # ---- the REAL hide.me ----
     if not pkg:
-        not_run("R1/R2 real Planet VPN", perr); px.kill(); px2.kill(); return
+        not_run("R1/R2 real hide.me", perr); px.kill(); px2.kill(); return
     prof2 = os.path.join(run, "prof_real")
     try:
         launch(prof2, [bridge, pkg]); time.sleep(10)
         bid = bridge_id(); ex = exts(bid)
-        check("R1 real Planet VPN (unpacked store CRX) loads in Cent with its store id, enabled", any(x["id"] == vf.PLANET_ID and x["en"] for x in ex), ex)
+        check("R1 real hide.me (unpacked store CRX) loads in Cent with its store id, enabled", any(x["id"] == vf.HIDEME_ID and x["en"] for x in ex), ex)
         hark_tab()
-        fb = ev(bid, "vpnFallback({country:'NL', timeout_ms: 100000})")
+        fb = ev(bid, "vpnFallback({country:'NL', timeout_ms: 110000})")
         print("   real steps:", fb.get("steps"))
+        st = " | ".join(fb.get("steps") or [])
+        print("   REAL_CONNECTED:", "yes" if re.search(r"popup (testing|connected|retry)", st) else "no", flush=True)
         if fb.get("ok"):
             nt = ev(bid, "vpnNetTest(2)"); v = ev(bid, "vpnState(true)")
-            check("R2 REAL Planet VPN auto-connected by hbm_auto (privacy boxes unticked, NL picked) + internet OK + badge 'Planet VPN' + exit country NL",
-                  nt.get("ok") and v.get("ext") == "Planet VPN" and fb.get("country") == "NL" and v.get("country") == "NL", [fb, nt, v])
-            fb2 = ev(bid, "vpnBack()")
-            fb3 = ev(bid, "vpnFallback({country:'FR', timeout_ms: 100000})")
-            v = ev(bid, "vpnState(true)")
-            check("R3 REAL Planet VPN second run (already set up), Browsec country FR -> France, exit FR", fb3.get("ok") and fb3.get("country") == "FR" and v.get("country") == "FR", [fb2, fb3, v])
+            check("R2 REAL hide.me auto-connected by hbm_auto (NL picked) + internet OK + badge 'hide.me' + exit country NL",
+                  nt.get("ok") and v.get("ext") == "hide.me" and fb.get("country") == "NL" and v.get("country") == "NL", [fb, nt, v])
             fb4 = ev(bid, "vpnBack()")
-            fb5 = ev(bid, "vpnFallback({country:'PK', timeout_ms: 100000})")
+            fb5 = ev(bid, "vpnFallback({country:'PK', timeout_ms: 110000})")
             v = ev(bid, "vpnState(true)")
-            check("R4 REAL Planet VPN, Browsec country not free on Planet (PK) -> US", fb5.get("ok") and fb5.get("country") == "US" and v.get("country") == "US", [fb5, v])
-        elif re.search(r"timeout on (loading|start)", fb.get("err") or ""):
-            not_run("R2 real Planet VPN connect", f"Planet VPN's popup never loaded its servers here: {fb.get('err')}")
+            check("R3 REAL hide.me, Browsec country not free on hide.me (PK) -> USA, exit US", fb5.get("ok") and fb5.get("country") == "US" and v.get("country") == "US", [fb4, fb5, v])
+        elif re.search(r"popup (testing|retry)", st) and "nothing loads" in (fb.get("err") or ""):
+            not_run("R2 real hide.me traffic", f"hide.me took the proxy (SOCKS5) but nothing loaded through it on THIS network: {fb.get('err')}")
         else:
-            check("R2 REAL Planet VPN auto-connect", False, fb)
+            check("R2 REAL hide.me auto-connect", False, fb)
     finally:
         kill(prof2); px.kill(); px2.kill()
 

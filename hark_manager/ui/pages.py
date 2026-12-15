@@ -2485,17 +2485,17 @@ class SettingsPage(QWidget):
             self.update_sec = UpdateSection(ctl)
             v7.addWidget(self.update_sec)
         g.addWidget(c7, 4, 0, 1, 2)
-        # VPN (v1.0.36): automatic fallback to Planet VPN when Browsec has no internet (his request: ON by default)
+        # VPN (v1.0.36): automatic fallback to hide.me when Browsec has no internet (his request: ON by default)
         c8, v8 = section("VPN", "When Browsec says connected but a profile has no internet")
         self.t_vpnfb = Toggle()
-        self.t_vpnfb.setAccessibleName("Auto fallback VPN (Planet VPN)")
+        self.t_vpnfb.setAccessibleName("Auto fallback VPN (hide.me)")
         self.t_vpnfb.setToolTip("ON: a profile whose VPN badge shows no internet (checked with a real page load, twice) gets Browsec\n"
-                                "reconnected once; if it still has no internet, Browsec is turned off and Planet VPN is turned on and\n"
-                                "connected (the profile restarts once the first time, to load Planet VPN). At most one try per profile\n"
+                                "reconnected once; if it still has no internet, Browsec is turned off and hide.me is turned on and\n"
+                                "connected (the profile restarts once the first time, to load hide.me). At most one try per profile\n"
                                 "per 10 minutes; every step is in the Manager log. 'Back to Browsec' next to the badge switches back.\n"
                                 "OFF: nothing automatic (the 'Use fallback VPN' button still works).")
         v8.addSpacing(8)
-        v8.addWidget(row("Auto fallback VPN (Planet VPN)", self.t_vpnfb))
+        v8.addWidget(row("Auto fallback VPN (hide.me)", self.t_vpnfb))
         self.t_vpnfb.toggled.connect(self._vpnfb_toggled)
         g.addWidget(c8, 5, 0, 1, 2)
         ctl.team_changed.connect(self._team_summary)
@@ -2528,7 +2528,7 @@ class SettingsPage(QWidget):
             return
         self.ctl.settings["vpn_auto_fallback"] = bool(on)
         self.ctl.settings.save()
-        config.log(f"settings: Auto fallback VPN (Planet VPN) {'ON' if on else 'OFF'}")
+        config.log(f"settings: Auto fallback VPN (hide.me) {'ON' if on else 'OFF'}")
         if on and getattr(self.ctl, "vpnfb", None):
             self.ctl.vpnfb.prefetch()
 

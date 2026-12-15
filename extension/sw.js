@@ -678,30 +678,30 @@ async function vpnReconnect() {
     return { ok: true, name: ext.name || "", proxy_back: mode === "pac_script" || mode === "fixed_servers", ms: Date.now() - t0 };
   } catch (e) { return { ok: false, err: String(e && e.message || e).slice(0, 200) }; }
 }
-// ---------- v1.0.36 VPN fallback (Planet VPN) ----------
+// ---------- v1.0.36 VPN fallback (hide.me) ----------
 // When Browsec says "connected" but nothing loads, the Manager (Settings > VPN > Auto fallback VPN, or the user's
-// "Use fallback VPN") switches THIS profile to "Free VPN for Chrome & Ad blocker - Planet VPN Proxy": Browsec off, Planet VPN on and connected.
-// Planet VPN has no API for other extensions and Chrome lets no extension script or debug another extension's pages
-// ("Cannot access a chrome-extension:// URL of different extension", tested). The Manager therefore loads its own
-// unpacked copy of Planet VPN (same store id, from the store CRX) with one extra file, hbm_auto.js, in the popup page:
-// opened as a tab with ?hbm_auto=1 it walks the first-run screens and presses Connect itself, and reports its state in
-// the tab title ("HBM:<state>:<detail>"), which this bridge can read (tabs permission).
-const PLANET_ID = "hipncndjamdcmphkgngojegjblibadbe";
-const PLANET_RX = /planet ?vpn/i;   // "Free VPN for Chrome & Ad blocker - Planet VPN Proxy"
-function isPlanet(x) { return x && (x.id === PLANET_ID || PLANET_RX.test(x.name || "")); }
+// "Use fallback VPN") switches THIS profile to "hide.me Proxy" (free, no account, no data cap): Browsec off, hide.me on
+// and connected. hide.me has no API for other extensions and Chrome lets no extension script or debug another
+// extension's pages ("Cannot access a chrome-extension:// URL of different extension", tested). The Manager therefore
+// loads its own unpacked copy of hide.me (same store id, from the store CRX) with one extra file, hbm_auto.js, in the
+// popup page: opened as a tab with ?hbm_auto=1 it picks a free location and switches the proxy on, checks a real page
+// load through it, and reports its state in the tab title ("HBM:<state>:<detail>"), which this bridge can read (tabs).
+const HIDEME_ID = "ohjocgmpmlfahafbipehkhbaacoemojp";
+const HIDEME_RX = /hide\.?me/i;   // "hide.me Proxy"
+function isHideme(x) { return x && (x.id === HIDEME_ID || HIDEME_RX.test(x.name || "")); }
 async function vpnExts() {
   if (!chrome.management || !chrome.management.getAll) return [];
   return (await chrome.management.getAll()).filter(x => x.type === "extension" && x.id !== chrome.runtime.id && (x.permissions || []).includes("proxy"));
 }
 // which VPN extension holds this profile's proxy (Chrome does not say which one): the only enabled one; with both on,
-// Planet VPN sets fixed_servers and Browsec a PAC script
+// hide.me sets fixed_servers (SOCKS5) and Browsec a PAC script
 async function vpnHolder(mode) {
   try {
     const on = (await vpnExts()).filter(x => x.enabled);
     if (!on.length || !(mode === "pac_script" || mode === "fixed_servers")) return {};
-    if (on.length === 1) return { name: isPlanet(on[0]) ? "Planet VPN" : on[0].name, id: on[0].id };
-    const one = on.find(isPlanet), other = on.find(x => !isPlanet(x));
-    if (mode === "fixed_servers" && one) return { name: "Planet VPN", id: one.id };
+    if (on.length === 1) return { name: isHideme(on[0]) ? "hide.me" : on[0].name, id: on[0].id };
+    const one = on.find(isHideme), other = on.find(x => !isHideme(x));
+    if (mode === "fixed_servers" && one) return { name: "hide.me", id: one.id };
     if (mode === "pac_script" && other) return { name: other.name, id: other.id };
   } catch (e) {}
   return {};
@@ -776,39 +776,41 @@ async function waitProxy(pred, ms) {
   }
   return null;
 }
-async function closePlanetTabs(keepId) {
+async function closeHidemeTabs(keepId) {
   try {
     for (const t of await chrome.tabs.query({})) {
       const u = t.url || t.pendingUrl || "";
       if (t.id === keepId) continue;
-      // Planet VPN opens its own site after install ("freevpnplanet.com/install/...", offers)
-      if (/^https?:\/\/([a-z0-9-]+\.)?(freevpnplanet\.(com|net)|planetvpnarab\.com)\//i.test(u) ||
-          u.startsWith(`chrome-extension://${PLANET_ID}/`)) await chrome.tabs.remove(t.id).catch(() => {});
+      // hide.me opens its welcome page (chrome-extension://<id>/welcome.html) on install; its links go to hide.me
+      if (/^https?:\/\/([a-z0-9-]+\.)?hide\.me\//i.test(u) || u.startsWith(`chrome-extension://${HIDEME_ID}/`)) await chrome.tabs.remove(t.id).catch(() => {});
     }
   } catch (e) {}
 }
-// Browsec off, Planet VPN on + connected (its free location in Browsec's country when it has one: US, UK, FR, NL, DE; else US)
+// Browsec off, hide.me on + connected (its free location in Browsec's country when it has one: US, NL, CH; else US)
 async function vpnFallback(c) {
   const t0 = Date.now(), steps = [];
   const step = s => { steps.push(Math.round((Date.now() - t0) / 1000) + "s " + s); };
-  let tab = null;
+  let tab = null, prevTab = null;
   try {
     const all = await vpnExts();
-    const one = all.find(isPlanet);
-    if (!one) return { ok: false, err: "Planet VPN not installed", need_install: true, steps };
+    const one = all.find(isHideme);
+    if (!one) return { ok: false, err: "hide.me not installed", need_install: true, steps };
     // remember what we turn off, for "Back to Browsec"
-    const others = all.filter(x => !isPlanet(x) && x.enabled);
+    const others = all.filter(x => !isHideme(x) && x.enabled);
     const prev = ((await chrome.storage.local.get("hbm_vpn_prev").catch(() => ({}))) || {}).hbm_vpn_prev || [];
     const ids = Array.from(new Set(prev.concat(others.map(x => x.id))));
     await chrome.storage.local.set({ hbm_vpn_prev: ids });
     for (const x of others) { await chrome.management.setEnabled(x.id, false); step("off " + x.name); }
-    if (!one.enabled) { await chrome.management.setEnabled(one.id, true); step("on Planet VPN"); await sleep(2500); }
+    if (!one.enabled) { await chrome.management.setEnabled(one.id, true); step("on hide.me"); await sleep(2500); }
     // the popup page as a tab, with our automation switched on
     const cc = /^[A-Z]{2}$/.test(c.country || "") ? c.country : "";
-    tab = await chrome.tabs.create({ url: `chrome-extension://${one.id}/popup.html?hbm_auto=1&cc=${cc}`, active: false });
+    // v1.0.36: the popup tab opens in the FOREGROUND (a VPN popup page in a background tab was seen to stall on the
+    // test PC); the tab the user was on is made active again as soon as the popup tab is closed
+    try { const [a] = await chrome.tabs.query({ active: true, lastFocusedWindow: true }); if (a) prevTab = a.id; } catch (e) {}
+    tab = await chrome.tabs.create({ url: `chrome-extension://${one.id}/popup.html?hbm_auto=1&cc=${cc}`, active: true });
     step("popup tab open" + (cc ? " (wants " + cc + ")" : ""));
     let state = "", detail = "", last = "";
-    const end = Date.now() + (c.timeout_ms || 100000);
+    const end = Date.now() + (c.timeout_ms || 125000);
     while (Date.now() < end) {
       await sleep(800);
       const x = await chrome.tabs.get(tab.id).catch(() => null);
@@ -817,29 +819,30 @@ async function vpnFallback(c) {
       if (m && m[0] !== last) { last = m[0]; step("popup " + m[1] + (m[2] ? " " + m[2] : "")); }
       if (m && (m[1] === "connected" || m[1] === "fail")) { state = m[1]; detail = m[2]; break; }
     }
-    if (!state) { state = "fail"; detail = "timeout (" + (last || "no answer from the Planet VPN page") + ")"; }
+    if (!state) { state = "fail"; detail = "timeout (" + (last || "no answer from the hide.me page") + ")"; }
     const ps = await waitProxy(p => (p.value || {}).mode === "fixed_servers", state === "connected" ? 8000 : 1000);
     const held = !!ps;
-    step("proxy " + (held ? "fixed_servers (Planet VPN)" : "not set by Planet VPN"));
+    step("proxy " + (held ? "fixed_servers (hide.me)" : "not set by hide.me"));
     const country = state === "connected" ? (detail.match(/^[A-Z]{2}/) || [""])[0] : "";
     return { ok: state === "connected" && held, state, err: state === "connected" ? (held ? "" : "connected but no proxy") : detail, country,
              wanted: cc, steps, ms: Date.now() - t0 };
   } catch (e) {
     return { ok: false, err: String(e && e.message || e).slice(0, 200), steps, ms: Date.now() - t0 };
   } finally {
-    if (tab) chrome.tabs.remove(tab.id).catch(() => {});
-    closePlanetTabs(-1);
+    if (tab) await chrome.tabs.remove(tab.id).catch(() => {});
+    await closeHidemeTabs(-1);
+    if (prevTab != null) await chrome.tabs.update(prevTab, { active: true }).catch(() => {});
   }
 }
-// "Back to Browsec": Planet VPN off, the VPN it replaced (Browsec) on again
+// "Back to Browsec": hide.me off, the VPN it replaced (Browsec) on again
 async function vpnBack() {
   const t0 = Date.now();
   try {
     const all = await vpnExts();
     const prev = ((await chrome.storage.local.get("hbm_vpn_prev").catch(() => ({}))) || {}).hbm_vpn_prev || [];
-    for (const x of all.filter(isPlanet)) if (x.enabled) await chrome.management.setEnabled(x.id, false);
-    let back = all.filter(x => !isPlanet(x) && prev.includes(x.id));
-    if (!back.length) back = all.filter(x => !isPlanet(x) && /browsec/i.test(x.name || ""));
+    for (const x of all.filter(isHideme)) if (x.enabled) await chrome.management.setEnabled(x.id, false);
+    let back = all.filter(x => !isHideme(x) && prev.includes(x.id));
+    if (!back.length) back = all.filter(x => !isHideme(x) && /browsec/i.test(x.name || ""));
     for (const x of back) await chrome.management.setEnabled(x.id, true);
     await chrome.storage.local.remove("hbm_vpn_prev").catch(() => {});
     const ps = await waitProxy(p => ["pac_script", "fixed_servers"].includes((p.value || {}).mode), 10000);

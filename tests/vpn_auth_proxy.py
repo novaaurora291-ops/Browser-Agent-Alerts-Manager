@@ -1,9 +1,11 @@
 """v1.0.35 test proxy for tests/vpn_auth_e2e.py: needs Basic proxy auth like Browsec's servers. CONNECT only. Logs every request.
 Modes (GET http://127.0.0.1:CTRL/mode?m=...): normal | rechallenge (first request on each new connection gets 407
-even with credentials -> forces Chrome to ask onAuthRequired again, models rotating tokens) | down (every request 502)."""
+even with credentials -> forces Chrome to ask onAuthRequired again, models rotating tokens) | down (every request 502).
+v1.0.36: 4th argument "noauth" = no proxy password (the stand-in for hide.me's servers in tests/vpn_fallback_e2e.py)."""
 import asyncio, base64, sys, time, json
 from aiohttp import web
 PORT = int(sys.argv[1]); CTRL = int(sys.argv[2]); LOG = sys.argv[3]
+NOAUTH = len(sys.argv) > 4 and sys.argv[4] == "noauth"   # v1.0.36: a proxy without a password (like hide.me's SOCKS5 servers)
 GOOD = "Basic " + base64.b64encode(b"hbmtest:secret").decode()
 MODE = {"m": "normal"}
 CONNS = set()
@@ -32,7 +34,7 @@ async def handle(r, w):
             for l in lines[1:]:
                 if ":" in l: a, b = l.split(":", 1); hdr[a.strip().lower()] = b.strip()
             auth = hdr.get("proxy-authorization", "")
-            ok = auth == GOOD and not (MODE["m"] == "rechallenge" and first)
+            ok = NOAUTH or (auth == GOOD and not (MODE["m"] == "rechallenge" and first))
             first = False
             log(method=method, target=target, auth=bool(auth), ok=ok and MODE["m"] != "down")
             if MODE["m"] == "down":
