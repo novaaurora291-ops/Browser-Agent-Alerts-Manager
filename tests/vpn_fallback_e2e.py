@@ -31,6 +31,18 @@ does (state + Fallback.on_job); stop/relaunch = the real profile restarted with 
   M3 click while on hide.me, Browsec works -> stays on Browsec (hide.me off, not in the launch list any more)
   M4 click while Browsec works -> test only (nothing changed)
   M5 Auto fallback VPN OFF + Browsec dead -> click = test + Browsec reconnect only, no hide.me
+v1.0.39 FAST + kill switch: the M cases now expect ONE quick test and ONE vpn_switch job (no Browsec reconnect loop); a
+  leak probe page (tests/ks_leak_lib.py, echo server on this PC's LAN IP) runs in the profile during M1/M2: ZERO direct
+  requests allowed. The bridge's test page gets the simulated exit country through the test-only hook HBM_TEST_GEO.
+v1.0.39 US lock:
+  E5 hide.me is asked for NL on purpose (what v1.0.36-38 sent for Browsec's NL) and the stand-in offers a WORKING
+     Netherlands: hbm_auto must still pick USA only
+  M6 Browsec exits outside the US (simulated country, see LiveCtl.look) -> click -> Browsec reconnect -> still not US ->
+     hide.me asked for US -> USA -> 'VPN on · US (hide.me)'; M7 geo lookup failing on a working Browsec -> nothing fixed
+  R2 REAL hide.me: USA selected + exit US; R3 REAL hide.me asked for NL -> still USA, exit US
+  The local test proxies have no geography (their exit is this PC's own line), so in the M section the exit country the
+  Manager sees is set by the test (LiveCtl.cc: Browsec stand-in -> cc["browsec"], hide.me stand-in -> "US"); the real
+  hide.me (R) uses the real IP lookup.
 usage: python tests/vpn_fallback_e2e.py [code_root]"""
 import json, os, re, shutil, subprocess, sys, time, urllib.request
 import websocket
@@ -40,7 +52,7 @@ sys.path.insert(0, ROOT)
 CENT = os.environ.get("HBM_TEST_CENT") or r"C:\Users\PC LINK\AppData\Local\CentBrowser\Application\chrome.exe"
 BASE = os.environ.get("HBM_E2E_DIR") or r"D:\hbm38_test\e2e"
 PX, CTRL, MGR, DBG, PX2, CTRL2 = 48181, 48182, 48183, 48184, 48185, 48187
-assert "hbm38_test" in BASE or "hbm39_test" in BASE or os.environ.get("HBM_E2E_DIR"), "isolated test dir only"
+assert "hbm38_test" in BASE or "hbm39_test" in BASE or "hbm40_test" in BASE or os.environ.get("HBM_E2E_DIR"), "isolated test dir only"
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from hark_manager import config, vpn_fallback as vf   # noqa: E402
 R, NR = [], []
@@ -147,7 +159,19 @@ def make_hideme_sim(run, key, d=None):
                "background": {"service_worker": "bg.js"}, "action": {"default_popup": "popup.html"}}, open(os.path.join(d, "manifest.json"), "w"))
     open(os.path.join(d, "bg.js"), "w").write(HIDEME_BG)
     open(os.path.join(d, "popup.html"), "w").write(HIDEME_POPUP_HTML)
-    open(os.path.join(d, "jq.js"), "w").write("window.jQuery = function () {};")
+    # v1.0.39: the stand-in's servers are local proxies without geography (they exit through this PC's own line), so the
+    # stand-in's page answers the IP-country services itself with its simulated server country (USA -> US); every other
+    # request (the real page loads hbm_auto checks first) still goes through the proxy. hbm_auto.js itself is the real one.
+    open(os.path.join(d, "jq.js"), "w").write(
+        "window.jQuery = function () {};\n"
+        "(function () { const real = window.fetch.bind(window);\n"
+        "  window.fetch = async function (u, o) { const s = String(u);\n"
+        "    if (/ipinfo\\.io|api\\.country\\.is|ipwho\\.is/.test(s)) {\n"
+        "      const g = await chrome.storage.sync.get(['_selected_server']); const n = String(((g || {})._selected_server || {}).name || '');\n"
+        "      await real('https://hark.com/favicon.ico?hbmgeo=' + Date.now(), { mode: 'no-cors', cache: 'no-store' });\n"
+        "      const cc = /usa|united/i.test(n) ? 'US' : /nether/i.test(n) ? 'NL' : 'CH';\n"
+        "      return new Response(JSON.stringify({ country: cc, country_code: cc }), { status: 200, headers: { 'Content-Type': 'application/json' } }); }\n"
+        "    return real(u, o); }; })();\n")
     vf._patch(d)                       # the Manager's real patch: hbm_auto.js into the popup
     return d
 def hark_tab():
@@ -196,7 +220,15 @@ class LiveCtl:
         self.state, self.windows, self.embedded, self.fr = {}, {self.p.directory: 1}, {}, None
         self.bridge = self
         self.q, self.ran, self.alerts, self.bid = [], [], [], None
+        self.cc = {"browsec": "US", "geo_fail": False}     # v1.0.39: simulated exit country of the local test proxies
+        self.fb_res, self.rlog, self.sw_res = [], [], []
+        self.leak_url = None                                  # v1.0.39: the leak probe page reopened after a restart
         self.vpnfb = vf.Fallback(self)
+
+    vpn_country = core.Controller.vpn_country
+
+    def rec_log(self, p, msg):
+        self.rlog.append(msg)
 
     # what the Controller gives the Fallback
     def bridge_key(self, p):
@@ -230,6 +262,10 @@ class LiveCtl:
         dirs = dirs if isinstance(dirs, list) else [dirs]
         self.launched = [self.base_exts[0]] + dirs
         launch(self.prof, self.launched, url or "https://hark.com/"); time.sleep(10)
+        if self.leak_url:
+            pg = page_ws("")
+            if pg:
+                call(pg, "Target.createTarget", {"url": self.leak_url})
         self.bid = bridge_id()
 
     # the bridge side
@@ -239,6 +275,12 @@ class LiveCtl:
 
     def look(self):
         v = ev(self.bid, "vpnState(true)")
+        if isinstance(v, dict) and v.get("state") == "on":
+            # v1.0.39: the local test proxies exit through this PC's own line; the country is what the test simulates
+            v["real_country"] = v.get("country")
+            v["country"] = "" if self.cc["geo_fail"] else ("US" if v.get("ext") == "hide.me" else self.cc["browsec"])
+            if self.cc["geo_fail"]:
+                v["why"] = "country check blocked"
         st = self.state.setdefault(self.p.directory, {})
         now = time.time()
         st.update(vpn=v if isinstance(v, dict) else {"state": "unknown", "why": "error"}, vpn_t=now, vpn_fresh_t=now, t=now)
@@ -260,14 +302,33 @@ class LiveCtl:
                 res = ev(self.bid, f"vpnNetTest({int(c.get('tries') or 2)})")
             elif typ == "vpn_fallback":
                 res = ev(self.bid, "vpnFallback(" + json.dumps({"country": c.get("country") or "", "timeout_ms": 90000}) + ")")
+                self.fb_res.append((c.get("country"), res))
             elif typ == "vpn_back":
                 res = ev(self.bid, "vpnBack()")
+            elif typ == "vpn_switch":
+                # v1.0.39: the bridge's ONE fast job with the kill switch; the simulated exit country per VPN goes in
+                # through the test-only hook (the local test proxies exit through this PC's own line)
+                geo = {"browsec": "" if self.cc["geo_fail"] else self.cc["browsec"], "hideme": "US"}
+                arg = {"order": c.get("order") or ["hideme", "browsec"], "why": c.get("why") or "", "timeout_ms": 90000}
+                if c.get("no_install"):
+                    arg["no_install"] = True
+                res = ev(self.bid, "(self.HBM_TEST_GEO = " + json.dumps(geo) + ", vpnSwitch(" + json.dumps(arg) + "))")
+                self.sw_res.append((arg["order"], res))
             else:
                 self.ran.append((typ, "ignored")); continue
             res = res if isinstance(res, dict) else {"ok": False, "err": str(res)[:200]}
             self.look()
             self.ran.append((typ, bool(res.get("ok")) if not res.get("need_install") else "need_install"))
             self.vpnfb.on_job(self.p, dict(res, type=typ, id=c.get("id", "")))
+
+
+def core_ran(ran):
+    """The jobs a click ran, minus the fresh VPN look (vpn_check) the Manager queues after a PROVEN vpn_switch to
+    redraw the badge (vpn_fallback.on_job, same as the old fallback) - it is not a retry or a second switch."""
+    r = list(ran)
+    if len(r) >= 2 and r[-1] == ("vpn_check", None) and r[-2] == ("vpn_switch", True):
+        r.pop()
+    return r
 
 
 def drive(app, ctl, btn, limit):
@@ -280,7 +341,7 @@ def drive(app, ctl, btn, limit):
     return False
 
 
-def live_refresh(run, bridge, browsec, key):
+def live_refresh(run, bridge, browsec, key, lab=None):
     from PySide6.QtWidgets import QApplication
     app = QApplication.instance() or QApplication([])
     from hark_manager.ui import widgets as W
@@ -299,6 +360,14 @@ def live_refresh(run, bridge, browsec, key):
         mode("down")
         launch(prof, [browsec, bridge]); time.sleep(8)
         ctl.bid = bridge_id(); ctl.beat(); ctl.look()
+        if lab:
+            # v1.0.39 leak probe: a page in this profile polls an echo server on this PC's LAN IP every 150 ms; a request
+            # that arrives there without a test proxy in between went DIRECT (real IP). Reopened after every restart.
+            ctl.leak_url = lab.url()
+            pg = page_ws("")
+            if pg:
+                call(pg, "Target.createTarget", {"url": ctl.leak_url})
+            time.sleep(2)
         st0 = ctl.vpn(ctl.p)
         badge = W.VpnBadge(13); badge.set_state(*st0, who=ctl.p.name)
         btn = W.VpnRefreshButton(ctl, lambda: ctl.p, badge, 13); btn.show()
@@ -310,9 +379,11 @@ def live_refresh(run, bridge, browsec, key):
         seq = [x[0] for x in ctl.ran]
         v = ctl.vpn(ctl.p)
         print("   M1 ran:", ctl.ran, round(time.time() - t0, 1), "s", flush=True)
-        check("M1 click on 'VPN ?' -> test, Browsec reconnect, test, hide.me (restart to load it), test: in that order, 10-min wait ignored",
-              ok and seq[:3] == ["vpn_check", "vpn_nettest", "vpn_reconnect"] and ("vpn_fallback", "need_install") in ctl.ran
-              and ("restart", True) in ctl.ran and ctl.ran[-2] == ("vpn_fallback", True) and ctl.ran[-1] == ("vpn_nettest", True), ctl.ran)
+        check("M1 v1.0.39 FAST: click on 'VPN ?' -> ONE quick test -> vpn_switch (NO Browsec reconnect) -> hide.me not loaded -> restart -> vpn_switch proven, 10-min wait ignored",
+              ok and seq[:2] == ["vpn_check", "vpn_nettest"] and "vpn_reconnect" not in seq and ("vpn_switch", "need_install") in ctl.ran
+              and ("restart", True) in ctl.ran and core_ran(ctl.ran)[-1] == ("vpn_switch", True), ctl.ran)
+        lk = lab.leaks(t0, time.time()) if lab else []
+        check("M1 LEAK CHECK: the leak probe page in the profile sent ZERO requests DIRECTLY during the whole fix", not lk, lk[:5])
         check("M1 ...badge 'VPN on · XX (hide.me)', icon stopped, profile launched with bridge + hide.me",
               v[0] == "on" and v[1].endswith("(hide.me)") and badge.text() == f"VPN on · {v[1]}" and not btn.busy()
               and vf.ext_dir() in getattr(ctl, "launched", []) and ctl.vpnfb.rec(ctl.p).get("active"), [v, badge.text(), getattr(ctl, "launched", None)])
@@ -322,8 +393,11 @@ def live_refresh(run, bridge, browsec, key):
         ok = drive(app, ctl, btn, 300)
         v = ctl.vpn(ctl.p); ex = exts(ctl.bid)
         print("   M2 ran:", ctl.ran, round(time.time() - t0, 1), "s", flush=True)
-        check("M2 click on hide.me, Browsec still no internet -> tries Browsec (vpn_back, test fails) -> back to hide.me (connected, test OK)",
-              ok and ctl.ran == [("vpn_back", True), ("vpn_nettest", False), ("vpn_fallback", True), ("vpn_nettest", True)], ctl.ran)
+        st2 = " | ".join((ctl.sw_res[-1][1].get("steps") or []) if ctl.sw_res else [])
+        check("M2 click on hide.me, Browsec still no internet -> ONE vpn_switch: Browsec first (fails its US + internet test) -> hide.me USA proven",
+              ok and core_ran(ctl.ran) == [("vpn_switch", True)] and ctl.sw_res[-1][0] == ["browsec", "hideme"] and "Browsec failed" in st2 and "DONE: hide.me" in st2, [ctl.ran, st2])
+        lk = lab.leaks(t0, time.time()) if lab else []
+        check("M2 LEAK CHECK: zero direct requests while hide.me -> Browsec -> hide.me", not lk, lk[:5])
         check("M2 ...badge on hide.me again; hide.me enabled, Browsec off; still in the launch list",
               v[0] == "on" and v[1].endswith("(hide.me)") and any(x["id"] == vf.HIDEME_ID and x["en"] for x in ex)
               and not any("Browsec" in x["name"] and x["en"] for x in ex) and ctl.vpnfb.rec(ctl.p).get("active"), [v, ex])
@@ -334,8 +408,8 @@ def live_refresh(run, bridge, browsec, key):
         ok = drive(app, ctl, btn, 200)
         v = ctl.vpn(ctl.p); ex = exts(ctl.bid)
         print("   M3 ran:", ctl.ran, round(time.time() - t0, 1), "s", flush=True)
-        check("M3 click on hide.me while Browsec works -> vpn_back + test OK, NO hide.me again",
-              ok and ctl.ran == [("vpn_back", True), ("vpn_nettest", True)], ctl.ran)
+        check("M3 click on hide.me while Browsec works -> ONE vpn_switch, Browsec proven first, NO hide.me again",
+              ok and core_ran(ctl.ran) == [("vpn_switch", True)] and (ctl.sw_res[-1][1] or {}).get("via") == "browsec", [ctl.ran, ctl.sw_res[-1][1] if ctl.sw_res else None])
         check("M3 ...stays on Browsec: badge 'VPN on' (Browsec), Browsec enabled, hide.me off, launch list = bridge only",
               v[0] == "on" and "hide.me" not in v[1] and "Browsec" in (ctl.vpn_raw(ctl.p).get("ext") or "")
               and any("Browsec" in x["name"] and x["en"] for x in ex) and not any(x["id"] == vf.HIDEME_ID and x["en"] for x in ex)
@@ -354,9 +428,44 @@ def live_refresh(run, bridge, browsec, key):
         btn.click()
         ok = drive(app, ctl, btn, 200)
         print("   M5 ran:", ctl.ran, round(time.time() - t0, 1), "s", flush=True)
-        check("M5 Auto fallback VPN OFF: click = test, Browsec reconnect, test - no hide.me",
-              ok and [x[0] for x in ctl.ran] == ["vpn_check", "vpn_nettest", "vpn_reconnect", "vpn_nettest"] and ctl.ran[-1][1] is False
-              and not any(x[0] == "vpn_fallback" for x in ctl.ran) and not any(x["id"] == vf.HIDEME_ID and x["en"] for x in exts(ctl.bid)), ctl.ran)
+        check("M5 Auto fallback VPN OFF: click = ONE quick test, REPORT ONLY - no switch, no Browsec reconnect, no hide.me",
+              ok and [x[0] for x in ctl.ran] == ["vpn_check", "vpn_nettest"] and ctl.ran[-1][1] is False
+              and not any(x[0] in ("vpn_switch", "vpn_reconnect", "vpn_fallback") for x in ctl.ran) and not any(x["id"] == vf.HIDEME_ID and x["en"] for x in exts(ctl.bid)), ctl.ran)
+        # M6 v1.0.39 US lock: Browsec works but exits in NL -> fixed back to US through hide.me USA
+        ctl.settings["vpn_auto_fallback"] = True
+        mode("normal")
+        ctl.cc["browsec"] = "NL"
+        ctl.look()
+        badge.set_state(*ctl.vpn(ctl.p), who=ctl.p.name)
+        check("M6 Browsec works, exit NL -> badge red 'VPN · Not US' (tooltip NL)", ctl.vpn(ctl.p) == ("notus", "NL") and badge.text() == "VPN · Not US" and "NL" in badge.toolTip(),
+              [ctl.vpn(ctl.p), badge.text()])
+        ctl.ran.clear(); ctl.fb_res.clear(); t0 = time.time()
+        btn.click()
+        ok = drive(app, ctl, btn, 300)
+        v = ctl.vpn(ctl.p)
+        print("   M6 ran:", ctl.ran, round(time.time() - t0, 1), "s", flush=True)
+        st6 = " | ".join((ctl.sw_res[-1][1].get("steps") or []) if ctl.sw_res else [])
+        print("   M6 switch steps:", st6, flush=True)
+        check("M6 click -> ONE quick test (internet OK but not US) -> NO Browsec reconnect -> vpn_switch (hide.me USA first) -> proven",
+              ok and [x[0] for x in core_ran(ctl.ran)] == ["vpn_check", "vpn_nettest", "vpn_switch"] and core_ran(ctl.ran)[-1] == ("vpn_switch", True)
+              and ctl.sw_res and ctl.sw_res[-1][0] == ["hideme", "browsec"], [ctl.ran, [a for a, _r in ctl.sw_res]])
+        check("M6 hbm_auto selected USA only (never Netherlands), badge 'VPN on · US (hide.me)'",
+              "connect usa" in st6 and "netherlands" not in st6.lower().replace("asked nl", "") and v == ("on", "US (hide.me)") and badge.text() == "VPN on · US (hide.me)", [st6, v, badge.text()])
+        check("M6 country decisions in the recovery log", any("NOT United States" in x for x in ctl.rlog) and any("United States (locked" in x for x in ctl.rlog), ctl.rlog[-8:])
+        # M7 geo lookup fails on a working Browsec -> nothing fixed
+        ctl.ran.clear()
+        mode("normal")
+        ev(ctl.bid, "vpnBack()")
+        ctl.vpnfb.save_rec(ctl.p, active=False)
+        ctl.vpnfb.fb[ctl.p.directory] = {"phase": "idle"}
+        ctl.cc.update(browsec="US", geo_fail=True)
+        ctl.look()
+        ctl.ran.clear()
+        btn.click()
+        ok = drive(app, ctl, btn, 120)
+        print("   M7 ran:", ctl.ran, flush=True)
+        check("M7 geo lookup fails on a working Browsec -> 'VPN on' (country unknown), test only, no switch",
+              ok and ctl.ran == [("vpn_check", None), ("vpn_nettest", True)] and ctl.vpn(ctl.p) == ("on", ""), [ctl.ran, ctl.vpn(ctl.p)])
     finally:
         try: mode("normal")
         except Exception: pass
@@ -405,9 +514,9 @@ def main():
         ex = exts(bid)
         check("E5 Browsec turned off, hide.me on", any(x["id"] == vf.HIDEME_ID and x["en"] for x in ex) and not any("Browsec" in x["name"] and x["en"] for x in ex), ex)
         st = fb.get("steps", [])
-        check("E5 hbm_auto: Netherlands (Browsec's country) picked, a real page load through it, then connected (exit = what the IP lookup saw)",
-              fb.get("ok") and any("popup testing netherlands" in x for x in st) and any(re.search(r"popup connected [A-Z]{2}\|Netherlands via", x) for x in st)
-              and re.fullmatch(r"[A-Z]{2}", fb.get("country") or ""), fb)
+        check("E5 v1.0.39 US lock: asked NL and a WORKING Netherlands offered -> hbm_auto picks USA only, real page load, connected",
+              fb.get("ok") and any("popup connect usa" in x for x in st) and not any(re.search(r"popup (connect|testing) netherlands", x) for x in st)
+              and any(re.search(r"popup connected [A-Z]{2}\|USA via", x) for x in st), fb)
         print("   steps:", st, round(time.time() - t0, 1), "s")
         act = ev(bid, "chrome.tabs.query({active:true}).then(t=>t.map(x=>x.url))")
         check("E5 the user's tab (hark.com) is the active tab again after the popup tab closed", any("hark.com" in (u or "") for u in act), act)
@@ -434,7 +543,11 @@ def main():
     # ---- v1.0.37 the refresh icon through the real Manager logic ----
     if hsim and os.environ.get("HBM_E2E_SKIP_M") != "1":
         try:
-            live_refresh(run, bridge, browsec, key)
+            sys.path.insert(0, os.path.join(ROOT, "tests"))
+            from ks_leak_lib import LeakLab
+            lab = LeakLab(os.path.join(run, "leak.jsonl"), ports=(48191, 48192, 48193)).start()
+            print(f"   leak probe: echo on {lab.ip}:{lab.echo_port}", flush=True)
+            live_refresh(run, bridge, browsec, key, lab)
         except Exception as e:
             import traceback; traceback.print_exc()
             check("M live refresh section ran without an error", False, repr(e))
@@ -447,18 +560,24 @@ def main():
         bid = bridge_id(); ex = exts(bid)
         check("R1 real hide.me (unpacked store CRX) loads in Cent with its store id, enabled", any(x["id"] == vf.HIDEME_ID and x["en"] for x in ex), ex)
         hark_tab()
-        fb = ev(bid, "vpnFallback({country:'NL', timeout_ms: 110000})")
+        fb = ev(bid, "vpnFallback({country:'US', timeout_ms: 110000})")
         print("   real steps:", fb.get("steps"))
         st = " | ".join(fb.get("steps") or [])
         print("   REAL_CONNECTED:", "yes" if re.search(r"popup (testing|connected|retry)", st) else "no", flush=True)
         if fb.get("ok"):
             nt = ev(bid, "vpnNetTest(2)"); v = ev(bid, "vpnState(true)")
-            check("R2 REAL hide.me auto-connected by hbm_auto (NL picked) + internet OK + badge 'hide.me' + exit country NL",
-                  nt.get("ok") and v.get("ext") == "hide.me" and fb.get("country") == "NL" and v.get("country") == "NL", [fb, nt, v])
+            check("R2 REAL hide.me auto-connected by hbm_auto: USA selected + internet OK + badge 'hide.me' + exit country US",
+                  nt.get("ok") and v.get("ext") == "hide.me" and fb.get("country") == "US" and v.get("country") == "US"
+                  and "popup connect usa" in st and "netherlands" not in st.lower(), [fb, nt, v])
+            print("   REAL_USA_SELECTED:", "yes" if "popup connect usa" in st else "no", "exit", v.get("country"), flush=True)
             fb4 = ev(bid, "vpnBack()")
-            fb5 = ev(bid, "vpnFallback({country:'PK', timeout_ms: 110000})")
+            fb5 = ev(bid, "vpnFallback({country:'NL', timeout_ms: 110000})")
             v = ev(bid, "vpnState(true)")
-            check("R3 REAL hide.me, Browsec country not free on hide.me (PK) -> USA, exit US", fb5.get("ok") and fb5.get("country") == "US" and v.get("country") == "US", [fb4, fb5, v])
+            st5 = " | ".join(fb5.get("steps") or [])
+            print("   real steps (asked NL):", fb5.get("steps"))
+            check("R3 REAL hide.me asked for NL (old behaviour) -> still USA, exit US; Netherlands never selected",
+                  fb5.get("ok") and fb5.get("country") == "US" and v.get("country") == "US" and "popup connect usa" in st5
+                  and not re.search(r"popup (connect|testing) netherlands", st5), [fb4, fb5, v])
         elif re.search(r"popup (testing|retry)", st) and "nothing loads" in (fb.get("err") or ""):
             not_run("R2 real hide.me traffic", f"hide.me took the proxy (SOCKS5) but nothing loaded through it on THIS network: {fb.get('err')}")
         else:

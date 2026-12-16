@@ -8,7 +8,8 @@ No browser, no network.
     at step 1 (later steps never run, the badge names the step)
   - Hark unreachable with a good VPN -> FAILED at step 2, the page stays (rec_end restore=False)
   - Hark unreachable because the VPN has no internet -> WAIT, VPN fixed, Hark re-checked FIXED
-  - VPN no internet -> Browsec reconnect / hide.me; VPN OFF -> fixed too; Browsec missing -> store page + hide.me
+  - VPN no internet -> v1.0.39 FAST: one quick test -> ONE switch job with the kill switch (hide.me USA, Browsec only if it
+    passes; else traffic blocked); VPN OFF -> Browsec first; Browsec missing -> store page + hide.me
   - one run per profile (a second click follows it); background mode is quiet but logs; the VPN icon runs steps 1-3;
     the header Refresh runs every profile one at a time, then the refresh, with a summary
 usage: python tests/test_recovery.py [code_root]"""
@@ -77,6 +78,9 @@ class World:
         self.reconnect_connects = True     # Browsec off/on connects it when it was off
         self.holder = "browsec"            # who holds the proxy: browsec / hide.me / ''
         self.hideme_loaded, self.hideme_ok = True, True
+        self.browsec_cc, self.hideme_cc = "US", "US"   # v1.0.39: exit countries (Browsec's selected location, hide.me's)
+        self.blocked = False               # v1.0.39 kill switch left ON (every VPN failed)
+        self.ks = []                       # v1.0.39 what the simulated bridge did, in order (kill switch audit)
         self.__dict__.update(kw)
         if not self.connected:
             self.holder = ""
@@ -85,6 +89,8 @@ class World:
         return self.open and self.installed and self.enabled and self.dev_mode and self.alive
 
     def net(self):
+        if self.blocked:
+            return False
         if self.holder == "browsec":
             return self.proxy_ok
         if self.holder == "hide.me":
@@ -100,12 +106,14 @@ class World:
         return out
 
     def vpn(self):
+        if self.blocked:
+            return {"state": "blocked", "why": "VPN failed: " + "; ".join(x for x in self.ks if x.startswith("fail")), "exts": self.exts()}
         if self.holder == "browsec":
             if self.proxy_ok:
-                return {"state": "on", "country": "NL", "ext": "Browsec VPN", "exts": self.exts()}
+                return {"state": "on", "country": self.browsec_cc, "ext": "Browsec VPN", "exts": self.exts()}
             return {"state": "noinet", "why": "no internet through vpn", "ext": "Browsec VPN", "exts": self.exts()}
         if self.holder == "hide.me":
-            return ({"state": "on", "country": "US", "ext": "hide.me", "exts": self.exts()} if self.hideme_ok else
+            return ({"state": "on", "country": self.hideme_cc, "ext": "hide.me", "exts": self.exts()} if self.hideme_ok else
                     {"state": "noinet", "why": "no internet through vpn", "ext": "hide.me", "exts": self.exts()})
         return {"state": "off", "exts": self.exts()}
 
@@ -303,6 +311,42 @@ class Ctl:
                     st["vpn_reconnect"] = {"ok": False, "err": "no VPN extension found"}
                 st["vpn_reconnect_t"] = now
                 st["vpn"], st["vpn_fresh_t"] = w.vpn(), now
+            elif typ == "vpn_switch":
+                # v1.0.39 the bridge's ONE fast job (extension/sw.js vpnSwitch), simulated with its kill-switch order
+                order = c.get("order") or ["hideme", "browsec"]
+                if "hideme" in order and not w.hideme_loaded and not c.get("no_install"):
+                    res = {"ok": False, "need_install": True, "err": "hide.me not installed"}
+                else:
+                    self.sw_asked.append((list(order), c.get("country")))
+                    w.ks.append("ks_on")
+                    res = {"ok": False, "blocked": True}
+                    errs = []
+                    for cand in order:
+                        if cand == "hideme":
+                            if not w.hideme_loaded:
+                                errs.append("hide.me not installed"); continue
+                            w.ks += ["blackhole", "browsec_off", "hideme_on"]
+                            if w.hideme_ok and w.hideme_cc == "US":
+                                w.holder = "hide.me"; w.ks.append("us_proven"); res = {"ok": True, "holder": "hide.me", "via": "hideme", "country": "US"}; break
+                            w.ks.append("fail hide.me USA"); errs.append("hide.me USA failed")
+                        else:
+                            if not w.browsec:
+                                errs.append("no Browsec"); continue
+                            w.ks += ["blackhole", "hideme_off", "browsec_on"]
+                            w.holder = "browsec"
+                            if w.reconnect_fixes:
+                                w.proxy_ok = True
+                            if w.proxy_ok and w.browsec_cc == "US":
+                                w.ks.append("us_proven"); res = {"ok": True, "holder": "Browsec VPN", "via": "browsec", "country": "US"}; break
+                            w.ks.append("fail Browsec"); errs.append("Browsec failed")
+                    if res.get("ok"):
+                        w.ks.append("ks_off"); w.blocked = False
+                    else:
+                        w.holder, w.blocked = "", True
+                        res["err"] = "; ".join(errs)
+                    res["steps"] = ["12:00:00.000Z +0.0s " + x for x in w.ks]
+                st["vpn"], st["vpn_t"], st["vpn_fresh_t"] = w.vpn(), now, now
+                self.vpnfb.on_job(p, dict(res, type=typ, id=c.get("id", "")))
             elif typ in ("vpn_nettest", "vpn_fallback", "vpn_back"):
                 if typ == "vpn_nettest":
                     res = {"ok": w.net(), "tries": [{"via": "hark tab", "net": w.net()}]}
@@ -311,7 +355,9 @@ class Ctl:
                         res = {"ok": False, "err": "hide.me not installed", "need_install": True}
                     else:
                         w.holder = "hide.me"
-                        res = {"ok": w.hideme_ok, "state": "connected" if w.hideme_ok else "fail", "country": "US"}
+                        self.fb_asked.append(c.get("country"))
+                        res = {"ok": w.hideme_ok, "state": "connected" if w.hideme_ok else "fail", "country": w.hideme_cc if w.hideme_ok else "",
+                               "err": "" if w.hideme_ok else "US unavailable: hide.me USA did not give internet"}
                 else:
                     w.holder = "browsec" if w.browsec else ""
                     res = {"ok": w.browsec}
@@ -323,6 +369,8 @@ class Ctl:
 def make(**worlds):
     c = Ctl(worlds)
     c.ran = []
+    c.fb_asked = []
+    c.sw_asked = []
     c.tick()
     return c
 
@@ -427,30 +475,34 @@ check("T8 Hark unreachable with a working VPN -> VPN checked (real test OK, noth
       and types(c).count("hark_check") == 2 and "vpn_reconnect" not in types(c) and "although the VPN check passed" in run.row("hark")["detail"], [rows(run), types(c), run.row("hark")])
 check("T8 the failing step's page stays on screen (rec_end restore=False)", c.ran[-1][1] == "rec_end" and c.ran[-1][3] is False, c.ran[-1])
 
-# ---- T9 Hark unreachable because Browsec has no internet; reconnect fixes it ----
+# ---- T9 Hark unreachable because Browsec has no internet -> FAST switch to hide.me USA ----
 c = make(a=World(proxy_ok=False, reconnect_fixes=True))
 run = c.recover(c.p("a"), "master", True)
 t = types(c)
-check("T9 no internet: Hark WAIT -> VPN fixed (Browsec reconnect) -> Hark re-checked FIXED -> status + refresh OK",
+check("T9 no internet: Hark WAIT -> VPN FIXED by the FAST switch (NO Browsec reconnect / retry loop) -> Hark re-checked FIXED -> status + refresh OK",
       rows(run) == [("bridge", "OK"), ("hark", "FIXED"), ("vpn", "FIXED"), ("status", "OK"), ("refresh", "OK")]
-      and t.count("hark_check") == 2 and "vpn_reconnect" in t and t.index("vpn_reconnect") < len(t) - 1 - t[::-1].index("hark_check"), [rows(run), t])
-check("T9 the reconnect ran visibly (Browsec's page in front)", any(x[1] == "vpn_reconnect" and x[2] for x in c.ran), c.ran)
+      and t.count("hark_check") == 2 and "vpn_reconnect" not in t and t.count("vpn_switch") == 1 and t.count("vpn_nettest") == 1
+      and t.index("vpn_switch") < len(t) - 1 - t[::-1].index("hark_check"), [rows(run), t])
+check("T9 the switch ran visibly, hide.me USA first", any(x[1] == "vpn_switch" and x[2] for x in c.ran) and c.sw_asked == [(["hideme", "browsec"], "US")], (c.ran, c.sw_asked))
 
-# ---- T10 VPN no internet, reconnect does not help, hide.me does ----
+# ---- T10 VPN no internet -> one quick test -> hide.me USA proven ----
 c = make(a=World(proxy_ok=False, reconnect_fixes=False))
 a = c.p("a")
 run = c.recover(a, "master", True)
 t = types(c)
-check("T10 Browsec dead: test -> reconnect -> test -> hide.me -> test OK: VPN FIXED, badge 'on · US (hide.me)'",
-      run.row("vpn")["state"] == "FIXED" and [x for x in t if x.startswith("vpn_")][:4] == ["vpn_check", "vpn_nettest", "vpn_reconnect", "vpn_nettest"]
-      and "vpn_fallback" in t and c.vpn(a) == ("on", "US (hide.me)") and run.overall() == "FIXED", [rows(run), t, c.vpn(a)])
+check("T10 Browsec dead: ONE quick test -> ONE switch (kill switch, hide.me USA) -> VPN FIXED, badge 'on · US (hide.me)'",
+      run.row("vpn")["state"] == "FIXED" and [x for x in t if x.startswith("vpn_")][:3] == ["vpn_check", "vpn_nettest", "vpn_switch"]
+      and "vpn_reconnect" not in t and c.vpn(a) == ("on", "US (hide.me)") and run.overall() == "FIXED", [rows(run), t, c.vpn(a)])
+w = c.w(a)
+check("T10 kill switch order: ON before Browsec off, blackhole before Browsec off, released only after the US exit was proven",
+      w.ks.index("ks_on") < w.ks.index("blackhole") < w.ks.index("browsec_off") < w.ks.index("us_proven") < w.ks.index("ks_off"), w.ks)
 
-# ---- T11 VPN OFF (Browsec not connected, plain internet works) -> fixed too ----
+# ---- T11 VPN OFF (Browsec not connected, plain internet works) -> Browsec first under the kill switch ----
 c = make(a=World(connected=False))
 a = c.p("a")
 run = c.recover(a, "master", True)
-check("T11 VPN off / not connected (internet works) -> Browsec reconnect connects it: VPN FIXED, on · NL",
-      run.row("vpn")["state"] == "FIXED" and "vpn_reconnect" in types(c) and c.vpn(a) == ("on", "NL"), [rows(run), types(c), c.vpn(a)])
+check("T11 VPN off / not connected (internet works) -> ONE switch, Browsec first (US + internet proven): VPN FIXED, on · US",
+      run.row("vpn")["state"] == "FIXED" and c.sw_asked and c.sw_asked[0][0] == ["browsec", "hideme"] and c.vpn(a) == ("on", "US"), [rows(run), types(c), c.vpn(a), c.sw_asked])
 
 # ---- T12 Browsec not installed, hide.me available -> store page + hide.me ----
 c = make(a=World(browsec=False, connected=False))
@@ -522,6 +574,80 @@ c = make(a=World(open=False))
 run = c.recover(c.p("a"), "master", True)
 check("T20 closed browser -> the Refresh opens it, bridge live: step 1 FIXED, rest OK",
       any(x[0] == "open" for x in c.calls) and rows(run)[0] == ("bridge", "FIXED") and run.overall() == "FIXED", [rows(run), c.calls])
+
+# ---- T21-T25 v1.0.39 US lock: the exit location must stay United States in every recovery ----
+c = make(a=World(browsec_cc="NL"))
+a = c.p("a")
+check("T21 Browsec on NL with internet: badge red 'Not US' (notus NL) before any recovery", c.vpn(a) == ("notus", "NL"), c.vpn(a))
+run = c.recover(a, "master", True)
+t = types(c)
+check("T21 master Refresh: internet works but exit NL -> failing VPN step -> FAST switch (no Browsec reconnect) -> hide.me USA: VPN FIXED, 'on · US (hide.me)'",
+      run.row("vpn")["state"] == "FIXED" and "vpn_reconnect" not in t and "vpn_switch" in t and c.vpn(a) == ("on", "US (hide.me)") and run.overall() == "FIXED", [rows(run), t, c.vpn(a)])
+check("T21 the switch asked for US only", [x[1] for x in c.sw_asked] == ["US"], c.sw_asked)
+lt = logtext(a)
+check("T21 country decisions + the bridge's time-stamped kill-switch steps in the recovery log",
+      "NOT United States" in lt and "locked" in lt and "hide.me US" in lt and "12:00:00.000Z +0.0s ks_on" in lt, lt[-1500:])
+
+c = make(a=World(browsec_cc="NL", hideme_ok=False))
+a = c.p("a")
+run = c.recover(a, "master", True)
+check("T22 Browsec NL + hide.me USA unavailable -> Browsec fails the US check too -> VPN step FAILED 'VPN failed · traffic blocked', never another country",
+      run.failed == "vpn" and "traffic blocked" in run.row("vpn")["detail"] and [x[1] for x in c.sw_asked] == ["US"] and c.vpn(a)[0] == "blocked", [rows(run), run.row("vpn"), c.sw_asked, c.vpn(a)])
+check("T22 alert names 'VPN failed · traffic blocked'", any("traffic blocked" in x[1].lower() for x in c.calls if x[0] == "alert"), c.calls)
+check("T22 the kill switch stays ON (never released, Browsec not left on)", "ks_off" not in c.w(a).ks and c.w(a).blocked and c.w(a).holder == "", c.w(a).ks)
+
+c = make(a=World(browsec_cc="DE"))
+c.settings["vpn_auto_fallback"] = False
+a = c.p("a")
+run = c.recover(a, "vpn", True)
+check("T23 Auto fallback VPN OFF + Browsec on DE -> REPORT ONLY (no switch, no reconnect), step FAILED with the reason (set Browsec to United States)",
+      run.failed == "vpn" and "vpn_switch" not in types(c) and "vpn_reconnect" not in types(c) and "Browsec is not on United States" in run.row("vpn")["detail"], [rows(run), types(c), run.row("vpn")])
+
+c = make(a=World(holder="hide.me", hideme_cc="NL"))      # an older version left hide.me on Netherlands
+a = c.p("a")
+c.vpnfb.save_rec(a, active=True)
+run = c.recover(a, "vpn", True)
+t = types(c)
+check("T24 hide.me on NL (left by an older version) -> VPN icon: ONE switch, Browsec first (US) -> works -> stays on Browsec US: FIXED",
+      run.row("vpn")["state"] in ("FIXED", "OK") and c.sw_asked and c.sw_asked[0][0] == ["browsec", "hideme"] and c.vpn(a) == ("on", "US"), [rows(run), t, c.vpn(a)])
+
+c = make(a=World())
+a = c.p("a")
+c.tick()
+st = c.state[a.directory]
+st["vpn"] = {"state": "on", "country": "", "why": "country check blocked", "ext": "Browsec VPN", "exts": c.w(a).exts()}
+_vpn = World.vpn
+c.w(a).vpn = lambda: {"state": "on", "country": "", "why": "country check blocked", "ext": "Browsec VPN", "exts": c.w(a).exts()}
+run = c.recover(a, "vpn", True)
+check("T25 geo lookup fails (country unknown) on a working VPN -> NOT a failure: VPN OK, no switch",
+      run.row("vpn")["state"] == "OK" and "vpn_reconnect" not in types(c) and "vpn_switch" not in types(c) and c.vpn(a) == ("on", ""), [rows(run), types(c), c.vpn(a)])
+check("T25 ...the unknown country is logged", "geo lookup failed" in logtext(a), logtext(a)[-800:])
+
+# ---- T26-T29 v1.0.39 FAST + kill switch ----
+c = make(a=World(proxy_ok=False, hideme_ok=False, reconnect_fixes=True))
+a = c.p("a")
+run = c.recover(a, "master", True)
+w = c.w(a)
+check("T26 hide.me USA fails, Browsec passes the US + internet test after it (fresh session) -> Browsec kept: VPN FIXED, kill switch released after the proof",
+      run.row("vpn")["state"] == "FIXED" and c.vpn(a) == ("on", "US") and w.ks.index("fail hide.me USA") < w.ks.index("browsec_on") < w.ks.index("us_proven") < w.ks.index("ks_off"), [rows(run), w.ks, c.vpn(a)])
+
+c = make(a=World(proxy_ok=False, hideme_ok=False, reconnect_fixes=False))
+a = c.p("a")
+run = c.recover(a, "master", True)
+check("T27 hide.me USA fails and Browsec still has no internet -> FAILED, 'VPN failed · traffic blocked', badge blocked; traffic never released",
+      run.failed == "vpn" and "traffic blocked" in run.row("vpn")["detail"] and c.vpn(a)[0] == "blocked" and "ks_off" not in c.w(a).ks, [rows(run), c.vpn(a), c.w(a).ks])
+check("T27 the step log says traffic stays blocked ([killswitch])", "[killswitch]" in logtext(a) and "nothing goes direct" in logtext(a), logtext(a)[-600:])
+c.w(a).hideme_ok = True
+run = c.recover(a, "vpn", True)
+check("T28 blocked profile -> VPN icon switches again at once (no test that cannot pass) -> hide.me USA proven -> released: FIXED",
+      run.row("vpn")["state"] == "FIXED" and c.vpn(a) == ("on", "US (hide.me)") and not c.w(a).blocked, [rows(run), c.vpn(a)])
+
+c = make(a=World(proxy_ok=False))
+c.settings["vpn_auto_fallback"] = False
+a = c.p("a")
+run = c.recover(a, "vpn", True)
+check("T29 Auto fallback VPN OFF + Browsec no internet -> report only: no switch, no Browsec retry, FAILED with 'Auto fallback VPN (hide.me) is OFF'",
+      run.failed == "vpn" and "vpn_switch" not in types(c) and "vpn_reconnect" not in types(c) and "is OFF" in run.row("vpn")["detail"], [rows(run), types(c), run.row("vpn")])
 
 print(f"SUMMARY {sum(R)}/{len(R)} PASS")
 sys.exit(0 if all(R) else 1)

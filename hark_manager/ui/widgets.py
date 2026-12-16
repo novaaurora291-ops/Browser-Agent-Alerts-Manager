@@ -305,10 +305,19 @@ class VpnBadge(QFrame):
     STYLES = {"on": ("#EAF8D2", "#1F7A1F", "#1F7A1F"), "off": ("#F0F2F4", "#2B3036", "#2B3036"),
               "unknown": ("#F0F2F4", "#2B3036", "#5B616B"), "noinet": ("#FDE8E8", "#B42318", "#B42318"),
               # v1.0.36 VPN fallback: running (amber) / failed (red)
-              "fbrun": ("#FFF4DB", "#8A5300", "#B26A00"), "fbfail": ("#FDE8E8", "#B42318", "#B42318")}
+              "fbrun": ("#FFF4DB", "#8A5300", "#B26A00"), "fbfail": ("#FDE8E8", "#B42318", "#B42318"),
+              # v1.0.39 US lock: the exit country is not United States (red, like no internet)
+              "notus": ("#FDE8E8", "#B42318", "#B42318"),
+              # v1.0.39 kill switch: every VPN failed, traffic blocked on purpose (red)
+              "blocked": ("#FDE8E8", "#B42318", "#B42318")}
+    BLOCKED_TEXT = "VPN failed · traffic blocked"
+    BLOCKED_TIP = ("Kill switch ON: the VPN could not be switched to a proven United States connection (hide.me USA failed and "
+                   "Browsec did not pass the US + internet test), so this profile's traffic is BLOCKED on purpose - nothing is "
+                   "sent from your real IP. The Hark tabs are paused (blank) and come back as soon as a VPN works. WebRTC is "
+                   "limited to the proxy. Press ↻ to try again now (hide.me USA, then Browsec); the automatic retry runs every 10 minutes.")
     NOINET_TIP = "Browsec says connected, but nothing loads through its server."
     WIDTH_TEXT = "VPN on · US (hide.me)"        # v1.0.37: the badge text area is always exactly this wide
-    WIDTH_ALSO = ("Reconnecting Browsec…", "Fallback VPN failed")   # ...or the widest of these (each fix step fits uncut)
+    WIDTH_ALSO = ("Reconnecting Browsec…", "Fallback VPN failed", "VPN failed · traffic blocked")   # ...or the widest of these (each fits uncut)
     REFRESH_HINT = "Press ↻ to check again (it fixes the VPN automatically if needed)."
 
     # v1.0.34: what each short reason means (tooltip)
@@ -377,8 +386,10 @@ class VpnBadge(QFrame):
             return
         text = {"on": f"VPN on · {info}" if info else "VPN on", "off": "VPN off",
                 "noinet": "VPN · No internet",
+                "notus": "VPN · Not US",
+                "blocked": self.BLOCKED_TEXT,
                 "fbrun": info or "Switching VPN…",           # v1.0.37: the step alone (the shield says VPN)
-                "fbfail": "Fallback VPN failed"}.get(state, f"VPN ? · {info}" if info else "VPN unknown")
+                "fbfail": info if (info or "").startswith("Fallback VPN failed (") else "Fallback VPN failed"}.get(state, f"VPN ? · {info}" if info else "VPN unknown")
         bg, fg, icol = self.STYLES.get(state, self.STYLES["unknown"])
         if (state, text) != self.state:
             self.state = (state, text)
@@ -395,10 +406,16 @@ class VpnBadge(QFrame):
                f"Browsec connected · public IP country {info} (checked from this profile)" if info else
                "Connected, country check blocked: pages load through the VPN in this profile, but the IP-country services did not answer. " + self.REFRESH_HINT,
                "noinet": self.NOINET_TIP + " " + self.REFRESH_HINT,
+               "notus": (f"Exit country is {(info or '?').replace('(hide.me)', '').strip() or '?'}{' through hide.me' if 'hide.me' in (info or '') else ''}, "
+                         "not United States (checked from this profile). The VPN location is locked to United States: "
+                         "recovery switches it back (Browsec on United States, else hide.me USA). " + self.REFRESH_HINT),
                "off": "No VPN proxy is on in this profile (confirmed)",
+               "blocked": self.BLOCKED_TIP + (f"\nLast attempt: {info}" if info else ""),
                "fbrun": f"Automatic VPN fix running in this profile: {info}",
-               "fbfail": f"{info}: Browsec had no internet and the fallback VPN (hide.me) did not fix it. Browsec is back on. "
-                         "See the Manager log ('vpn fallback'). The next automatic try is after 10 minutes; press ↻ to try now."}.get(
+               "fbfail": (f"{info}: hide.me could not connect to USA (or did not exit in the US). The VPN location is locked to "
+                          "United States, so no other country (Netherlands / Switzerland) is used. ") if "US unavailable" in (info or "") else
+                         f"{info}: the VPN could not be fixed. See the profile's recovery log (••• > Open recovery log). "
+                         "The next automatic try is after 10 minutes; press ↻ to try now."}.get(
             state, f"VPN status not verified: {info}. {self.WHY.get(info, '')} {self.REFRESH_HINT}".replace("  ", " "))
         self.setToolTip(text + "\n" + tip)
         self.setAccessibleName(f"VPN badge {who}: {text}".strip())

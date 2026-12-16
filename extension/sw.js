@@ -381,7 +381,8 @@ async function runCommands(cmds) {
         vpnCache.at = 0;
         await postReport({ email: await getEmail(), tag: await getTag(), ext_id: chrome.runtime.id, ver: chrome.runtime.getManifest().version, build: CODE_BUILD,
                            tabs: [], windows: [], hark: null, vpn_only: true, vpn_reconnect: rc, vpn: await vpnState(true) });
-      } else if (c.type === "vpn_nettest" || c.type === "vpn_fallback" || c.type === "vpn_back") {
+      } else if (c.type === "vpn_nettest" || c.type === "vpn_fallback" || c.type === "vpn_back" || c.type === "vpn_switch") {
+        // v1.0.39 vpn_switch: the FAST switch with the kill switch (see vpnSwitch)
         // v1.0.36: the VPN fallback steps the Manager runs (auto when Browsec has no internet, or the user's
         // "Use fallback VPN" / "Back to Browsec"). They take up to ~90 s: run in the background (one at a time) and
         // post their own answer, so other commands for this profile are not held up.
@@ -606,10 +607,22 @@ async function vpnGoodLoad(key) {
   try { const g = ((await chrome.storage.local.get("hbm_vpn_good")) || {}).hbm_vpn_good; if (g && g.key === key && g.country) vpnGood = g; } catch (e) {}
 }
 function vpnGoodSave() { try { chrome.storage.local.set({ hbm_vpn_good: vpnGood }); } catch (e) {} }
+async function webrtcGet() {
+  try { const g = await chrome.privacy.network.webRTCIPHandlingPolicy.get({}); return { value: g.value || "", lvl: g.levelOfControl || "" }; } catch (e) { return null; }
+}
 async function vpnState(force) {
   let ps;
   try { ps = await chrome.proxy.settings.get({ incognito: false }); } catch (e) { return { state: "unknown", why: "proxy api" }; }
   const lvl = ps.levelOfControl || "", mode = (ps.value || {}).mode || "";
+  // v1.0.39 kill switch: while it is ON (a switch running, or every VPN failed) the profile's traffic is blocked on
+  // purpose: no IP lookups (they could not pass anyway), the badge says "VPN failed · traffic blocked"
+  const ks = await ksGet();
+  const ourPac = lvl === "controlled_by_this_extension" && ((ps.value || {}).pacScript || {}).data === KS_PAC_DATA;
+  if ((ks && ks.on) || ourPac) {
+    vpnCache = { key: "", country: "", at: 0, page: null, via: "" };
+    return { state: "blocked", why: (ks && ks.why) || "kill switch on", lvl, mode, at: Date.now(), exts: await vpnExtList(), webrtc: await webrtcGet(),
+             ks: { since: (ks && ks.since) || 0, dnr: !!(ks && ks.dnr), proxy: ourPac || !!(ks && ks.proxy), busy: ksBusy, tabs: ((ks && ks.tabs) || []).length } };
+  }
   // the bridge never sets a proxy itself, so a pac/fixed proxy that policy does not hold is a VPN extension's
   // (Browsec). Its level reads "controllable_by_this_extension" (not "controlled_by_other_extensions") once the
   // bridge was (re)loaded after the VPN: Chrome ranks the newest-installed extension first.
@@ -636,6 +649,7 @@ async function vpnState(force) {
   const r = vpnState2(force, ps, key, lvl, mode, pc);
   r.ext = ext.name || ""; r.ext_id = ext.id || "";
   r.exts = await vpnExtList();
+  r.webrtc = await webrtcGet();
   return r;
 }
 function vpnState2(force, ps, key, lvl, mode, pc) {
@@ -880,6 +894,317 @@ async function vpnBack() {
     return { ok: back.length > 0, names: back.map(x => x.name), proxy_back: !!ps, err: back.length ? "" : "no Browsec to turn on", ms: Date.now() - t0 };
   } catch (e) { return { ok: false, err: String(e && e.message || e).slice(0, 200), ms: Date.now() - t0 }; }
 }
+// ---------- v1.0.39 FAST switch + kill switch (no real-IP leak while the VPN changes) ----------
+// The user's requirement (Dec 17 2026): Browsec without internet -> straight to hide.me USA (no long Browsec retry loop),
+// and from the moment Browsec is switched off until hide.me USA is proven (exit US + a real page load) the profile must
+// never send traffic DIRECTLY. Two layers, both held by this bridge:
+//  1 declarativeNetRequest dynamic rules: block every http(s)/ws(s) request of the profile's pages and workers (loopback
+//    excluded: the Manager's 127.0.0.1 bridge port). Independent of proxy precedence. Chrome never applies one
+//    extension's rules to ANOTHER extension's requests, so hide.me's own server-list / connect checks still work.
+//  2 chrome.proxy blackhole: a mandatory PAC 'PROXY 127.0.0.1:9' (no DIRECT fallback) for everything else.
+//    Chrome ranks extensions that control the proxy by install time (newest wins). Measured on Chromium 156
+//    (tests/killswitch_e2e.py): an outranked extension's set() still SUCCEEDS and is STORED, and becomes effective the
+//    moment every newer controller is disabled / cleared. So the blackhole is set BEFORE Browsec is switched off (no gap
+//    either way), and when the bridge outranks hide.me, hide.me cannot take the proxy (its popup reports "another
+//    extension controls the proxy"): hbm_auto.js then says HBM:need_release, the bridge clears ONLY its proxy layer
+//    (pages stay blocked by layer 1) and hide.me connects.
+//  The Hark tabs are blanked (about:blank, URLs kept) during the switch and reopened only when a VPN is proven; WebRTC is
+//  locked to disable_non_proxied_udp in every profile (bridge start + every switch). Both layers are released ONLY after
+//  the new VPN holds the proxy AND a test page (the only tab let through, by a session allow rule) loads with exit US.
+//  hide.me USA fails (and Browsec does not pass the US + internet test either) -> both layers stay ON: badge
+//  "VPN failed · traffic blocked"; nothing goes direct. Every step is time-stamped in the job's steps (recovery log).
+const KS_RULES = [39001, 39002], KS_ALLOW = 39010;
+const KS_TYPES = ["main_frame", "sub_frame", "stylesheet", "script", "image", "font", "object", "xmlhttprequest", "ping", "csp_report",
+                  "media", "websocket", "webtransport", "webbundle", "other"];
+const KS_PAC_DATA = "function FindProxyForURL(url, host) { return 'PROXY 127.0.0.1:9'; }";
+const KS_PAC = { mode: "pac_script", pacScript: { data: KS_PAC_DATA, mandatory: true } };
+let ksBusy = false;
+async function ksGet() { try { return ((await chrome.storage.local.get("hbm_ks")) || {}).hbm_ks || null; } catch (e) { return null; } }
+async function ksSave(o) { try { if (o) await chrome.storage.local.set({ hbm_ks: o }); else await chrome.storage.local.remove("hbm_ks"); } catch (e) {} }
+function ksErr(e) { return String((e && e.message) || e || "").slice(0, 160); }
+async function webrtcLock() {
+  // v1.0.39: never a non-proxied UDP path (WebRTC could show the real IP while the VPN changes)
+  try {
+    const p = chrome.privacy && chrome.privacy.network && chrome.privacy.network.webRTCIPHandlingPolicy;
+    if (!p) return { value: "", lvl: "", err: "no privacy api" };
+    await p.set({ value: "disable_non_proxied_udp" }).catch(() => {});
+    const g = await p.get({});
+    return { value: g.value || "", lvl: g.levelOfControl || "" };
+  } catch (e) { return { value: "", lvl: "", err: ksErr(e) }; }
+}
+async function ksProxyGet() {
+  try {
+    const ps = await chrome.proxy.settings.get({ incognito: false });
+    const v = ps.value || {}, pac = (v.pacScript || {}).data || "";
+    return { lvl: ps.levelOfControl || "", mode: v.mode || "", ours: ps.levelOfControl === "controlled_by_this_extension" && pac === KS_PAC_DATA, ps };
+  } catch (e) { return { lvl: "", mode: "", ours: false, err: ksErr(e) }; }
+}
+async function ksProxyOn() {
+  let err = "";
+  try { await chrome.proxy.settings.set({ scope: "regular", value: KS_PAC }); } catch (e) { err = ksErr(e); }
+  const g = await ksProxyGet();
+  // stored = set() accepted (it may sit under a newer VPN extension and take effect when that one is switched off)
+  return { stored: !err, effective: g.ours, lvl: g.lvl, mode: g.mode, err };
+}
+async function ksProxyOff() {
+  try { await chrome.proxy.settings.clear({ scope: "regular" }); return { ok: true }; } catch (e) { return { ok: false, err: ksErr(e) }; }
+}
+async function ksDnrOn() {
+  try {
+    const cond = f => ({ urlFilter: f, resourceTypes: KS_TYPES, excludedRequestDomains: ["127.0.0.1", "localhost"] });
+    await chrome.declarativeNetRequest.updateDynamicRules({ removeRuleIds: KS_RULES, addRules: [
+      { id: KS_RULES[0], priority: 1, action: { type: "block" }, condition: cond("|http") },
+      { id: KS_RULES[1], priority: 1, action: { type: "block" }, condition: cond("|ws") }] });
+    const have = (await chrome.declarativeNetRequest.getDynamicRules()).map(r => r.id);
+    return { ok: KS_RULES.every(id => have.includes(id)) };
+  } catch (e) { return { ok: false, err: ksErr(e) }; }
+}
+async function ksDnrOff() {
+  try {
+    await chrome.declarativeNetRequest.updateDynamicRules({ removeRuleIds: KS_RULES });
+    await chrome.declarativeNetRequest.updateSessionRules({ removeRuleIds: [KS_ALLOW] });
+    return { ok: true };
+  } catch (e) { return { ok: false, err: ksErr(e) }; }
+}
+async function ksAllowTab(tabId) {
+  try {
+    await chrome.declarativeNetRequest.updateSessionRules({ removeRuleIds: [KS_ALLOW], addRules: [
+      { id: KS_ALLOW, priority: 100, action: { type: "allow" }, condition: { tabIds: [tabId], urlFilter: "|http", resourceTypes: KS_TYPES } }] });
+    return true;
+  } catch (e) { return false; }
+}
+async function ksAllowOff() { try { await chrome.declarativeNetRequest.updateSessionRules({ removeRuleIds: [KS_ALLOW] }); } catch (e) {} }
+async function ksBlankHark(ks) {
+  // the Hark tabs stop loading and show about:blank until a VPN is proven (their URLs are kept to reopen them)
+  const out = Array.isArray(ks.tabs) ? ks.tabs : [];
+  try {
+    for (const t of await chrome.tabs.query({ url: ["https://hark.com/*", "https://*.hark.com/*"] })) {
+      if (!out.find(x => x.id === t.id)) out.push({ id: t.id, url: t.url || "" });
+      await chrome.tabs.update(t.id, { url: "about:blank" }).catch(() => {});
+    }
+  } catch (e) {}
+  ks.tabs = out;
+  return out.length;
+}
+async function ksRestoreTabs(ks) {
+  let n = 0;
+  for (const x of (ks && ks.tabs) || []) {
+    if (!/^https:\/\//.test(x.url || "")) continue;
+    const t = await chrome.tabs.get(x.id).catch(() => null);
+    if (t && (t.url === "about:blank" || t.pendingUrl === "about:blank" || !t.url)) { await chrome.tabs.update(x.id, { url: x.url }).catch(() => {}); n++; }
+    else if (!t) { await chrome.tabs.create({ url: x.url, active: false }).catch(() => {}); n++; }
+  }
+  return n;
+}
+async function ksOn(why, step) {
+  const ks = Object.assign((await ksGet()) || {}, { on: true, why: why || "", since: Date.now() });
+  const w = await webrtcLock();
+  step(`kill switch ON (${why}): WebRTC ${w.value || "?"} (${w.lvl || w.err || "?"})`);
+  const d = await ksDnrOn();
+  step("kill switch: page/network block rules " + (d.ok ? "ON" : "FAILED " + (d.err || "")));
+  const p = await ksProxyOn();
+  step("kill switch: proxy blackhole PAC (127.0.0.1:9, no DIRECT) " + (p.effective ? "ON (effective now)" : p.stored ? `stored under the current VPN (${p.lvl}); effective when it is switched off` : "FAILED " + p.err));
+  ks.dnr = !!d.ok; ks.proxy = !!p.stored;
+  const n = await ksBlankHark(ks);
+  step(`Hark tabs paused: ${n} tab(s) -> about:blank (reopened when a VPN is proven)`);
+  await ksSave(ks);
+  return { ok: !!d.ok || p.stored, dnr: !!d.ok, proxy: p.stored, eff: p.effective, webrtc: w };
+}
+async function ksOff(step) {
+  const ks = (await ksGet()) || {};
+  const a = await ksProxyOff();
+  const d = await ksDnrOff();
+  const n = await ksRestoreTabs(ks);
+  await ksSave(null);
+  step(`kill switch OFF: proxy blackhole ${a.ok ? "cleared" : "clear FAILED " + a.err}, block rules ${d.ok ? "removed" : "remove FAILED " + d.err}, ${n} Hark tab(s) reopened`);
+  return a.ok && d.ok;
+}
+// a REAL page load + exit country through the proxy that holds the profile now, in the ONE tab the block rules let
+// through (a session allow rule for its tab id); hark.com's robots.txt = a document the bridge may script (host permission)
+async function ksTestTab(step, visible, who) {
+  let t = null;
+  try {
+    t = await chrome.tabs.create({ url: "about:blank", active: !!visible });
+    if (!(await ksAllowTab(t.id))) return { net: false, country: "", why: "allow rule failed" };
+    await chrome.tabs.update(t.id, { url: "https://hark.com/robots.txt?hbm_kstest=" + Date.now() });
+    const end = Date.now() + 20000;
+    let x = null;
+    while (Date.now() < end) {
+      await sleep(500);
+      x = await chrome.tabs.get(t.id).catch(() => null);
+      if (!x) return { net: false, country: "", why: "test tab gone" };
+      if (x.status === "complete" && /^https:/.test(x.url || "")) break;
+    }
+    let r = null;
+    for (const world of ["ISOLATED", "MAIN"]) {
+      try {
+        const [y] = await chrome.scripting.executeScript({ target: { tabId: t.id }, world, func: pageIpLook, args: [IPS] });
+        if (y && y.result && typeof y.result.net === "boolean") { r = y.result; break; }
+      } catch (e) { if (/error page/i.test(String(e && e.message))) { r = { net: false, country: "", why: "error page" }; break; } }
+    }
+    r = r || { net: false, country: "", why: "no script access (" + ((x && x.status) || "?") + ")" };
+    // TEST-ONLY hook (tests/killswitch_e2e.py, vpn_fallback_e2e.py, recovery_e2e.py): the local test proxies have no
+    // geography (they exit through the test PC's own line), so a test sets the simulated exit country per VPN
+    // ({browsec: "NL", hideme: "US"} or one code). Never set in real profiles (only a test writes hbm_test_geo).
+    let g = self.HBM_TEST_GEO;
+    if (g === undefined) { try { g = ((await chrome.storage.local.get("hbm_test_geo")) || {}).hbm_test_geo; } catch (e) {} }
+    if (r.net && g !== undefined && g !== null) r.country = typeof g === "object" ? String(g[who] || "") : String(g);
+    return r;
+  } catch (e) { return { net: false, country: "", why: ksErr(e) }; }
+  finally {
+    await ksAllowOff();
+    if (t) await chrome.tabs.remove(t.id).catch(() => {});
+  }
+}
+async function ksHeldByVpn() {
+  const g = await ksProxyGet();
+  return { ok: !g.ours && (g.mode === "pac_script" || g.mode === "fixed_servers") && g.lvl !== "controlled_by_this_extension", g };
+}
+async function ksTryHideme(c, step) {
+  const all = await vpnExts();
+  const one = all.find(isHideme);
+  if (!one) return { ok: false, err: "hide.me not installed", need_install: true };
+  for (const x of all.filter(x => !isHideme(x) && x.enabled)) {
+    const prev = ((await chrome.storage.local.get("hbm_vpn_prev").catch(() => ({}))) || {}).hbm_vpn_prev || [];
+    await chrome.storage.local.set({ hbm_vpn_prev: Array.from(new Set(prev.concat([x.id]))) });
+    await chrome.management.setEnabled(x.id, false); step("off " + x.name);
+  }
+  const p = await ksProxyOn();
+  step("kill switch re-checked after Browsec off: blackhole " + (p.effective ? "EFFECTIVE (nothing goes direct)" : `not effective (${p.lvl || p.err})`));
+  if (!one.enabled) { await chrome.management.setEnabled(one.id, true); step("on hide.me"); await sleep(2500); }
+  let tab = null, state = "", detail = "", last = "", released = false;
+  try {
+    tab = await chrome.tabs.create({ url: `chrome-extension://${one.id}/popup.html?hbm_auto=1&cc=US&ks=1`, active: true });
+    step("hide.me popup tab open (USA only, kill switch mode)");
+    const end = Date.now() + (c.timeout_ms || 125000);
+    while (Date.now() < end) {
+      await sleep(600);
+      const x = await chrome.tabs.get(tab.id).catch(() => null);
+      if (!x) { state = "fail"; detail = "popup tab closed"; break; }
+      const m = String(x.title || "").match(/^HBM:([a-z_]+):?(.*)$/);
+      if (m && m[0] !== last) { last = m[0]; step("popup " + m[1] + (m[2] ? " " + m[2] : "")); }
+      if (m && m[1] === "need_release" && !released) {
+        // the bridge outranks hide.me (newer install): it must drop ITS proxy layer for hide.me to connect; pages stay blocked
+        const ks = (await ksGet()) || {};
+        if (!ks.dnr) { state = "fail"; detail = "the bridge outranks hide.me and the page block rules are not on: not released (would leak)"; break; }
+        const a = await ksProxyOff(); released = true;
+        step("bridge outranks hide.me: proxy blackhole released for hide.me (" + (a.ok ? "ok" : a.err) + "); pages still blocked by the block rules");
+      }
+      if (m && (m[1] === "connected" || m[1] === "fail")) { state = m[1]; detail = m[2]; break; }
+    }
+    if (!state) { state = "fail"; detail = "timeout (" + (last || "no answer from the hide.me page") + ")"; }
+    if (c.visible) await sleep(1200);
+  } finally {
+    if (tab) await chrome.tabs.remove(tab.id).catch(() => {});
+    await closeHidemeTabs(-1);
+  }
+  let country = state === "connected" ? (detail.match(/^[A-Z]{2}/) || [""])[0] : "";
+  if (state === "connected") {
+    const h = await ksHeldByVpn();
+    step("proxy now " + h.g.mode + " (" + h.g.lvl + ")" + (h.ok ? ": held by hide.me" : ": NOT held by hide.me"));
+    if (h.ok) {
+      const tt = await ksTestTab(step, c.visible, "hideme");
+      step(`test page through hide.me: ${tt.net ? "loads" : "FAILED " + (tt.why || "")}, exit ${tt.country || "?"}`);
+      const cc = tt.country || country;
+      if (tt.net && cc === "US") return { ok: true, holder: "hide.me", country: "US" };
+      detail = !tt.net ? "nothing loads through hide.me" : `exit ${cc || "unknown"} is not US`;
+    } else detail = "hide.me says connected but does not hold the proxy";
+  }
+  // failed: blackhole back (stored first, then hide.me off = no gap), hide.me off
+  const p2 = await ksProxyOn();
+  try { if (one) await chrome.management.setEnabled(one.id, false); } catch (e) {}
+  step(`hide.me USA failed (${detail}): hide.me off, blackhole ${p2.effective ? "back ON" : "stored (" + p2.lvl + ")"}`);
+  return { ok: false, err: "hide.me USA: " + (detail || state), country };
+}
+async function ksTryBrowsec(c, step) {
+  const all = await vpnExts();
+  const b = all.find(x => !isHideme(x) && /browsec/i.test(x.name || ""));
+  if (!b) return { ok: false, err: "no Browsec in this profile" };
+  for (const x of all.filter(isHideme)) if (x.enabled) { await chrome.management.setEnabled(x.id, false); step("off hide.me"); }
+  const p = await ksProxyOn();
+  step("blackhole " + (p.effective ? "EFFECTIVE" : "stored (" + p.lvl + ")") + " before Browsec");
+  if (b.enabled) { await chrome.management.setEnabled(b.id, false); await sleep(1000); }
+  await chrome.management.setEnabled(b.id, true);
+  step("on " + b.name + " (fresh session)");
+  await sleep(2500);
+  // when the bridge outranks Browsec, Browsec's own setting sits under the blackhole: release ours, then check at once
+  let h = await ksHeldByVpn();
+  if (!h.ok) {
+    // the bridge outranks Browsec: Browsec's own setting is stored UNDER the blackhole. Release ours and read at once;
+    // nothing below it yet (Browsec still starting) -> blackhole straight back, wait, try again (pages stay blocked)
+    await ksProxyOff();
+    h = await ksHeldByVpn();
+    for (let i = 0; i < 8 && !h.ok; i++) {
+      await ksProxyOn(); await sleep(1000);
+      await ksProxyOff(); h = await ksHeldByVpn();
+    }
+    if (!h.ok) await ksProxyOn();
+  }
+  step("proxy now " + h.g.mode + " (" + h.g.lvl + ")" + (h.ok ? ": held by Browsec" : ": NOT held by Browsec"));
+  let why = "Browsec did not take the proxy";
+  if (h.ok) {
+    const tt = await ksTestTab(step, c.visible, "browsec");
+    const pc = pacCountry(h.g.ps);
+    const cc = tt.country || (tt.net ? pc : "");
+    step(`test page through Browsec: ${tt.net ? "loads" : "FAILED " + (tt.why || "")}, exit ${tt.country || "?"}${pc ? " (Browsec location " + pc + ")" : ""}`);
+    if (tt.net && cc === "US") return { ok: true, holder: b.name || "Browsec", country: "US" };
+    why = !tt.net ? "Browsec has no internet" : `Browsec exit ${cc || "unknown"} is not US`;
+  }
+  const p2 = await ksProxyOn();
+  await chrome.management.setEnabled(b.id, false).catch(() => {});
+  step(`Browsec failed (${why}): Browsec off, blackhole ${p2.effective ? "back ON" : "stored (" + p2.lvl + ")"}`);
+  return { ok: false, err: why };
+}
+// the Manager's ONE fast job: order = ["hideme", "browsec"] (Browsec no internet / not US: hide.me USA at once, Browsec
+// only if it then passes), ["browsec", "hideme"] (on hide.me: the user's click tries Browsec first; Browsec switched
+// off), ["browsec"] (Auto fallback VPN OFF: only Browsec may be used). Kill switch on for the whole job.
+async function vpnSwitch(c) {
+  const t0 = Date.now(), steps = [];
+  const step = s => { const d = new Date(); steps.push(d.toISOString().slice(11, 23) + "Z +" + ((Date.now() - t0) / 1000).toFixed(1) + "s " + s); };
+  const order = (Array.isArray(c.order) && c.order.length ? c.order : ["hideme", "browsec"]).filter(x => x === "hideme" || x === "browsec");
+  ksBusy = true;
+  try {
+    // hide.me not loaded in this profile yet: nothing is touched; the Manager restarts the profile with it (once)
+    if (!c.no_install && order.includes("hideme") && !(await vpnExts()).find(isHideme)) return { ok: false, need_install: true, err: "hide.me not installed", steps };
+    let prevTab = null;
+    try { const [a] = await chrome.tabs.query({ active: true, lastFocusedWindow: true }); if (a && !/^https:\/\/([a-z0-9-]+\.)?hark\.com\//.test(a.url || "")) prevTab = a.id; } catch (e) {}
+    const k = await ksOn(c.why || "VPN switch", step);
+    if (!k.ok) {
+      // neither layer could be set: switching now could leak -> nothing is switched
+      await ksDnrOff(); await ksRestoreTabs(await ksGet()); await ksSave(null);
+      return { ok: false, err: "kill switch could not be set (block rules and proxy both refused): VPN not switched", ks_failed: true, steps };
+    }
+    const errs = [];
+    for (const cand of order) {
+      const r = cand === "hideme" ? await ksTryHideme(c, step) : await ksTryBrowsec(c, step);
+      if (r.need_install) { errs.push("hide.me not installed"); step("hide.me not installed in this profile"); continue; }
+      if (r.ok) {
+        await ksOff(step);
+        if (cand === "browsec") await chrome.storage.local.remove("hbm_vpn_prev").catch(() => {});
+        if (prevTab != null && !c.visible) await chrome.tabs.update(prevTab, { active: true }).catch(() => {});
+        step(`DONE: ${r.holder} holds the proxy, exit US, real page load OK`);
+        return { ok: true, holder: r.holder, country: "US", via: cand, steps, ms: Date.now() - t0 };
+      }
+      errs.push(r.err || cand + " failed");
+    }
+    const ks = (await ksGet()) || {};
+    ks.on = true; ks.why = "VPN failed: " + errs.join("; "); ks.blocked_at = Date.now();
+    await ksSave(ks);
+    const g = await ksProxyGet();
+    step(`ALL FAILED: traffic stays BLOCKED (block rules ${ks.dnr ? "on" : "off"}, blackhole ${g.ours ? "effective" : g.lvl}); nothing goes direct`);
+    return { ok: false, blocked: true, err: errs.join("; "), steps, ms: Date.now() - t0 };
+  } catch (e) {
+    step("error: " + ksErr(e) + " (kill switch kept ON)");
+    return { ok: false, blocked: true, err: ksErr(e), steps, ms: Date.now() - t0 };
+  } finally { ksBusy = false; }
+}
+async function ksBoot() {
+  // every bridge start: WebRTC locked; a kill switch that was ON (blocked profile) stays ON (rules + PAC re-asserted)
+  await webrtcLock();
+  const ks = await ksGet();
+  if (ks && ks.on && !ksBusy) { await ksDnrOn(); await ksProxyOn(); }
+}
+ksBoot().catch(() => {});
 // v1.0.38: the VPN extensions this profile has (name, id, enabled): the Manager sees "Browsec not installed"
 async function vpnExtList() {
   try { return (await vpnExts()).map(x => ({ name: x.name || "", id: x.id, en: !!x.enabled })); } catch (e) { return null; }
@@ -1010,6 +1335,7 @@ async function vpnJob(c) {
   try {
     if (c.type === "vpn_nettest") res = await vpnNetTest(c.tries || 2, !!c.visible);
     else if (c.type === "vpn_fallback") res = await vpnFallback(c);
+    else if (c.type === "vpn_switch") res = await vpnSwitch(c);
     else res = await vpnBack();
   } catch (e) { res = { ok: false, err: String(e && e.message || e).slice(0, 200) }; }
   finally { vpnJobBusy = false; }

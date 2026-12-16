@@ -29,7 +29,34 @@ Browsec on, internet test): Browsec works -> it stays on Browsec; else back to h
 v1.0.38: the Refresh recovery (master Refresh / the refresh icon) runs these steps VISIBLY (start_check(visible=True):
 each bridge step opens its page as the active tab of that profile) and with need_vpn=True: a VPN that is OFF / not
 holding the proxy (internet works without it) is fixed too (Browsec reconnect, then hide.me) instead of "internet works".
-Every step is also written to the profile's recovery log (Controller.rec_log)."""
+Every step is also written to the profile's recovery log (Controller.rec_log).
+
+v1.0.39 US lock (the user's requirement, Dec 17 2026: during ANY recovery the exit location must never change from
+United States):
+  - hide.me is ALWAYS connected to USA (its free NL / CH locations are never used, Browsec's country is no longer
+    copied); USA not connecting / not exiting in the US = "Fallback VPN failed (US unavailable)", never another country.
+  - the exit IP's country (the bridge's lookup through the profile's own page traffic) must be US: anything else is
+    badge "VPN · Not US" (Controller.vpn_base -> 'notus') and counts as a failing VPN: the automatic watcher, the ↻ icon
+    and the master Refresh fix it like "no internet": Browsec reconnect -> still not US -> hide.me USA.
+  - Browsec's selected location: after the reconnect the exit country (else Browsec's PAC location) is checked. Chrome
+    lets no extension script another extension's popup and Browsec has no API, so the Manager cannot pick "United
+    States" inside Browsec: a Browsec that is not on US is treated as failed and hide.me USA takes over (Auto fallback
+    VPN OFF: the run ends with the red "Not US" badge and the reason, hide.me is not used).
+  - a failed geo lookup alone never breaks a working VPN (country unknown = the VPN stays, it is logged).
+  - every country decision goes into the recovery log.
+
+v1.0.39 FAST switch + kill switch (the user's requirement, Dec 17 2026 00:57: recovery must be quick, and the real IP
+must never leak while the VPN changes):
+  - no Browsec off/on retry loop any more: a bad badge (no internet / VPN ? / Not US) -> ONE quick real page-load test
+    (1 try) -> it fails -> ONE bridge job "vpn_switch" (order hide.me USA, then Browsec): kill switch ON (page/network
+    block rules + a blackhole proxy PAC, no DIRECT; the Hark tabs paused to about:blank; WebRTC disable_non_proxied_udp),
+    Browsec off, hide.me USA on; released only when hide.me holds the proxy AND a test page loads with a US exit. hide.me
+    fails -> Browsec is switched on only if it then passes the US + internet test; both fail -> the kill switch STAYS ON:
+    red "VPN failed · traffic blocked" (automatic retry every 10 min, ↻ retries now). See extension/sw.js vpnSwitch.
+  - Auto fallback VPN OFF: report only (no switch, no Browsec retry); a switched-off Browsec is still switched on (that
+    is not a fallback), under the kill switch.
+  - on hide.me the ↻ click runs ONE switch job with order Browsec, then hide.me USA (kill switch on the whole time).
+  - every step of the bridge job (time-stamped, UTC + seconds since start) is copied into the profile's recovery log."""
 import base64
 import hashlib
 import io
@@ -49,11 +76,14 @@ HIDEME_ID = "ohjocgmpmlfahafbipehkhbaacoemojp"
 HIDEME_NAME = "hide.me"
 CRX_URL = ("https://clients2.google.com/service/update2/crx?response=redirect&prodversion={ver}"
            "&acceptformat=crx2,crx3&x=id%3D" + HIDEME_ID + "%26uc")
-PATCH_VER = "3"                      # bump when hbm_auto.js changes: the unpacked copy is patched again
+PATCH_VER = "5"                      # bump when hbm_auto.js changes: the unpacked copy is patched again (4: USA only; 5: kill-switch handshake)
+LOCK_CC = "US"                       # v1.0.39: the only exit country allowed (hide.me USA, Browsec United States)
+US_FAIL = "Fallback VPN failed (US unavailable)"
+BLOCKED = "VPN failed · traffic blocked"      # v1.0.39 kill switch: every VPN failed, nothing goes direct
 COOLDOWN = 600                       # one fallback attempt per profile per 10 minutes
-BAD_FOR = 20                         # a bad badge must last this long before the internet test (no blips)
+BAD_FOR = 10                         # a bad badge must last this long before the ONE quick test (v1.0.39: 10 s, was 20)
 OK_QUIET = 180                       # after a test said "internet works": no new test for 3 minutes
-JOB_TIMEOUT = {"vpn_nettest": 75, "vpn_fallback": 170, "vpn_back": 60}
+JOB_TIMEOUT = {"vpn_nettest": 45, "vpn_fallback": 170, "vpn_back": 60, "vpn_switch": 330}
 RELAUNCH_WAIT = 120
 STREAM_WAIT = 600                    # wait at most this long for a streaming Hark reply before giving up this round
 # badge reasons that mean "a VPN proxy is set but nothing was verified through it" (the bridge can act on these)
@@ -161,6 +191,15 @@ def ensure_package(fetch=None, chromium="131.0.0.0"):
     d = ext_dir()
     if package_ready(d):
         return d, ""
+    if os.path.isfile(os.path.join(d, "manifest.json")) and os.path.isfile(os.path.join(d, "popup.html")):
+        # v1.0.39: an older patch (it could pick NL / CH): only hbm_auto.js is rewritten, in place (no download, the
+        # folder a running profile has loaded stays; its next hide.me popup page reads the new script from disk)
+        try:
+            _patch(d)
+            log(f"vpn fallback: hide.me auto-connect script updated to patch {PATCH_VER} (USA only, kill-switch handshake) in {d}")
+            return d, ""
+        except Exception as e:
+            log(f"vpn fallback: in-place patch failed ({e}); unpacking again")
     os.makedirs(tool_dir(), exist_ok=True)
     crx = os.path.join(tool_dir(), "hideme.crx")
     try:
@@ -259,19 +298,42 @@ class Fallback:
             return None
         if ph == "test" and r.get("manual"):
             return None                       # the refresh icon's own test: the badge says "VPN checking…"
-        if ph in ("failed", "failed_back"):
+        if ph == "failed":
             st, _info = self.ctl.vpn_base(p)
             if st == "on":                    # the VPN works again (user fixed it): the red note goes
                 return None
+            if r.get("blocked") or st == "blocked":
+                return "blocked", r.get("why") or "every VPN failed"
             return "fbfail", r.get("msg") or "Fallback VPN failed"
         return "fbrun", r.get("msg") or "Switching VPN…"
 
+    # ----- v1.0.39 US lock -----
+    def not_us(self, p):
+        """The exit country is known and it is not United States (a failed lookup = not known = no fault)."""
+        return self.ctl.vpn_base(p)[0] == "notus"
+
+    def _country_note(self, p, ph):
+        st, info = self.ctl.vpn_base(p)
+        cc, pac = (self.ctl.vpn_country(p) if hasattr(self.ctl, "vpn_country") else ("", ""))
+        if st == "on" and info:
+            self.log(p, f"country check ({ph}): exit {info} = United States: OK" + (f" (Browsec location {pac})" if pac else ""))
+        elif st == "on":
+            self.log(p, f"country check ({ph}): exit country unknown (geo lookup failed / blocked): VPN kept, not a fault")
+        elif st == "notus":
+            self.log(p, f"country check ({ph}): exit {info} is NOT United States" + (f" (Browsec location {pac})" if pac else ""))
+
+    def _has_browsec(self, p):
+        """Browsec is installed in this profile (switched on or off)."""
+        exts = (self.ctl.vpn_raw(p) or {}).get("exts") or []
+        return any("browsec" in (x.get("name") or "").lower() for x in exts)
+
     # ----- entry points -----
     def start_check(self, p, visible=False, need_vpn=False):
-        """v1.0.37 the VPN badge's refresh icon (the user clicked it): the same steps as the automatic watcher, now,
-        without the 10-minute wait. Returns 'busy' (a run is already going: the icon follows it), 'look' (browser or
-        bridge not reachable: the caller asks one read-only look), 'browsec' (on hide.me: tries Browsec first) or
-        'test' (fresh look + real internet test; the fix steps follow only when it fails)."""
+        """The VPN badge's refresh icon / the master Refresh's VPN step (the user clicked): the same steps as the automatic
+        watcher, now, without the 10-minute wait. Returns 'busy' (a run is already going: the icon follows it), 'look'
+        (browser or bridge not reachable: the caller asks one read-only look), 'browsec' (on hide.me: one switch job that
+        tries Browsec first, under the kill switch), 'switch' (traffic is blocked by the kill switch: switch again at once)
+        or 'test' (fresh look + ONE quick internet test; the fast switch follows only when it fails)."""
         if self.busy(p):
             self.log(p, "manual check: a run is already going (the refresh icon follows it)")
             return "busy"
@@ -280,19 +342,21 @@ class Fallback:
         now = self.now()
         r = self.fb.setdefault(p.directory, {"phase": "idle"})
         r.update({"manual": True, "t": now, "bad_since": 0, "ok_at": 0, "end_t": 0, "relaunched": False, "job": "",
-                  "visible": bool(visible), "need_vpn": bool(need_vpn), "fixes": 0, "why": ""})
+                  "visible": bool(visible), "need_vpn": bool(need_vpn), "fixes": 0, "why": "", "blocked": False, "order": None})
+        if self.ctl.vpn_base(p)[0] == "blocked":
+            order = ["hideme", "browsec"] if self.auto_on() else ["browsec"]
+            self.log(p, f"manual check: traffic is BLOCKED by the kill switch (an earlier switch failed) -> switching again now ({' -> '.join(order)})")
+            self._switch(p, order, "manual retry while blocked")
+            return "switch"
         holder = self.ctl.vpn_holder(p)
         if holder == HIDEME_NAME or (not holder and self.rec(p).get("active") and r.get("phase") == "on"):
-            self.log(p, "manual check (refresh icon): on hide.me -> trying Browsec first (hide.me off, Browsec on, internet test)")
-            r.update({"phase": "try_browsec", "msg": "Trying Browsec…"})
-            r["fixes"] = r.get("fixes", 0) + 1
-            self._job(p, "vpn_back")
-            self.ctl.changed_soon()
+            self.log(p, "manual check (refresh icon): on hide.me -> ONE switch job: Browsec first (US + internet), else hide.me USA again; kill switch on")
+            self._switch(p, ["browsec", "hideme"], "manual: try Browsec first")
             return "browsec"
-        self.log(p, "manual check (refresh icon): fresh VPN look + real internet test (no 10-min wait)")
+        self.log(p, "manual check (refresh icon): fresh VPN look + ONE quick internet test (no 10-min wait)")
         r.update({"phase": "test", "msg": "Testing internet…"})
         self.ctl.vpn_check(p)
-        self._job(p, "vpn_nettest", tries=2)
+        self._job(p, "vpn_nettest", tries=1)
         self.ctl.changed_soon()
         return "test"
 
@@ -322,13 +386,6 @@ class Fallback:
             self.log(p, f"{r['job']}: no answer from the bridge in time")
             self._on_result(p, r["job"], {"ok": False, "err": "no answer from the bridge"})
             return
-        if ph == "reconnect":
-            rc = self.ctl.vpn_reconnect_result(p, r.get("rc_t", now))
-            if rc is not None or now - r.get("rc_t", now) > 60:
-                self.log(p, f"Browsec reconnect: {rc or 'no answer'}")
-                r["phase"] = "reconnect_test"
-                self._job(p, "vpn_nettest", tries=2)
-            return
         if ph == "wait_idle":
             if not self.ctl.is_working(p):
                 self._relaunch(p)
@@ -339,14 +396,14 @@ class Fallback:
             st = self.ctl.state.get(p.directory) or {}
             if st.get("t", 0) > r.get("t", now) + 3 and self.ctl.bridge_seen(p, 30):
                 self.log(p, "profile back with hide.me loaded")
-                self._fallback(p, relaunched=True)
+                self._switch(p, r.get("order") or ["hideme", "browsec"], r.get("why_sw") or "after the hide.me restart", relaunched=True)
             elif now - r.get("t", now) > RELAUNCH_WAIT:
                 self._fail(p, "profile did not come back after the restart")
             return
         if ph == "package":
             if not self.pkg["busy"]:
                 if self.pkg["dir"]:
-                    self._fallback(p)
+                    self._switch(p, r.get("order") or ["hideme", "browsec"], r.get("why_sw") or "hide.me package ready")
                 else:
                     self._fail(p, self.pkg["err"] or "hide.me could not be downloaded")
             return
@@ -360,7 +417,7 @@ class Fallback:
             r["bad_since"] = 0
             return
         st, info = self.ctl.vpn_base(p)
-        bad = st == "noinet" or (st == "unknown" and info in BAD_UNKNOWN)
+        bad = st in ("noinet", "notus", "blocked") or (st == "unknown" and info in BAD_UNKNOWN)
         if not bad:
             r["bad_since"] = 0
             return
@@ -377,9 +434,17 @@ class Fallback:
                 r["cool_logged"] = now
                 self.log(p, f"VPN still bad ({st} {info}) but the last attempt was {int(now - last)} s ago: waiting (max one per 10 min)")
             return
-        self.log(p, f"VPN badge {st} ({info}) for {int(now - r['bad_since'])} s: real internet test")
-        r.update({"phase": "test", "t": now, "manual": False, "msg": "Testing internet…", "visible": False, "need_vpn": False, "fixes": 0})
-        self._job(p, "vpn_nettest", tries=2)
+        r.update({"t": now, "manual": False, "visible": False, "need_vpn": False, "fixes": 0, "why": "", "blocked": False, "order": None})
+        if st == "blocked":
+            # the kill switch holds the traffic (an earlier switch failed): no test can pass, switch again at once
+            self.save_rec(p, last_attempt=now)
+            self.log(p, "traffic still BLOCKED by the kill switch (every VPN failed last time): automatic retry of the switch")
+            self._switch(p, ["hideme", "browsec"], "automatic retry while blocked")
+            return
+        self.log(p, f"VPN badge {st} ({info}) for {int(now - r['bad_since'])} s: ONE quick internet test, then the fast switch"
+                    + (f" (exit country {info} is not {LOCK_CC}: it is fixed back to {LOCK_CC})" if st == "notus" else ""))
+        r.update({"phase": "test", "msg": "Testing internet…"})
+        self._job(p, "vpn_nettest", tries=1)
         self.ctl.changed_soon()
 
     # ----- bridge answers -----
@@ -391,6 +456,20 @@ class Fallback:
         self._on_result(p, job["type"], job)
         self._mark_end(p)
 
+    def _order_for(self, p):
+        """v1.0.39 FAST: which VPNs the ONE switch job may use, in order (None = report only, nothing switched)."""
+        holder = (self.ctl.vpn_raw(p) or {}).get("ext") or ""
+        st = self.ctl.vpn_base(p)[0]
+        if holder == HIDEME_NAME:
+            return ["hideme", "browsec"]               # hide.me itself broken: hide.me USA again, Browsec only if it passes
+        if st == "off" and self._has_browsec(p):
+            # no VPN holds the proxy (Browsec switched off / not connected): the user's own VPN first, under the kill
+            # switch (also with Auto fallback OFF: switching Browsec back on is not a fallback)
+            return ["browsec", "hideme"] if self.auto_on() else ["browsec"]
+        if not self.auto_on():
+            return None
+        return ["hideme", "browsec"]
+
     def _on_result(self, p, typ, res):
         r = self.fb.setdefault(p.directory, {"phase": "idle"})
         r["job"] = ""
@@ -400,87 +479,62 @@ class Fallback:
         if typ == "vpn_nettest":
             tries = "; ".join(f"{x.get('via', '')}:{'ok' if x.get('net') else (x.get('why') or 'fail')}" for x in (res.get("tries") or []))
             self.log(p, f"internet test ({ph}): {'OK' if ok else 'FAILED'} [{tries or res.get('err', '')}]")
-            if ph == "test" and ok and r.get("need_vpn") and self.ctl.vpn_base(p)[0] != "on":
+            if ph != "test":
+                self.ctl.changed_soon()
+                return
+            if ok:
+                self._country_note(p, ph)
+            if ok and self.not_us(p):
+                ok = False
+                r["why"] = f"exit country {self.ctl.vpn_base(p)[1]} is not United States"
+                self.log(p, f"US lock: internet works but the exit country is {self.ctl.vpn_base(p)[1]}, not {LOCK_CC}: fixing it back to US")
+            if ok and r.get("need_vpn") and self.ctl.vpn_base(p)[0] != "on":
                 # v1.0.38 Refresh recovery: the internet works but the VPN is not connected -> fix the VPN
                 ok = False
                 self.log(p, f"internet works but the VPN is not connected ({' '.join(x for x in self.ctl.vpn_base(p) if x)}): fixing the VPN")
-            if ph == "test":
-                if ok:
-                    r.update({"phase": "idle", "ok_at": now, "bad_since": 0})
-                    self.log(p, "internet works in this profile: no fallback (badge only)")
-                else:
-                    self.save_rec(p, last_attempt=now)
-                    holder = (self.ctl.vpn_raw(p) or {}).get("ext") or ""
-                    if holder == HIDEME_NAME:
-                        self.log(p, "the profile already uses hide.me: reconnecting it")
-                        self._fallback(p)
-                    else:
-                        rc_t = self.ctl.vpn_reconnect(p, visible=True) if r.get("visible") else self.ctl.vpn_reconnect(p)
-                        r.update({"phase": "reconnect", "rc_t": rc_t, "msg": "Reconnecting Browsec…"})
-                        r["fixes"] = r.get("fixes", 0) + 1
-                        self.log(p, "step 1: reconnect Browsec (off/on)")
-            elif ph == "reconnect_test":
-                if ok and r.get("need_vpn") and self.ctl.vpn_base(p)[0] != "on":
-                    ok = False
-                    self.log(p, "internet works after the Browsec reconnect but the VPN is still not connected")
-                if ok:
-                    r.update({"phase": "idle", "ok_at": now, "bad_since": 0})
-                    self.log(p, "Browsec reconnect fixed it: no fallback")
-                elif not self.auto_on():
-                    r.update({"phase": "idle", "msg": "", "bad_since": 0, "why": "Browsec reconnect did not fix it; Auto fallback VPN (hide.me) is OFF"})
-                    self.log(p, "still no internet after the Browsec reconnect; Auto fallback VPN is OFF: hide.me not used")
-                else:
-                    self.log(p, "step 2: still no internet after the Browsec reconnect -> hide.me")
-                    self._fallback(p)
-            elif ph == "browsec_test":
-                if ok:
-                    r.update({"phase": "idle", "ok_at": now, "bad_since": 0, "msg": ""})
-                    self.save_rec(p, active=False)
-                    self.log(p, "manual check: Browsec works again -> staying on Browsec (hide.me off, not loaded on the next start)")
-                else:
-                    self.log(p, "manual check: Browsec still has no internet -> back to hide.me")
-                    self._fallback(p)
-            elif ph == "fallback_test":
-                if ok:
-                    v = self.ctl.vpn_raw(p) or {}
-                    r.update({"phase": "on", "msg": "", "bad_since": 0, "ok_at": now})
-                    self.save_rec(p, active=True, on_at=now)
-                    self.log(p, f"DONE: internet back through hide.me ({v.get('country') or r.get('country') or '?'})")
-                else:
-                    self.log(p, "hide.me connected but the internet test still fails")
-                    self._fail(p, "hide.me connected but nothing loads")
-            self.ctl.changed_soon()
+            if ok:
+                r.update({"phase": "idle", "ok_at": now, "bad_since": 0})
+                self.log(p, "internet works in this profile: nothing switched (badge only)")
+                self.ctl.changed_soon()
+                return
+            self.save_rec(p, last_attempt=now)
+            order = self._order_for(p)
+            if order is None:
+                notus = self.not_us(p)
+                why = (f"Browsec is not on United States (exit {self.ctl.vpn_base(p)[1]}); set Browsec to United States or "
+                       "turn on Auto fallback VPN (hide.me USA)") if notus else \
+                    "Browsec has no internet; Auto fallback VPN (hide.me) is OFF: not switched (report only)"
+                r.update({"phase": "idle", "msg": "", "bad_since": 0, "why": why})
+                self.log(p, ("Browsec not on United States" if notus else "Browsec has no internet")
+                            + "; Auto fallback VPN is OFF: report only, nothing switched, no Browsec retry")
+                self.ctl.changed_soon()
+                return
+            self.log(p, "FAST path: no Browsec off/on retry loop -> ONE switch job with the kill switch: " + " -> ".join(
+                {"hideme": "hide.me USA", "browsec": "Browsec (US + internet check)"}[x] for x in order))
+            self._switch(p, order, ("exit not US" if self.not_us(p) else "VPN not connected" if self.ctl.vpn_base(p)[0] == "off" else "no internet"))
             return
-        if typ == "vpn_fallback":
+        if typ == "vpn_switch":
             for s in res.get("steps") or []:
                 self.log(p, f"  {s}")
             if res.get("need_install") and not r.get("relaunched"):
                 self._install(p)
                 return
             if ok:
-                r.update({"phase": "fallback_test", "country": res.get("country", ""), "msg": "Testing hide.me…"})
-                self.log(p, f"hide.me connected ({res.get('country') or '?'}{', wanted ' + res['wanted'] if res.get('wanted') and res.get('wanted') != res.get('country') else ''}): internet test")
-                self._job(p, "vpn_nettest", tries=2)
+                via = res.get("via") or ("hideme" if res.get("holder") == HIDEME_NAME else "browsec")
+                r.update({"phase": "on" if via == "hideme" else "idle", "msg": "", "bad_since": 0, "ok_at": now, "blocked": False, "why": ""})
+                self.save_rec(p, active=(via == "hideme"), on_at=now)
+                self.log(p, f"DONE: {res.get('holder') or via} holds the proxy, exit US, real page load OK; kill switch released"
+                            + (" (hide.me stays loaded on the next start)" if via == "hideme" else " (back on Browsec; hide.me not loaded on the next start)"))
+                self.ctl.vpn_check(p)
+            elif res.get("ks_failed"):
+                self._fail(p, res.get("err") or "kill switch could not be set", msg="VPN not switched (kill switch unavailable)")
+            elif res.get("blocked"):
+                self.save_rec(p, active=False)
+                self._fail(p, res.get("err") or "every VPN failed", msg=BLOCKED, blocked=True)
             else:
-                self._fail(p, f"hide.me: {res.get('err') or res.get('state') or 'did not connect'}", back=True)
-            return
-        if typ == "vpn_back" and ph == "try_browsec":
-            self.log(p, f"manual check: hide.me off, Browsec on: {res}")
-            if ok:
-                r.update({"phase": "browsec_test", "msg": "Testing Browsec…"})
-                self._job(p, "vpn_nettest", tries=2)
-            else:
-                self.log(p, "manual check: Browsec could not be turned on -> back to hide.me")
-                self._fallback(p)
+                self._fail(p, res.get("err") or "the switch did not finish", msg=BLOCKED, blocked=True)
             self.ctl.changed_soon()
             return
-        if typ == "vpn_back":
-            self.log(p, f"back to Browsec: {res}")
-            r.update({"phase": "idle", "msg": "", "bad_since": 0, "ok_at": now if res.get("ok") else 0})
-            if ph == "failed_back":
-                r["phase"] = "failed"
-            self.ctl.vpn_check(p)
-            self.ctl.changed_soon()
 
     # ----- steps -----
     def _job(self, p, typ, **kw):
@@ -492,22 +546,30 @@ class Fallback:
         cmd.update(kw)
         self.ctl.bridge.queue_command(self.ctl.bridge_key(p), cmd)
 
-    def _fallback(self, p, relaunched=False):
+    def _switch(self, p, order, why="", relaunched=False):
+        """v1.0.39: ONE bridge job (vpn_switch): kill switch ON -> Browsec off -> hide.me USA (proven: holds the proxy, exit
+        US, real page load) -> kill switch OFF; hide.me fails -> Browsec only if it passes the US + internet test; all fail ->
+        traffic stays BLOCKED ("VPN failed · traffic blocked"). Never direct."""
         r = self.fb.setdefault(p.directory, {"phase": "idle"})
-        if not package_ready():
+        r.update({"order": list(order), "why_sw": why, "relaunched": relaunched or r.get("relaunched", False)})
+        if "hideme" in order and not package_ready() and not r.get("relaunched"):
             if not self.pkg["busy"]:
                 self._get_package()
             r.update({"phase": "package", "msg": "Getting hide.me…"})
             self.log(p, "getting the hide.me package (download once)")
+            self.ctl.changed_soon()
             return
         v = self.ctl.vpn_raw(p) or {}
-        cc = (v.get("country") or v.get("pac_country") or self.rec(p).get("country") or "").upper()
-        if (v.get("ext") or "") != HIDEME_NAME and len(cc) == 2:
-            self.save_rec(p, country=cc)
-        r.update({"phase": "fallback", "msg": "Connecting hide.me…", "relaunched": relaunched or r.get("relaunched", False)})
+        was = (v.get("country") or v.get("pac_country") or "").upper()
+        r.update({"phase": "switch", "msg": "Switching to hide.me…" if order[0] == "hideme" else "Trying Browsec…"})
         r["fixes"] = r.get("fixes", 0) + 1
-        self.log(p, f"step 3: Browsec off, hide.me on + connect (country {cc or 'any'})")
-        self._job(p, "vpn_fallback", country=cc if len(cc) == 2 else "")
+        self.log(p, f"switch ({why}): kill switch ON, then " + " -> ".join(
+            {"hideme": f"Browsec off + hide.me USA, location United States (locked; was {was or '?'}; NL / CH never used)", "browsec": "Browsec (US + internet)"}[x]
+            for x in order) + "; released only when a US exit is proven")
+        kw = {"order": list(order), "country": LOCK_CC, "only": LOCK_CC, "why": why}
+        if r.get("relaunched"):
+            kw["no_install"] = True
+        self._job(p, "vpn_switch", **kw)
         self.ctl.changed_soon()
 
     def _install(self, p):
@@ -523,7 +585,7 @@ class Fallback:
         r = self.fb[p.directory]
         urls = self.ctl.tab_urls(p.directory) or ["https://hark.com/chat"]
         r.update({"phase": "relaunch", "t": self.now(), "urls": urls, "msg": "Loading hide.me…"})
-        self.log(p, f"restart with hide.me (it has no internet anyway); reopening {len(urls)} tab(s): {urls[0]}")
+        self.log(p, f"restart with hide.me (nothing switched yet); reopening {len(urls)} tab(s): {urls[0]}")
         self.ctl.stop_profile(p)
 
     def on_stop_done(self, d, ok, msg):
@@ -555,37 +617,31 @@ class Fallback:
         if self.auto_on() and not package_ready() and not self.pkg["busy"]:
             self._get_package()
 
-    def _fail(self, p, why, back=False):
+    def _fail(self, p, why, msg="Fallback VPN failed", blocked=False):
         r = self.fb.setdefault(p.directory, {"phase": "idle"})
-        r.update({"phase": "failed", "msg": "Fallback VPN failed", "why": why, "t": self.now(), "job": ""})
-        self.log(p, f"FAILED: {why}")
+        r.update({"phase": "failed", "msg": msg, "why": why, "t": self.now(), "job": "", "blocked": bool(blocked)})
+        self.log(p, f"FAILED: {why}" + (" -> traffic stays BLOCKED by the kill switch (nothing goes direct)" if blocked else ""))
         try:
-            self.ctl.vpn_alert(p.directory, f"{p.name}: fallback VPN failed - {why}")
+            self.ctl.vpn_alert(p.directory, f"{p.name}: {msg[0].lower() + msg[1:]} - {why}")
         except Exception:
             pass
-        if back:
-            # leave the profile as it was: hide.me off, Browsec on again
-            r["phase"] = "failed_back"
-            self.log(p, "putting Browsec back on")
-            self.save_rec(p, active=False)
-            self._job(p, "vpn_back")
         self.ctl.changed_soon()
 
 
-HBM_AUTO_JS = r"""// Hark Browser Manager (v1.0.36): added by the Manager to ITS OWN unpacked copy of "hide.me Proxy" (Chrome Web Store
+HBM_AUTO_JS = r"""// Hark Browser Manager (v1.0.36, v1.0.39 USA only + kill-switch handshake): added by the Manager to ITS OWN unpacked copy of "hide.me Proxy" (Chrome Web Store
 // id ohjocgmpmlfahafbipehkhbaacoemojp). Does nothing unless this popup page was opened as a tab with ?hbm_auto=1 (the
 // Manager's VPN fallback, through the profile's Hark Bridge). Then it does what a person does in the popup - pick a
 // free location, switch the proxy on - through hide.me's own background messages ("refresh_servers",
 // "connect_proxy"), and writes its progress into the tab title ("HBM:<state>:<detail>") for the bridge to read.
 // hide.me free plan: no account, no data cap; free locations (Dec 2026): USA, Netherlands, Switzerland (SOCKS5).
 // "connected" is reported ONLY when hide.me holds the proxy, shows no error, AND a real page load through it works
-// (hark.com + an IP lookup for the exit country). Otherwise the next free location is tried (max 3), then "fail".
+// (hark.com + an IP lookup for the exit country). v1.0.39 US lock: ONLY the USA location is ever used (2 tries); an
+// exit country that is known and not US is "fail" too. Never Netherlands / Switzerland, whatever ?cc= asks.
 (function () {
   const q = new URLSearchParams(location.search);
   if (q.get("hbm_auto") !== "1") return;
-  const ID_OF = { US: "usa", NL: "netherlands", CH: "switzerland", DE: "germany", CA: "canada", SG: "singapore" };
-  const CC_OF = { usa: "US", united_states: "US", netherlands: "NL", switzerland: "CH", germany: "DE", canada: "CA", singapore: "SG" };
   const asked = (q.get("cc") || "").toUpperCase();
+  const ks = q.get("ks") === "1";                  // v1.0.39: opened by the bridge's kill-switch switch (vpn_switch)
   const t0 = Date.now(), LIMIT = 110000;
   const say = (s, d) => { document.title = "HBM:" + s + (d ? ":" + String(d).replace(/[\r\n]+/g, " ").slice(0, 160) : ""); };
   const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -654,7 +710,16 @@ HBM_AUTO_JS = r"""// Hark Browser Manager (v1.0.36): added by the Manager to ITS
     for (let i = 0; i < 30 && !window.jQuery; i++) await sleep(200);
     await sleep(800);                                          // let the popup run its own start-up checks
     const p0 = await proxy();
-    if (/controlled_by_other_extensions|not_controllable/.test(p0.levelOfControl || ""))
+    if (ks && /controlled_by_other_extensions/.test(p0.levelOfControl || "")) {
+      // v1.0.39 kill switch: the Hark bridge holds a blackhole proxy (no traffic goes direct while the VPN changes) and
+      // it is the newer extension, so hide.me cannot take the proxy. Ask the bridge to release ITS proxy layer (the
+      // profile's pages stay blocked by its block rules), then reload this page once so hide.me's own popup re-reads it.
+      say("need_release", p0.levelOfControl);
+      let free = false;
+      for (let i = 0; i < 60 && !free; i++) { await sleep(300); free = !/controlled_by_other_extensions/.test((await proxy()).levelOfControl || ""); }
+      if (!free) return say("fail", "the bridge did not release the proxy (kill switch kept)");
+      if (q.get("rel") !== "1") { say("reload", "proxy released by the bridge"); location.replace(location.pathname + location.search + "&rel=1"); return; }
+    } else if (/controlled_by_other_extensions|not_controllable/.test(p0.levelOfControl || ""))
       return say("fail", "another extension still holds the proxy (" + p0.levelOfControl + ")");
     if (await get("_enable_socks")) await set({ _enable_socks: false });   // the paid "hide.me SOCKS" mode: off
     say("servers", "refresh");
@@ -662,13 +727,14 @@ HBM_AUTO_JS = r"""// Hark Browser Manager (v1.0.36): added by the Manager to ITS
     const list = (await get("_servers_list")) || {};
     const free = Object.keys(list).filter(k => k !== "automatic" && k !== "hideme" && list[k] && list[k].host);
     if (!free.length) return say("fail", "hide.me has no server list (" + ((rf && rf.error) || "refresh failed") + ")");
-    // order: the country Browsec had (when hide.me has it free), then USA, then the rest
-    const order = [];
-    const pushId = id => { if (id && free.includes(id) && !order.includes(id)) order.push(id); };
-    pushId(ID_OF[asked]); pushId("usa"); pushId("united_states"); free.sort().forEach(pushId);
-    say("servers", order.join(","));
+    // v1.0.39 US lock: the USA location only (by id, else by its name), tried twice; never another country
+    const isUS = k => k === "usa" || k === "united_states" || /^(usa|united states)\b/i.test(String((list[k] && list[k].name) || ""));
+    const us = free.filter(isUS);
+    if (!us.length) return say("fail", "US unavailable: hide.me lists no free USA server (" + free.join(",") + ")");
+    const order = [us[0], us[0]];
+    say("servers", "USA only (" + us[0] + ")" + (asked && asked !== "US" ? " (asked " + asked + ", ignored)" : ""));
     let lastErr = "";
-    for (const id of order.slice(0, 3)) {
+    for (const id of order) {
       if (Date.now() - t0 > LIMIT) { lastErr = lastErr || "timeout"; break; }
       const c = await connectTo(id, list);
       if (c.err) { lastErr = c.err; if (c.stop) break; continue; }
@@ -677,13 +743,14 @@ HBM_AUTO_JS = r"""// Hark Browser Manager (v1.0.36): added by the Manager to ITS
       if (!n.net) { await sleep(3000); n = await netLook(); }
       const pe = popupError(), es = await get("_error_state");
       if (n.net && !pe && !es && (await held()).ok) {
-        const cc = n.country || CC_OF[id] || "";
+        if (n.country && n.country !== "US") { lastErr = "USA server exits in " + n.country + ", not US"; say("retry", lastErr); continue; }
+        const cc = n.country || "US";
         return say("connected", cc + "|" + ((list[id] && list[id].name) || id) + " via " + n.page + (asked && asked !== cc ? " (asked " + asked + ")" : ""));
       }
       lastErr = (list[id] && list[id].name || id) + ": " + (pe || (es ? "hide.me error " + es : "") || "connected but nothing loads through it");
       say("retry", lastErr);
     }
-    say("fail", "hide.me did not give internet (" + (lastErr || "no server") + ")");
+    say("fail", "US unavailable: hide.me USA did not give internet (" + (lastErr || "no server") + ")");
   }
   setTimeout(() => main().catch(e => say("fail", "script error " + String(e && e.message || e).slice(0, 80))), 300);
 })();

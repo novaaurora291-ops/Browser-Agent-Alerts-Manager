@@ -18,7 +18,10 @@ Steps (each reports OK / FIXED / FAILED; WARN = works but needs the user, e.g. H
              reload + pairing tab -> the profile restarted with its tabs (not while a Hark reply streams).
   2 hark     the Hark tab (opened when there is none) is checked for a real page load, reloaded once when it shows an
              error. Not reachable while the VPN is bad -> the VPN is fixed first and Hark checked again after step 3.
-  3 vpn      the v1.0.37 check + fix (test -> Browsec reconnect -> hide.me), now also when the VPN is OFF / Unknown;
+  3 vpn      v1.0.39 FAST: one quick test -> (fails) ONE switch job with the kill switch: hide.me USA at once, Browsec
+             only if it passes the US + internet test, else traffic stays blocked; also when the VPN is OFF / Unknown;
+             v1.0.39 US lock: an exit country that is not United States fails this step too and is fixed back to US
+             (Browsec on United States, else hide.me USA; never NL / CH); a failed geo lookup alone is no fault;
              Browsec not installed -> its Chrome Web Store page opens in that profile, hide.me gives internet meanwhile.
   4 status   stuck / old statuses cleared (Unknown from an old Refresh, a failed fallback note), usage re-checked.
   5 refresh  the existing Refresh for this profile (fresh VPN look, Hark activity, Check Limit).
@@ -47,7 +50,7 @@ HARK_WAIT = 75           # s for the bridge's Hark check (it loads / reloads the
 VPN_WAIT = 900           # s for the whole VPN check + fix (a hide.me restart included)
 STATUS_WAIT = 30
 REFRESH_WAIT = 60
-VPN_BAD = ("noinet", "unknown", "off", "fbfail")
+VPN_BAD = ("noinet", "unknown", "off", "fbfail", "notus", "blocked")   # v1.0.39: "notus" = exit not US; "blocked" = kill switch holds the traffic
 
 
 def log_dir():
@@ -530,11 +533,20 @@ class Recovery:
         fixes = int(fr.get("fixes") or 0)
         now = " ".join(x for x in (st, info) if x)
         if st == "on":
-            detail = f"VPN on · {info}" if info else "VPN on"
+            detail = f"VPN on · {info}" if info else "VPN on (country unknown: geo lookup failed, VPN kept)"
             if notes:
                 return WARN, detail + " · " + "; ".join(notes)
             return (FIXED if fixes else OK), detail + (f" (was {' '.join(x for x in before if x)})" if fixes else "")
         why = fr.get("why") or fr.get("msg") or ""
+        base = ctl.vpn_base(p) if hasattr(ctl, "vpn_base") else (st, info)
+        if st == "blocked" or base[0] == "blocked":
+            self._log(p, run, "[killswitch] VPN step FAILED: hide.me USA and Browsec both failed the US + internet test; "
+                              "traffic stays BLOCKED (nothing goes direct from the real IP)")
+            raise Stop("VPN failed · traffic blocked" + (f": {why}" if why else "") + ("; " + "; ".join(notes) if notes else ""))
+        if st == "notus" or base[0] == "notus":
+            cc = (info if st == "notus" else base[1]) or "?"
+            self._log(p, run, f"[country] VPN step FAILED: exit country {cc} is not United States (location locked to US)")
+            raise Stop(f"VPN not in United States (exit {cc})" + (f": {why}" if why else "") + ("; " + "; ".join(notes) if notes else ""))
         raise Stop(f"VPN still '{now}'" + (f": {why}" if why else "") + ("; " + "; ".join(notes) if notes else ""))
 
     # ---------------- step 4: usage + status ----------------

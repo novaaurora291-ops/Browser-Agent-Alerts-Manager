@@ -2562,13 +2562,33 @@ class SettingsPage(QWidget):
         c8, v8 = section("VPN", "When Browsec says connected but a profile has no internet")
         self.t_vpnfb = Toggle()
         self.t_vpnfb.setAccessibleName("Auto fallback VPN (hide.me)")
-        self.t_vpnfb.setToolTip("ON: a profile whose VPN badge shows no internet or VPN ? (checked with a real page load, twice) gets\n"
-                                "Browsec reconnected once; if it still has no internet, Browsec is turned off and hide.me is turned on\n"
-                                "and connected (the profile restarts once the first time, to load hide.me). At most one automatic try per\n"
-                                "profile per 10 minutes; every step is in the Manager log. The ↻ icon next to the badge runs the same\n"
+        self.t_vpnfb.setToolTip("ON (v1.0.39 fast): a profile whose VPN badge shows no internet, VPN ? or Not US gets ONE quick\n"
+                                "real page-load test; if it fails, Browsec is switched off and hide.me USA connected at once (no\n"
+                                "Browsec off/on retry loop; the profile restarts once the first time, to load hide.me). Kill switch:\n"
+                                "from before Browsec goes off until hide.me USA is proven, the profile's traffic is blocked (never\n"
+                                "direct from your real IP); Hark tabs are paused meanwhile. hide.me fails -> Browsec only if it passes\n"
+                                "the US + internet test, else red 'VPN failed · traffic blocked'. At most one automatic try per\n"
+                                "profile per 10 minutes; every step (time-stamped) is in the recovery log. The ↻ icon runs the same\n"
                                 "check now (on hide.me it tries Browsec first and stays on Browsec when it works).\n"
-                                "OFF: nothing automatic; ↻ only re-checks and reconnects Browsec (no hide.me).")
+                                "OFF: nothing is switched; the badge just reports (a switched-off Browsec is still switched on by Refresh).\n"
+                                "The location is locked to United States: hide.me always connects to USA (never\n"
+                                "Netherlands / Switzerland); an exit that is not in the US is fixed like no internet.")
         v8.addSpacing(8)
+        # v1.0.39 US lock (no toggle: the user's requirement holds always): shown so it is clear what recovery keeps
+        self.vpn_loc = label("Location: United States (locked)", size=16)
+        self.vpn_loc.setAccessibleName("VPN location: United States (locked)")
+        self.vpn_loc.setToolTip("Every VPN recovery (Refresh, the VPN ↻ icon, the automatic fallback, Refresh all) keeps this\n"
+                                "profile's exit in the United States: Browsec must be on United States, hide.me always uses USA.\n"
+                                "An exit in another country shows 'VPN · Not US' (red) and is fixed back to US.")
+        v8.addWidget(self.vpn_loc)
+        # v1.0.39 kill switch (no toggle: no real-IP leak is the user's requirement)
+        self.vpn_ks = label("Kill switch: on during every VPN switch (no real-IP leak)", size=14)
+        self.vpn_ks.setAccessibleName("VPN kill switch: on during every VPN switch")
+        self.vpn_ks.setToolTip("While a profile's VPN changes (Browsec -> hide.me USA, or back), its Hark Bridge blocks every page\n"
+                               "request and holds a blackhole proxy, so nothing goes out directly from your real IP. It is released\n"
+                               "only when the new VPN holds the proxy and a test page loads with a US exit. If no VPN works, the\n"
+                               "profile stays blocked: 'VPN failed · traffic blocked' (red); press ↻ to try again.")
+        v8.addWidget(self.vpn_ks)
         v8.addWidget(row("Auto fallback VPN (hide.me)", self.t_vpnfb))
         self.t_vpnfb.toggled.connect(self._vpnfb_toggled)
         g.addWidget(c8, 5, 0, 1, 2)
