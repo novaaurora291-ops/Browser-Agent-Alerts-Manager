@@ -1,6 +1,7 @@
 """v1.0.35 test proxy for tests/vpn_auth_e2e.py: needs Basic proxy auth like Browsec's servers. CONNECT only. Logs every request.
 Modes (GET http://127.0.0.1:CTRL/mode?m=...): normal | rechallenge (first request on each new connection gets 407
-even with credentials -> forces Chrome to ask onAuthRequired again, models rotating tokens) | down (every request 502).
+even with credentials -> forces Chrome to ask onAuthRequired again, models rotating tokens) | down (every request 502) |
+nohark (v1.0.38: only hark.com gets 502 - "Hark unreachable" with a working VPN).
 v1.0.36: 4th argument "noauth" = no proxy password (the stand-in for hide.me's servers in tests/vpn_fallback_e2e.py)."""
 import asyncio, base64, sys, time, json
 from aiohttp import web
@@ -37,7 +38,8 @@ async def handle(r, w):
             ok = NOAUTH or (auth == GOOD and not (MODE["m"] == "rechallenge" and first))
             first = False
             log(method=method, target=target, auth=bool(auth), ok=ok and MODE["m"] != "down")
-            if MODE["m"] == "down":
+            # v1.0.38 recovery e2e: "nohark" = hark.com does not load through this proxy, everything else does
+            if MODE["m"] == "down" or (MODE["m"] == "nohark" and "hark.com" in target):
                 w.write(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"); await w.drain(); w.close(); return
             if not ok:
                 w.write(b'HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm="HbmTest"\r\nContent-Length: 0\r\n\r\n'); await w.drain()

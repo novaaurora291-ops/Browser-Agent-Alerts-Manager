@@ -33,7 +33,7 @@ config.LOG_PATH = os.path.join(TMP, "app.log")
 os.makedirs(config.APPDATA, exist_ok=True)
 from hark_manager import core, recovery as rc, vpn_fallback as vf   # noqa: E402
 
-for k, v in dict(BEAT_WAIT=2.5, RELOAD_WAIT=2.5, RESTART_WAIT=2.5, OPEN_WAIT=2.5, HARK_WAIT=2.5, VPN_WAIT=30, STATUS_WAIT=2.5, REFRESH_WAIT=2.5, HOLD=0).items():
+for k, v in dict(PING_WAIT=1.0, BEAT_WAIT=2.5, RELOAD_WAIT=2.5, RESTART_WAIT=2.5, OPEN_WAIT=2.5, HARK_WAIT=2.5, VPN_WAIT=30, STATUS_WAIT=2.5, REFRESH_WAIT=2.5, HOLD=0).items():
     setattr(rc, k, v)
 # a ready hide.me package (the stand-in for the downloaded store copy)
 os.makedirs(vf.ext_dir(), exist_ok=True)
@@ -365,7 +365,7 @@ c = make(a=World(alive=False))
 a = c.p("a")
 run = c.recover(a, "master", True)
 check("T2 bridge silent -> reload + pairing tab -> FIXED, then the other steps run (rec_begin after the bridge is back)",
-      rows(run)[0] == ("bridge", "FIXED") and run.overall() == "FIXED" and ("reload_bridge", "a") in c.calls and types(c)[0] == "rec_begin", [rows(run), c.calls])
+      rows(run)[0] == ("bridge", "FIXED") and run.overall() == "FIXED" and ("reload_bridge", "a") in c.calls and [x for x in types(c) if x != "rescan"][0] == "rec_begin", [rows(run), c.calls, types(c)])
 
 # ---- T3 bridge NOT installed -> installed visibly, then connected ----
 c = make(a=World(installed=False))
@@ -404,8 +404,9 @@ check("T7 old bridge v1.0.36 -> reloaded to the current version: FIXED", rows(ru
 # ---- T8 Hark unreachable, VPN fine -> FAILED at step 2, its page stays ----
 c = make(a=World(hark_ok=False))
 run = c.recover(c.p("a"), "master", True)
-check("T8 Hark unreachable with a working VPN -> FAILED at step 2, VPN/status/refresh not run",
-      rows(run)[:3] == [("bridge", "OK"), ("hark", "FAILED"), ("vpn", "")] and run.failed == "hark" and "vpn_nettest" not in types(c), [rows(run), types(c)])
+check("T8 Hark unreachable with a working VPN -> VPN checked (real test OK, nothing to fix), Hark re-checked -> FAILED at step 2; status/refresh not run",
+      rows(run) == [("bridge", "OK"), ("hark", "FAILED"), ("vpn", "OK"), ("status", ""), ("refresh", "")] and run.failed == "hark"
+      and types(c).count("hark_check") == 2 and "vpn_reconnect" not in types(c) and "although the VPN check passed" in run.row("hark")["detail"], [rows(run), types(c), run.row("hark")])
 check("T8 the failing step's page stays on screen (rec_end restore=False)", c.ran[-1][1] == "rec_end" and c.ran[-1][3] is False, c.ran[-1])
 
 # ---- T9 Hark unreachable because Browsec has no internet; reconnect fixes it ----

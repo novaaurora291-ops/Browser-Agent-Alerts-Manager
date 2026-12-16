@@ -39,6 +39,7 @@ TITLE = {"bridge": "Checking bridge", "hark": "Checking Hark", "vpn": "Checking 
 BROWSEC_STORE = "https://chromewebstore.google.com/detail/browsec-vpn-free-vpn-for-ch/omghfjlpggmjjaagoclmmobgdodcjboh"
 HOLD = 1.5               # visible mode: each step's page stays in front at least this long
 BEAT_WAIT = 45           # s for a fresh bridge report after a fix
+PING_WAIT = 35           # s: an idle bridge reports every 30 s (heartbeat); a command wakes it sooner
 RELOAD_WAIT = 30         # s for a silent bridge after reload + pairing tab
 RESTART_WAIT = 75        # s for the bridge after the profile was restarted
 OPEN_WAIT = 40           # s for a browser that was closed to come up with its bridge
@@ -299,7 +300,7 @@ class Recovery:
                     self._set(p, run, step, WAIT, detail)
                     continue
                 self._set(p, run, step, state, detail)
-                if step == "bridge" and run.visible and not began and ctl.bridge_live(p):
+                if step == "bridge" and run.visible and not began and ctl.bridge_seen(p, 30):
                     self.call_main(lambda: ctl.focus_profile(p))
                     self._cmd(p, {"type": "rec_begin", "visible": True})
                     began = True
@@ -308,7 +309,7 @@ class Recovery:
                     if run.failed:
                         break
         finally:
-            if run.visible and began and ctl.bridge_live(p):
+            if run.visible and began and ctl.bridge_seen(p, 75):
                 # success: close the step tabs, the user's tab back; failure: the failing step's page stays on screen
                 self._cmd(p, {"type": "rec_end", "restore": not run.failed})
             run.done = True
@@ -372,6 +373,13 @@ class Recovery:
             fixed.append("browser opened")
             if ok and self._ver_ok(p):
                 return FIXED, ", ".join(fixed) + f" · bridge live v{ctl.bridge_ver(p)}"
+        if not ctl.bridge_live(p):
+            # an idle bridge (no Hark tab) only reports every ~30 s: ask it for a report before calling it dead
+            self._progress(p, run, "bridge", "waiting for the bridge's report")
+            t0 = time.time()
+            self._cmd(p, {"type": "rescan"})
+            self._wait(lambda: self._st(p).get("t", 0) > t0, PING_WAIT)
+            self._progress(p, run, "bridge", "")
         if ctl.bridge_live(p) and self._ver_ok(p):
             return (FIXED if fixed else OK), ", ".join(fixed + [f"live v{ctl.bridge_ver(p)}"])
         if ctl.bridge_live(p):
@@ -459,10 +467,12 @@ class Recovery:
             return (FIXED if (r.get("reloaded") or r.get("opened")) else OK), f"{how}hark.com loads".replace(", hark", " · hark")
         why = r.get("why") or "not reachable"
         st, info = self.ctl.vpn(p)
-        if first and "vpn" in run.steps and st in VPN_BAD:
+        if first and "vpn" in run.steps:
+            # most often the VPN (the badge can still show the last good look): the VPN step runs a REAL internet test
+            # and fixes it, then Hark is checked again; a Hark that still does not load then fails step 2
             run.hark_again = True
-            return WAIT, f"not reachable ({why}); VPN is '{' '.join(x for x in (st, info) if x)}': fixing the VPN first, Hark re-checked after"
-        raise Stop(f"hark.com not reachable ({why})")
+            return WAIT, f"not reachable ({why}); checking / fixing the VPN first (badge: {' '.join(x for x in (st, info) if x)}), Hark re-checked after"
+        raise Stop(f"hark.com not reachable ({why})" + ("" if first else " although the VPN check passed"))
 
     def _hark_again(self, p, run):
         run.hark_again = False

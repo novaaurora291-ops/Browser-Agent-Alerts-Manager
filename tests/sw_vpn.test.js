@@ -10,6 +10,8 @@
 // v1.0.36 VPN fallback (hide.me): which VPN holds the proxy (badge name), the real internet test (page + test tab,
 //   2 tries), vpnFallback (Browsec off, hide.me on, its popup tab with ?hbm_auto=1, state read from the tab title,
 //   tab closed, needs-install / failure answers) and vpnBack (hide.me off, Browsec on).
+// v1.0.38 Refresh recovery: visible steps (Browsec's page in front for the reconnect, the test page active and kept,
+//   one tab per kind, rec_end closes them or keeps the failing one), Browsec switched OFF -> switched ON, exts listed.
 const fs = require("fs");
 const path = require("path");
 const vm = require("vm");
@@ -285,6 +287,48 @@ const fresh = (o) => Object.assign({ proxy: PAC("us1.browsec.net"), store: {}, c
   ok("hbm_auto: another extension still holds the proxy -> fail at once, nothing connected", /^HBM:fail:another extension/.test(a.last) && !a.msgs.includes("connect_proxy"), a.titles);
   a = await auto({ cc: "CH", exit: "DE" });
   ok("hbm_auto: the exit country reported is the one the IP lookup saw (not the server's label)", /^HBM:connected:DE\|Switzerland/.test(a.last), a.titles);
+  // ---------- v1.0.38 Refresh recovery: visible steps ----------
+  const BS = { id: "bsid", name: "Browsec VPN", type: "extension", enabled: true, permissions: ["proxy"] };
+  const HM = { id: "ohjocgmpmlfahafbipehkhbaacoemojp", name: "hide.me Proxy", type: "extension", enabled: true, permissions: ["proxy"] };
+  let r8 = fresh({ mgmt: [Object.assign({}, BS)], mgmtLog: [], tabs: [], extra: [] });
+  W = worker(r8);
+  let rcv = await W.vpnReconnect(true);
+  ok("v1.0.38 visible reconnect: Browsec's Extensions page opens as the ACTIVE tab before the off/on",
+     rcv.ok && r8.created && r8.created[0].url === "chrome://extensions/?id=bsid" && r8.created[0].active && r8.mgmtLog.join(",") === "off Browsec VPN,on Browsec VPN", [rcv, r8.created, r8.mgmtLog]);
+  r8 = fresh({ mgmt: [Object.assign({}, BS)], mgmtLog: [], tabs: [], extra: [] });
+  W = worker(r8);
+  rcv = await W.vpnReconnect(false);
+  ok("v1.0.38 automatic reconnect stays quiet: no tab opened", rcv.ok && !(r8.created || []).length, r8.created);
+  r8 = fresh({ mgmt: [Object.assign({}, BS, { enabled: false }), Object.assign({}, HM)], mgmtLog: [], tabs: [], extra: [],
+               proxy: { levelOfControl: "controllable_by_this_extension", value: { mode: "system" } } });
+  W = worker(r8);
+  rcv = await W.vpnReconnect(false);
+  ok("v1.0.38 VPN not connected + Browsec switched OFF (idle hide.me copy enabled): the reconnect switches Browsec ON only",
+     rcv.ok && rcv.was_off && r8.mgmtLog.join(",") === "on Browsec VPN", [rcv, r8.mgmtLog]);
+  v = await W.vpnState(true);
+  ok("v1.0.38 vpnState lists the VPN extensions (Browsec missing / off is visible to the Manager)", Array.isArray(v.exts) && v.exts.some(x => x.name === "hide.me Proxy"), v);
+  r8 = fresh({ tabs: [], extra: [], page: "ok" });
+  W = worker(r8);
+  let nl8 = await W.tabNetLook(true);
+  ok("v1.0.38 visible internet test: the test page is the ACTIVE tab and stays open (closed at the run's end)",
+     nl8.net && r8.created[0].active && !(r8.removed || []).includes(r8.created[0].id), [nl8, r8.created, r8.removed]);
+  r8 = fresh({ tabs: [], extra: [], page: "ok" });
+  W = worker(r8);
+  nl8 = await W.tabNetLook(false);
+  ok("automatic internet test unchanged: background tab, closed after", nl8.net && !r8.created[0].active && (r8.removed || []).includes(r8.created[0].id), [r8.created, r8.removed]);
+  r8 = fresh({ tabs: [], extra: [] });
+  W = worker(r8);
+  try { await W.recCmd({ type: "rec_begin", id: "r1", visible: true }); } catch (e) {}
+  const t1 = await W.recTab("https://example.com/?hbm_nettest=1", "test");
+  const t2 = await W.recTab("https://example.com/?hbm_nettest=2", "test");
+  try { await W.recCmd({ type: "rec_end", id: "r1", restore: true }); } catch (e) {}
+  ok("v1.0.38 rec: one tab per kind (reused), rec_end closes the run's tabs", t1.id === t2.id && (r8.created || []).length === 1 && (r8.removed || []).includes(t1.id) && !r8.store.hbm_rec, [t1, t2, r8.removed, r8.store]);
+  r8 = fresh({ tabs: [], extra: [] });
+  W = worker(r8);
+  try { await W.recCmd({ type: "rec_begin", id: "r2", visible: true }); } catch (e) {}
+  const t3 = await W.recTab("https://hark.com/chat", "hark");
+  try { await W.recCmd({ type: "rec_end", id: "r2", restore: false }); } catch (e) {}
+  ok("v1.0.38 rec_end after a FAILED step keeps the failing step's tab on screen", !(r8.removed || []).includes(t3.id) && !r8.store.hbm_rec, [r8.removed]);
   for (const l of out) console.log(l);
   const f = out.filter(l => l.startsWith("FAIL")).length;
   console.log(`SUMMARY ${out.length - f}/${out.length} PASS`);

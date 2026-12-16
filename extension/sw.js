@@ -662,18 +662,36 @@ async function vpnExtension() {
   const all = (await chrome.management.getAll()).filter(x => x.type === "extension" && x.id !== chrome.runtime.id && x.enabled && (x.permissions || []).includes("proxy"));
   const b = all.filter(x => /browsec/i.test(x.name || ""));
   if (b.length === 1) return { ext: b[0] };
+  let mode = "";
+  try { mode = (((await chrome.proxy.settings.get({ incognito: false })) || {}).value || {}).mode || ""; } catch (e) {}
+  const held = mode === "pac_script" || mode === "fixed_servers";
+  if (!held) {
+    // v1.0.38: nothing holds the proxy ("VPN not connected") and Browsec is switched OFF: switch Browsec on again
+    // (also when an idle hide.me copy is enabled: it is only the fallback)
+    const offB = (await chrome.management.getAll()).filter(x => x.type === "extension" && x.id !== chrome.runtime.id && !x.enabled
+      && /browsec/i.test(x.name || "") && (x.permissions || []).includes("proxy"));
+    if (offB.length === 1) return { ext: offB[0], off: true };
+  }
   if (all.length === 1) return { ext: all[0] };
+  if (!all.length) {
+    // v1.0.38: Browsec is there but switched OFF ("VPN not connected"): the reconnect switches it on again
+    const off = (await chrome.management.getAll()).filter(x => x.type === "extension" && x.id !== chrome.runtime.id && !x.enabled
+      && /browsec/i.test(x.name || "") && (x.permissions || []).includes("proxy"));
+    if (off.length === 1) return { ext: off[0], off: true };
+  }
   return { err: all.length ? "more than one VPN extension" : "no VPN extension found" };
 }
 async function vpnReconnect(visible) {
   const t0 = Date.now();
   try {
-    const { ext, err } = await vpnExtension();
+    const { ext, err, off } = await vpnExtension();
     if (!ext) return { ok: false, err };
     // v1.0.38 visible (the user's Refresh click): Browsec's Extensions page in front, so its switch is seen going off/on
     if (visible) { await recTab("chrome://extensions/?id=" + ext.id, "ext"); await sleep(1500); }
-    await chrome.management.setEnabled(ext.id, false);
-    await sleep(2000);
+    if (!off) {
+      await chrome.management.setEnabled(ext.id, false);
+      await sleep(2000);
+    }
     await chrome.management.setEnabled(ext.id, true);
     // give it time to set its proxy again (Browsec: PAC back within a few seconds)
     let mode = "";
@@ -682,7 +700,7 @@ async function vpnReconnect(visible) {
       try { const ps = await chrome.proxy.settings.get({ incognito: false }); mode = (ps.value || {}).mode || ""; if (mode === "pac_script" || mode === "fixed_servers") break; } catch (e) {}
     }
     await sleep(1500);
-    return { ok: true, name: ext.name || "", proxy_back: mode === "pac_script" || mode === "fixed_servers", ms: Date.now() - t0, visible: !!visible };
+    return { ok: true, name: ext.name || "", proxy_back: mode === "pac_script" || mode === "fixed_servers", ms: Date.now() - t0, visible: !!visible, was_off: !!off };
   } catch (e) { return { ok: false, err: String(e && e.message || e).slice(0, 200) }; }
 }
 // ---------- v1.0.36 VPN fallback (hide.me) ----------
