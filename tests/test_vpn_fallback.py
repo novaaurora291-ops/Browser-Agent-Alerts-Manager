@@ -1,18 +1,19 @@
 """v1.0.36 automatic VPN fallback to hide.me: the Manager's per-profile steps (hark_manager/vpn_fallback.Fallback) with a
 fake clock + a fake bridge (no browser, no network), the badge / buttons (offscreen Qt), the launch list and the package
 step (a CRX built here, signed-shape only).
-  F1 working internet never triggers (badge on; or badge bad but the real test passes -> no fallback, 3 min quiet)
-  F2 a blip (< 20 s bad) never triggers
-  F3 full chain: bad 20 s -> test fails -> Browsec reconnect -> test fails -> hide.me not loaded -> restart (tabs kept)
-     -> fallback -> test ok -> 'on', badge 'VPN on . NL (hide.me)', profile remembered to load hide.me
-  F4 reconnect fixes it -> no fallback
+  F1 working internet never triggers (badge on; or badge bad but the ONE quick test passes -> nothing switched, 3 min quiet)
+  F2 a blip (< 10 s bad) never triggers
+  F3 v1.0.39 FAST path: bad 10 s -> ONE quick test fails -> NO Browsec reconnect -> ONE vpn_switch (hide.me USA, then
+     Browsec) -> hide.me not loaded -> restart (tabs kept) -> the same switch (no_install) -> 'VPN on . US (hide.me)';
+     the bridge's time-stamped kill-switch steps land in the log
+  F4 hide.me fails but Browsec passes the US + internet test -> stays on Browsec
   F5 10-minute rule: a second bad spell inside 10 min does nothing (logged), after 10 min one new attempt
-  F6 fallback fails -> 'Fallback VPN failed' (red) + notification + Browsec back on; no loop
+  F6 everything fails -> 'VPN failed · traffic blocked' (kill switch kept, never Browsec put back blindly) + notification;
+     no loop; after 10 min the switch is retried directly; kill switch cannot be set -> nothing switched
   F7 a streaming Hark reply delays the restart
-  F8 v1.0.37 the refresh icon = the same steps now (start_check): Settings OFF -> nothing automatic and a click only
-     tests + reconnects Browsec (no hide.me); a click on a working VPN fixes nothing; a click on VPN ? ignores the
-     10-min wait and runs the whole chain to hide.me; on hide.me a click tries Browsec first (stays when it works,
-     else back to hide.me); a second click joins the running check
+  F8 the refresh icon: Settings OFF -> nothing automatic and a click = test + REPORT ONLY (no switch, no Browsec retry;
+     a switched-off Browsec is still switched on, order ['browsec']); a click on a working VPN fixes nothing; a click on
+     VPN ? ignores the 10-min wait; on hide.me a click = one switch job Browsec first; blocked -> switch again at once
   F9 badge: '(hide.me)' suffix, 'Fallback VPN failed', fixed width (no header jump), no VPN buttons besides the icon
   F10 launch list: bridge + hide.me only for a profile switched to it; package: CRX -> unpacked with the store key + patch
 usage: python tests/test_vpn_fallback.py [code_root]"""
@@ -89,7 +90,7 @@ class Ctl:
         self.working = False
         self.alerts, self.stops, self.opens, self.rc_asked, self.checks = [], [], [], [], 0
         self.vpnfb = vf.Fallback(self, now=lambda: clock[0])
-        self.set_vpn("on", country="NL")
+        self.set_vpn("on", country="US")
 
     # what the Controller gives the Fallback
     def bridge_key(self, p):
@@ -135,7 +136,7 @@ class Ctl:
     # test helpers
     def set_vpn(self, state, country="", why="", ext="Browsec VPN"):
         self.state[self.p.directory] = dict(self.state.get(self.p.directory) or {}, t=self.clock[0], vpn_t=self.clock[0],
-                                            vpn={"state": state, "country": country, "why": why, "ext": ext, "pac_country": "NL"})
+                                            vpn={"state": state, "country": country, "why": why, "ext": ext, "pac_country": "US"})
 
     def beat(self):
         st = self.state[self.p.directory]
@@ -176,11 +177,11 @@ c = new()
 run(c, 120)
 check("F1 badge on (internet works): no test, no command at all", not c.bridge.cmds, c.bridge.cmds)
 c.set_vpn("unknown", why="Proxy not answering")
-run(c, 30)
-check("F1 badge 'VPN ?' for 20 s -> ONE real internet test (2 tries)", len(c.cmds("vpn_nettest")) == 1 and c.cmds("vpn_nettest")[0]["tries"] == 2, c.bridge.cmds)
+run(c, 15)
+check("F1 badge 'VPN ?' for 10 s -> ONE quick real internet test (1 try, v1.0.39)", len(c.cmds("vpn_nettest")) == 1 and c.cmds("vpn_nettest")[0]["tries"] == 1, c.bridge.cmds)
 answer(c, "vpn_nettest", ok=True, tries=[{"via": "hark tab", "net": True}])
 run(c, 150)
-check("F1 the real test says internet works -> no reconnect, no fallback, no new test for 3 min", len(c.cmds("vpn_nettest")) == 1 and not c.rc_asked and not c.cmds("vpn_fallback"), c.bridge.cmds)
+check("F1 the real test says internet works -> no switch, no new test for 3 min", len(c.cmds("vpn_nettest")) == 1 and not c.rc_asked and not c.cmds("vpn_switch"), c.bridge.cmds)
 run(c, 60)
 check("F1 ...a new test only after the quiet time", len(c.cmds("vpn_nettest")) == 2, len(c.cmds("vpn_nettest")))
 check("F1 no last_attempt recorded for a passing test (the 10-min rule is for real attempts)", not c.vpnfb.rec(c.p).get("last_attempt"), c.vpnfb.rec(c.p))
@@ -188,97 +189,108 @@ check("F1 no last_attempt recorded for a passing test (the 10-min rule is for re
 # ---- F2 ----
 c = new()
 c.set_vpn("noinet")
-run(c, 10)
-c.set_vpn("on", country="NL")
+run(c, 5)
+c.set_vpn("on", country="US")
 run(c, 60)
-check("F2 a 10 s 'no internet' blip never triggers a test", not c.bridge.cmds, c.bridge.cmds)
+check("F2 a 5 s 'no internet' blip never triggers a test", not c.bridge.cmds, c.bridge.cmds)
 c.windows.pop(c.p.directory)          # the browser closed: 'VPN ? . Browser closed' (the bridge cannot act)
 run(c, 60)
 check("F2 'Browser closed' / not-actionable unknowns never trigger", not c.bridge.cmds, c.bridge.cmds)
 
-# ---- F3 full chain ----
+# ---- F3 FAST path: test fails -> ONE switch job (no Browsec retry loop), hide.me not loaded -> restart -> switch ----
 c = new()
 c.set_vpn("noinet")
-run(c, 25)
-check("F3 bad 20 s -> internet test", len(c.cmds("vpn_nettest")) == 1)
+run(c, 15)
+check("F3 bad 10 s -> ONE quick internet test", len(c.cmds("vpn_nettest")) == 1)
 check("F3 badge shows the run (amber)", c.vpn(c.p)[0] == "fbrun", c.vpn(c.p))
-answer(c, "vpn_nettest", ok=False, tries=[{"via": "hark tab", "net": False}, {"via": "test tab", "net": False, "why": "error page"}])
-check("F3 test failed -> Browsec reconnect asked once", len(c.rc_asked) == 1 and c.vpnfb.run(c.p)["phase"] == "reconnect", c.vpnfb.run(c.p))
-run(c, 5)
-check("F3 after the reconnect answer -> internet test again", len(c.cmds("vpn_nettest")) == 2, c.bridge.cmds)
-answer(c, "vpn_nettest", ok=False, tries=[])
-fbc = c.cmds("vpn_fallback")
-check("F3 still failing -> vpn_fallback with Browsec's country NL", len(fbc) == 1 and fbc[0]["country"] == "NL", fbc)
-answer(c, "vpn_fallback", ok=False, need_install=True, err="hide.me not installed")
-check("F3 hide.me not loaded -> the profile is stopped for a restart (not streaming)", c.stops == ["t1"] and c.vpnfb.rec(c.p).get("active"), (c.stops, c.vpnfb.rec(c.p)))
+answer(c, "vpn_nettest", ok=False, tries=[{"via": "hark tab", "net": False}])
+sw = c.cmds("vpn_switch")
+check("F3 FAST: test failed -> NO Browsec reconnect, NO second test, ONE vpn_switch (hide.me USA first, Browsec only if it passes)",
+      not c.rc_asked and not c.cmds("vpn_reconnect") and len(c.cmds("vpn_nettest")) == 1 and len(sw) == 1
+      and sw[0]["order"] == ["hideme", "browsec"] and sw[0]["country"] == "US", c.bridge.cmds)
+check("F3 amber step 'Switching to hide.me…'", c.vpn(c.p) == ("fbrun", "Switching to hide.me…"), c.vpn(c.p))
+answer(c, "vpn_switch", ok=False, need_install=True, err="hide.me not installed")
+check("F3 hide.me not loaded -> the profile is stopped for a restart (nothing switched yet)", c.stops == ["t1"] and c.vpnfb.rec(c.p).get("active"), (c.stops, c.vpnfb.rec(c.p)))
 c.vpnfb.on_stop_done(c.p.directory, True, "closed")
 check("F3 relaunched with the same tabs (chat first)", c.opens == [("https://hark.com/chat/abc", ["https://example.org/"])], c.opens)
 check("F3 launch list now = bridge + hide.me", c.vpnfb.launch_dirs(c.p, "B") == ["B", vf.ext_dir()], c.vpnfb.launch_dirs(c.p, "B"))
 run(c, 10)
-check("F3 bridge back -> vpn_fallback again", len(c.cmds("vpn_fallback")) == 2, c.cmds("vpn_fallback"))
-answer(c, "vpn_fallback", ok=True, state="connected", country="NL", wanted="NL", steps=["0s off Browsec", "1s on hide.me", "9s popup connected NL|Netherlands"])
-check("F3 connected -> internet test", len(c.cmds("vpn_nettest")) == 3)
-c.set_vpn("on", country="NL", ext="hide.me")
-answer(c, "vpn_nettest", ok=True, tries=[{"via": "hark tab", "net": True}])
-check("F3 done: phase on, badge 'VPN on . NL (hide.me)'", c.vpnfb.run(c.p)["phase"] == "on" and c.vpn(c.p) == ("on", "NL (hide.me)"), (c.vpnfb.run(c.p), c.vpn(c.p)))
+sw = c.cmds("vpn_switch")
+check("F3 bridge back -> the same switch again (no_install: never a second restart)", len(sw) == 2 and sw[1]["order"] == ["hideme", "browsec"] and sw[1].get("no_install"), sw)
+answer(c, "vpn_switch", ok=True, holder="hide.me", via="hideme", country="US",
+       steps=["10:00:00.100Z +0.0s kill switch ON (no internet)", "10:00:00.300Z +0.2s kill switch: proxy blackhole PAC ON (effective now)",
+              "10:00:00.400Z +0.3s off Browsec VPN", "10:00:09.000Z +8.9s popup connected US|USA", "10:00:11.000Z +10.9s kill switch OFF", "DONE"])
+c.set_vpn("on", country="US", ext="hide.me")
+check("F3 done: phase on, badge 'VPN on . US (hide.me)', fresh look asked", c.vpnfb.run(c.p)["phase"] == "on" and c.vpn(c.p) == ("on", "US (hide.me)") and c.checks >= 1,
+      (c.vpnfb.run(c.p), c.vpn(c.p)))
 check("F3 no notification on success", not c.alerts, c.alerts)
 log = open(config.LOG_PATH, encoding="utf-8").read() if os.path.exists(config.LOG_PATH) else ""
-check("F3 every step logged ('vpn fallback t1: ...')", all(x in log for x in ("real internet test", "step 1: reconnect Browsec", "step 3", "restart with hide.me", "DONE")), log[-1500:])
+check("F3 every step logged, incl. the bridge's time-stamped kill-switch steps", all(x in log for x in ("quick internet test", "FAST path", "kill switch ON", "restart with hide.me",
+      "10:00:00.300Z +0.2s kill switch: proxy blackhole", "DONE")), log[-1500:])
 
-# ---- F4 ----
+# ---- F4 hide.me fails, Browsec passes -> stays on Browsec ----
 c = new()
 c.set_vpn("noinet")
-run(c, 25)
+run(c, 15)
 answer(c, "vpn_nettest", ok=False)
-run(c, 5)
-answer(c, "vpn_nettest", ok=True, tries=[{"via": "hark tab", "net": True}])
-check("F4 the Browsec reconnect fixed it -> no fallback, idle", not c.cmds("vpn_fallback") and c.vpnfb.run(c.p)["phase"] == "idle", c.vpnfb.run(c.p))
+answer(c, "vpn_switch", ok=True, holder="Browsec VPN", via="browsec", country="US")
+c.set_vpn("on", country="US")
+check("F4 hide.me USA failed but Browsec passed the US + internet test -> idle on Browsec, hide.me not loaded next start",
+      c.vpnfb.run(c.p)["phase"] == "idle" and not c.vpnfb.rec(c.p).get("active") and c.vpnfb.launch_dirs(c.p, "B") == "B", c.vpnfb.run(c.p))
 
 # ---- F5 10-minute rule ----
-c.set_vpn("on", country="NL")
+c.set_vpn("on", country="US")
 run(c, 200)
 c.set_vpn("noinet")
 run(c, 120)
 n_test = len(c.cmds("vpn_nettest"))
-check("F5 bad again 5 min after an attempt -> nothing new (max one attempt per 10 min)", n_test == 2 and len(c.rc_asked) == 1, (n_test, c.rc_asked))
+check("F5 bad again 5 min after an attempt -> nothing new (max one attempt per 10 min)", n_test == 1 and len(c.cmds("vpn_switch")) == 1, (n_test, c.bridge.cmds))
 run(c, 400)
-check("F5 after 10 min -> one new attempt (an unanswered test counts as failed: one more Browsec reconnect)",
-      len(c.cmds("vpn_nettest")) >= 3 and len(c.rc_asked) == 2, (len(c.cmds("vpn_nettest")), c.rc_asked))
+check("F5 after 10 min -> one new attempt (test, then the switch when it fails / is unanswered)", len(c.cmds("vpn_nettest")) >= 2, len(c.cmds("vpn_nettest")))
 
-# ---- F6 failure ----
+# ---- F6 everything fails -> traffic stays BLOCKED (kill switch), never Browsec put back blindly ----
 c = new()
 c.set_vpn("noinet")
-run(c, 25)
+run(c, 15)
 answer(c, "vpn_nettest", ok=False)
-run(c, 5)
-answer(c, "vpn_nettest", ok=False)
-answer(c, "vpn_fallback", ok=False, state="fail", err="hide.me did not give internet (USA: connected but nothing loads through it)")
-check("F6 fallback failed -> notification + Browsec put back (vpn_back)", c.alerts and "fallback VPN failed" in c.alerts[0] and len(c.cmds("vpn_back")) == 1, (c.alerts, c.bridge.cmds))
-answer(c, "vpn_back", ok=True, names=["Browsec VPN"])
-check("F6 badge red 'Fallback VPN failed' while the VPN is still bad", c.vpn(c.p)[0] == "fbfail", c.vpn(c.p))
+answer(c, "vpn_switch", ok=False, blocked=True, err="hide.me USA: nothing loads through hide.me; Browsec has no internet",
+       steps=["ALL FAILED: traffic stays BLOCKED (block rules on, blackhole effective); nothing goes direct"])
+check("F6 hide.me fails + Browsec fails -> 'VPN failed · traffic blocked' + notification, NO vpn_back (Browsec not re-enabled blindly)",
+      c.alerts and "traffic blocked" in c.alerts[0] and not c.cmds("vpn_back") and c.vpnfb.run(c.p).get("blocked"), (c.alerts, c.bridge.cmds))
+c.set_vpn("blocked", why="VPN failed: hide.me USA: nothing loads")
+check("F6 badge red 'blocked' while the bridge holds the kill switch", c.vpn(c.p)[0] == "blocked", c.vpn(c.p))
 check("F6 the profile does not keep loading hide.me", not c.vpnfb.rec(c.p).get("active"), c.vpnfb.rec(c.p))
 before = len(c.bridge.cmds)
 run(c, 300)
 check("F6 no loop: nothing more within 10 min", len(c.bridge.cmds) == before, c.bridge.cmds[before:])
-c.set_vpn("on", country="DE")
-check("F6 the red note goes once the VPN works again", c.vpn(c.p) == ("on", "DE"), c.vpn(c.p))
+run(c, 320)
+sw = c.cmds("vpn_switch")
+check("F6 after 10 min the watcher retries the SWITCH directly (no test: traffic is blocked on purpose)", len(sw) == 2 and len(c.cmds("vpn_nettest")) == 1, c.bridge.cmds[before:])
+answer(c, "vpn_switch", ok=True, holder="hide.me", via="hideme", country="US")
+c.set_vpn("on", country="US", ext="hide.me")
+check("F6 ...hide.me works now -> kill switch released by the bridge, badge on", c.vpn(c.p) == ("on", "US (hide.me)") and c.vpnfb.run(c.p)["phase"] == "on", c.vpn(c.p))
+c = new()
+c.set_vpn("noinet")
+run(c, 15)
+answer(c, "vpn_nettest", ok=False)
+answer(c, "vpn_switch", ok=False, ks_failed=True, err="kill switch could not be set: VPN not switched")
+check("F6 kill switch could not be set -> NOTHING switched, red 'VPN not switched (kill switch unavailable)'",
+      c.vpn(c.p) == ("fbfail", "VPN not switched (kill switch unavailable)") and not c.vpnfb.run(c.p).get("blocked"), c.vpn(c.p))
 
 # ---- F7 streaming ----
 c = new()
 c.working = True
 c.set_vpn("noinet")
-run(c, 25)
+run(c, 15)
 answer(c, "vpn_nettest", ok=False)
-run(c, 5)
-answer(c, "vpn_nettest", ok=False)
-answer(c, "vpn_fallback", ok=False, need_install=True)
+answer(c, "vpn_switch", ok=False, need_install=True)
 run(c, 60)
 check("F7 a Hark reply is streaming -> no restart yet", not c.stops and c.vpnfb.run(c.p)["phase"] == "wait_idle", (c.stops, c.vpnfb.run(c.p)))
 c.working = False
 run(c, 5)
 check("F7 reply finished -> restart", c.stops == ["t1"], c.stops)
 
-# ---- F8 setting off + the refresh icon (v1.0.37) ----
+# ---- F8 setting off + the refresh icon ----
 c = new()
 c.settings["vpn_auto_fallback"] = False
 c.set_vpn("noinet")
@@ -287,25 +299,29 @@ check("F8 Settings OFF: nothing automatic", not c.bridge.cmds, c.bridge.cmds)
 check("F8 default is ON", config.DEFAULTS["vpn_auto_fallback"] is True)
 t0 = c.clock[0]
 mode = c.vpnfb.start_check(c.p)
-check("F8 OFF + click on 'no internet': fresh look + ONE internet test", mode == "test" and len(c.cmds("vpn_nettest")) == 1 and c.checks == 1, (mode, c.bridge.cmds))
+check("F8 OFF + click on 'no internet': fresh look + ONE quick internet test", mode == "test" and len(c.cmds("vpn_nettest")) == 1 and c.checks == 1, (mode, c.bridge.cmds))
 check("F8 the click's own test shows 'VPN checking…' on the icon (no amber override)", c.vpnfb.badge(c.p) is None and not c.vpn_fix_step(c.p), c.vpnfb.badge(c.p))
 check("F8 a second click while it runs joins it (no new command)", c.vpnfb.start_check(c.p) == "busy" and len(c.bridge.cmds) == 1, c.bridge.cmds)
 answer(c, "vpn_nettest", ok=False)
-check("F8 OFF: test failed -> Browsec reconnect (amber step shown)", len(c.rc_asked) == 1 and c.vpn(c.p) == ("fbrun", "Reconnecting Browsec…") and c.vpn_fix_step(c.p), c.vpn(c.p))
-run(c, 5)
-answer(c, "vpn_nettest", ok=False)
-check("F8 OFF: still no internet -> stop, NO hide.me", not c.cmds("vpn_fallback") and c.vpnfb.run(c.p)["phase"] == "idle", (c.bridge.cmds, c.vpnfb.run(c.p)))
-check("F8 OFF: the click's run is over (icon stops)", c.vpnfb.done_since(c.p, t0), c.vpnfb.run(c.p))
+check("F8 OFF: test failed -> REPORT ONLY: no switch, no Browsec reconnect, reason given, run over",
+      not c.cmds("vpn_switch") and not c.rc_asked and c.vpnfb.run(c.p)["phase"] == "idle" and "Auto fallback VPN (hide.me) is OFF" in c.vpnfb.run(c.p).get("why", "")
+      and c.vpnfb.done_since(c.p, t0) and c.vpn(c.p) == ("noinet", "No internet"), (c.bridge.cmds, c.vpnfb.run(c.p)))
+c.set_vpn("off", ext="")
+c.state[c.p.directory]["vpn"]["exts"] = [{"name": "Browsec VPN", "id": "b", "en": False}]
+c.vpnfb.start_check(c.p, need_vpn=True)
+answer(c, "vpn_nettest", ok=True)
+sw = c.cmds("vpn_switch")
+check("F8 OFF + Refresh with Browsec switched OFF -> Browsec switched on under the kill switch (order ['browsec'] only, never hide.me)",
+      len(sw) == 1 and sw[0]["order"] == ["browsec"], c.bridge.cmds)
 
 c = new()                                  # a click on a working VPN fixes nothing
 t0 = c.clock[0]
 mode = c.vpnfb.start_check(c.p)
 answer(c, "vpn_nettest", ok=True, tries=[{"via": "hark tab", "net": True}])
-check("F8 click while Browsec works: test passes -> no reconnect, no fallback, done", mode == "test" and not c.rc_asked and not c.cmds("vpn_fallback")
-      and not c.cmds("vpn_back") and c.vpnfb.done_since(c.p, t0), (mode, c.bridge.cmds))
+check("F8 click while Browsec works: test passes -> no switch, done", mode == "test" and not c.cmds("vpn_switch") and c.vpnfb.done_since(c.p, t0), (mode, c.bridge.cmds))
 check("F8 a passing click does not use up the 10-min attempt", not c.vpnfb.rec(c.p).get("last_attempt"), c.vpnfb.rec(c.p))
 
-c = new()                                  # click on VPN ? inside the 10-min wait -> the whole chain now
+c = new()                                  # click on VPN ? inside the 10-min wait -> the switch now
 c.set_vpn("unknown", why="Proxy not answering")
 c.vpnfb.save_rec(c.p, last_attempt=c.clock[0] - 60)
 run(c, 60)
@@ -313,52 +329,38 @@ check("F8 auto waits (an attempt 1 min ago)", not c.bridge.cmds, c.bridge.cmds)
 t0 = c.clock[0]
 c.vpnfb.start_check(c.p)
 answer(c, "vpn_nettest", ok=False)
-run(c, 5)
-answer(c, "vpn_nettest", ok=False)
-check("F8 click on VPN ? ignores the 10-min wait: test -> reconnect -> test -> vpn_fallback", len(c.rc_asked) == 1 and len(c.cmds("vpn_fallback")) == 1, c.bridge.cmds)
-check("F8 ...the icon keeps spinning while hide.me connects", not c.vpnfb.done_since(c.p, t0) and c.vpn(c.p)[0] == "fbrun")
-answer(c, "vpn_fallback", ok=True, state="connected", country="NL")
-c.set_vpn("on", country="NL", ext="hide.me")
-answer(c, "vpn_nettest", ok=True)
-check("F8 ...hide.me connected + test ok -> 'VPN on · NL (hide.me)', run over", c.vpn(c.p) == ("on", "NL (hide.me)") and c.vpnfb.done_since(c.p, t0)
+check("F8 click on VPN ? ignores the 10-min wait: test -> vpn_switch", len(c.cmds("vpn_switch")) == 1 and not c.rc_asked, c.bridge.cmds)
+check("F8 ...the icon keeps spinning while the switch runs", not c.vpnfb.done_since(c.p, t0) and c.vpn(c.p)[0] == "fbrun")
+answer(c, "vpn_switch", ok=True, holder="hide.me", via="hideme", country="US")
+c.set_vpn("on", country="US", ext="hide.me")
+check("F8 ...hide.me USA proven -> 'VPN on · US (hide.me)', run over", c.vpn(c.p) == ("on", "US (hide.me)") and c.vpnfb.done_since(c.p, t0)
       and c.vpnfb.rec(c.p).get("active"), (c.vpn(c.p), c.vpnfb.run(c.p)))
 
-# on hide.me: Browsec works again -> stays on Browsec
+# on hide.me: a click = ONE switch job, Browsec first
 t0 = c.clock[0] + 1
 c.clock[0] += 1
-n_fb = len(c.cmds("vpn_fallback"))
 mode = c.vpnfb.start_check(c.p)
-check("F8 click while on hide.me -> tries Browsec first (vpn_back), no internet test first", mode == "browsec" and len(c.cmds("vpn_back")) == 1
-      and c.vpn(c.p) == ("fbrun", "Trying Browsec…"), (mode, c.vpn(c.p)))
+sw = c.cmds("vpn_switch")
+check("F8 click while on hide.me -> ONE switch job ['browsec', 'hideme'] (kill switch on), no internet test first",
+      mode == "browsec" and len(sw) == 2 and sw[1]["order"] == ["browsec", "hideme"] and c.vpn(c.p) == ("fbrun", "Trying Browsec…"), (mode, c.vpn(c.p), sw))
 check("F8 ...hide.me stays in the launch list until Browsec is proven", c.vpnfb.launch_dirs(c.p, "B") == ["B", vf.ext_dir()])
-c.set_vpn("on", country="NL")
-answer(c, "vpn_back", ok=True, names=["Browsec VPN"], proxy_back=True)
-check("F8 ...Browsec on -> internet test", c.vpnfb.run(c.p)["phase"] == "browsec_test" and len(c.cmds("vpn_nettest")) == 4, (c.vpnfb.run(c.p), len(c.cmds("vpn_nettest"))))
-answer(c, "vpn_nettest", ok=True)
-check("F8 ...Browsec works -> stays on Browsec, hide.me not loaded next start, run over", c.vpnfb.run(c.p)["phase"] == "idle" and not c.vpnfb.rec(c.p).get("active")
-      and c.vpnfb.launch_dirs(c.p, "B") == "B" and len(c.cmds("vpn_fallback")) == n_fb and c.vpnfb.done_since(c.p, t0) and c.vpn(c.p) == ("on", "NL"),
-      (c.vpnfb.run(c.p), c.vpnfb.rec(c.p)))
+answer(c, "vpn_switch", ok=True, holder="Browsec VPN", via="browsec", country="US")
+c.set_vpn("on", country="US")
+check("F8 ...Browsec passed -> stays on Browsec, hide.me not loaded next start, run over",
+      c.vpnfb.run(c.p)["phase"] == "idle" and not c.vpnfb.rec(c.p).get("active") and c.vpnfb.launch_dirs(c.p, "B") == "B"
+      and c.vpnfb.done_since(c.p, t0) and c.vpn(c.p) == ("on", "US"), (c.vpnfb.run(c.p), c.vpnfb.rec(c.p)))
 
-# on hide.me: Browsec still dead -> back to hide.me
+# blocked -> a click switches again at once
 c = new()
-c.vpnfb.save_rec(c.p, active=True)
-c.vpnfb.fb[c.p.directory] = {"phase": "on"}
-c.set_vpn("on", country="US", ext="hide.me")
-t0 = c.clock[0]
+c.vpnfb.fb[c.p.directory] = {"phase": "failed", "blocked": True, "msg": vf.BLOCKED}
+c.set_vpn("blocked", why="VPN failed")
+mode = c.vpnfb.start_check(c.p)
+check("F8 click while traffic is blocked -> the switch again at once (no test that cannot pass)", mode == "switch" and len(c.cmds("vpn_switch")) == 1 and not c.cmds("vpn_nettest"), c.bridge.cmds)
+c = new()
+c.settings["vpn_auto_fallback"] = False
+c.set_vpn("blocked", why="VPN failed")
 c.vpnfb.start_check(c.p)
-c.set_vpn("noinet")
-answer(c, "vpn_back", ok=True, names=["Browsec VPN"])
-answer(c, "vpn_nettest", ok=False)
-fbc = c.cmds("vpn_fallback")
-check("F8 on hide.me, Browsec still no internet -> back to hide.me (vpn_fallback)", len(fbc) == 1 and c.vpnfb.rec(c.p).get("active"), (c.bridge.cmds, c.vpnfb.rec(c.p)))
-answer(c, "vpn_fallback", ok=True, state="connected", country="US")
-c.set_vpn("on", country="US", ext="hide.me")
-answer(c, "vpn_nettest", ok=True)
-check("F8 ...hide.me again: 'VPN on · US (hide.me)', run over", c.vpn(c.p) == ("on", "US (hide.me)") and c.vpnfb.done_since(c.p, t0), c.vpn(c.p))
-c.set_vpn("on", country="US", ext="hide.me")
-c.vpnfb.start_check(c.p)
-answer(c, "vpn_back", ok=False, err="no Browsec to turn on")
-check("F8 on hide.me, Browsec cannot be turned on -> straight back to hide.me", len(c.cmds("vpn_fallback")) == 2, c.bridge.cmds)
+check("F8 ...with Auto fallback OFF a blocked profile may only try Browsec (order ['browsec'])", c.cmds("vpn_switch")[0]["order"] == ["browsec"], c.bridge.cmds)
 c.vpnfb.fb[c.p.directory] = {"phase": "idle"}
 c.state[c.p.directory]["t"] = c.clock[0] - 500
 check("F8 bridge not reachable -> 'look' (one read-only look, nothing to fix)", c.vpnfb.start_check(c.p) == "look")
@@ -374,22 +376,25 @@ src = "".join(open(os.path.join(ROOT, "hark_manager", "ui", f), encoding="utf-8"
 check("F9 no button text 'Back to Browsec' / 'Use fallback VPN' / 'Reconnect VPN' left in the UI code",
       all(x not in src for x in ('"Back to Browsec"', '"Use fallback VPN"', '"Reconnect VPN"')), "")
 b = VpnBadge(13)
-b.set_state("on", "NL (hide.me)")
-check("F9 badge 'VPN on · NL (hide.me)'", b.tx.text() == "VPN on · NL (hide.me)" and b.text() == "VPN on · NL (hide.me)", b.tx.text())
+b.set_state("on", "US (hide.me)")
+check("F9 badge 'VPN on · US (hide.me)'", b.tx.text() == "VPN on · US (hide.me)" and b.text() == "VPN on · US (hide.me)", b.tx.text())
 check("F9 tooltip names the fallback and that ↻ tries Browsec again", "↻ to try Browsec again" in b.toolTip() and "Back to Browsec" not in b.toolTip(), b.toolTip())
 b.set_state("fbfail", "Fallback VPN failed")
 check("F9 'Fallback VPN failed' (red), tooltip says ↻ tries now", b.tx.text() == "Fallback VPN failed" and "press ↻ to try now" in b.toolTip(), b.toolTip())
+b.set_state("blocked", "VPN failed: x")
+check("F9 v1.0.39 'VPN failed · traffic blocked' (red) uncut", b.tx.text() == "VPN failed · traffic blocked" and "#B42318" in b.styleSheet(), b.tx.text())
 b.set_state("fbrun", "Connecting hide.me…")
 check("F9 while it runs: amber 'Connecting hide.me…' (the step alone, v1.0.37)", b.tx.text() == "Connecting hide.me…" and "#8A5300" in b.styleSheet(), b.tx.text())
-steps = sorted(set(re.findall(r'"msg": "([^"]+…)"', open(os.path.join(ROOT, "hark_manager", "vpn_fallback.py"), encoding="utf-8").read())))
+_src = open(os.path.join(ROOT, "hark_manager", "vpn_fallback.py"), encoding="utf-8").read()
+steps = sorted(set(re.findall(r'"msg": "([^"]+…)"', _src) + re.findall(r'else "([^"]+…)"', _src)))
 cut = []
 for m in steps:
     b.set_state("fbrun", m)
     if b.tx.text() != m:
         cut.append(b.tx.text())
-check(f"F9 every fix step fits the fixed-width badge uncut ({len(steps)} steps)", len(steps) >= 8 and not cut, (steps, cut))
+check(f"F9 every fix step fits the fixed-width badge uncut ({len(steps)} steps)", len(steps) >= 6 and not cut, (steps, cut))
 widths = set()
-for st, info in (("on", "US (hide.me)"), ("on", "US"), ("on", ""), ("off", ""), ("noinet", "No internet"), ("unknown", "Extension not connected"),
+for st, info in (("on", "US (hide.me)"), ("on", "US"), ("on", ""), ("off", ""), ("noinet", "No internet"), ("unknown", "Extension not connected"), ("blocked", "x"), ("notus", "NL"),
                  ("unknown", "No Hark tab to check"), ("fbrun", "Loading hide.me…"), ("fbfail", "x"), ("unknown", "")):
     b.set_state(st, info)
     widths.add(b.sizeHint().width())

@@ -17,12 +17,20 @@ from the store).
   S7 bridge NOT installed -> master Refresh installs it (Extensions > Load unpacked, visible) -> connected
   S8 header Refresh: every open profile, one at a time, then the refresh; summary OK / FIXED / FAILED per profile
 Screenshots: D:\\hbm39_test\\shots (a visible VPN step + the step list).
+  v1.0.39 FAST + kill switch: S2 now expects NO Browsec reconnect step (one quick test, then the kill-switch switch to
+     hide.me USA) and runs a LEAK PROBE page (tests/ks_leak_lib.py, echo server on this PC's LAN IP) through the whole fix:
+     zero direct requests allowed; the bridge's test page gets the simulated exit country via the test-only hbm_test_geo.
+  S9 v1.0.39 US lock: Browsec exits outside the US (simulated NL) -> VPN icon -> (v1.0.39: no Browsec reconnect) ->
+     hide.me asked for US (restart once to load it) -> USA -> 'VPN on · US (hide.me)'; country decisions in the log
+The local test proxies have no geography (they exit through this PC's own line): the exit country in the bridge's VPN
+reports is set by the test (GEO: Browsec stand-in -> GEO["browsec"], hide.me stand-in -> US) before the real Controller
+reads them; the hide.me stand-in answers its own IP lookups with its server's country (see vpn_fallback_e2e.py).
 usage: python tests/recovery_e2e.py [code_root]"""
 import json, os, re, shutil, subprocess, sys, time, urllib.request, traceback
 
 ROOT = sys.argv[1] if len(sys.argv) > 1 else os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-OUT = os.environ.get("HBM_REC_E2E") or r"D:\hbm39_test\e2e_rec"
-assert "hbm39_test" in OUT, "isolated test dir only"
+OUT = os.environ.get("HBM_REC_E2E") or r"D:\hbm40_test\e2e_rec"
+assert "hbm39_test" in OUT or "hbm40_test" in OUT, "isolated test dir only"
 RUN = os.path.join(OUT, time.strftime("run_%H%M%S"))
 os.makedirs(RUN)
 SHOTS = os.path.join(os.path.dirname(OUT), "shots")
@@ -88,6 +96,8 @@ procs = [subprocess.Popen([sys.executable, os.path.join(ROOT, "tests", "vpn_auth
          subprocess.Popen([sys.executable, os.path.join(ROOT, "tests", "vpn_auth_proxy.py"), str(PX2), str(CTRL2), os.path.join(RUN, "px2.jsonl"), "noauth"]),
          subprocess.Popen([sys.executable, os.path.join(ROOT, "tests", "vpn_auth_proxy.py"), str(PX3), str(CTRL3), os.path.join(RUN, "px3.jsonl"), "noauth"])]
 time.sleep(2)
+from ks_leak_lib import LeakLab   # noqa: E402  (v1.0.39 leak probe: echo server on this PC's LAN IP)
+LAB = LeakLab(os.path.join(RUN, "leak.jsonl"), ports=(48221, 48222, 48223)).start()
 
 
 def mode(m, ctrl=CTRL):
@@ -122,6 +132,20 @@ def launch_dirs(p, bridge_dir):
 
 
 ctl.vpnfb.launch_dirs = launch_dirs
+GEO = {"browsec": "US"}
+_hr = ctl.handle_report
+
+
+def handle_report(rep):
+    # v1.0.39: simulated exit country of the local test proxies (see the docstring)
+    v = rep.get("vpn") if isinstance(rep, dict) else None
+    if isinstance(v, dict) and v.get("state") == "on" and v.get("country"):
+        v["real_country"] = v["country"]
+        v["country"] = "US" if v.get("ext") == "hide.me" else GEO["browsec"]
+    return _hr(rep)
+
+
+ctl.handle_report = handle_report
 page = pages.ProfilesPage(ctl)
 mgr = QWidget(); mgr.setWindowTitle("HBM recovery e2e (Manager stand-in)"); mgr.resize(700, 400); mgr.show()
 A, B, C = (ctl.profile("hbm:" + t) for t in TAGS)
@@ -154,6 +178,31 @@ def cdp(p, url_part, expr, kind="page"):
             finally:
                 ws.close()
     return None
+
+
+def set_geo(p):
+    """v1.0.39 TEST-ONLY: the bridge's kill-switch test page (vpnSwitch -> ksTestTab) reads the simulated exit country per
+    VPN from chrome.storage.local hbm_test_geo (the local test proxies exit through this PC's own line)."""
+    import websocket
+    geo = {"browsec": GEO["browsec"], "hideme": "US"}
+    expr = "chrome.storage.local.set({hbm_test_geo: %s}).then(() => 'ok')" % json.dumps(geo)
+    for _ in range(40):
+        if cdp(p, "/sw.js", expr, kind="service_worker") == "ok":
+            return True
+        bid = next((m.group(1) for t in targets(p) for m in [re.match(r"chrome-extension://([a-p]{32})/sw\.js", t["url"])] if m), "") or installer.bridge_ext_id(p)
+        pg = [t for t in targets(p) if t["type"] == "page"]
+        if pg and bid:
+            try:
+                ws = websocket.create_connection(pg[0]["webSocketDebuggerUrl"], timeout=20, suppress_origin=True)
+                for i, (m, prm) in enumerate((("ServiceWorker.enable", {}), ("ServiceWorker.startWorker", {"scopeURL": f"chrome-extension://{bid}/"}))):
+                    ws.send(json.dumps({"id": 100 + i, "method": m, "params": prm}))
+                    while json.loads(ws.recv()).get("id") != 100 + i:
+                        pass
+                ws.close()
+            except Exception:
+                pass
+        pump(0.5)
+    return False
 
 
 def new_tab(p, url):
@@ -256,7 +305,7 @@ try:
     ctl.open_in(A, "https://hark.com/")
     ok = wait_live(A, 60)
     page.rebuild(); pump(1)
-    check("S0 profile A up with the bridge v1.0.38, Browsec + hide.me loaded", ok and isinstance(page.items.get(A.directory), pages.ProfileCard) or ok,
+    check("S0 profile A up with the bridge v1.0.39, Browsec + hide.me loaded", ok and isinstance(page.items.get(A.directory), pages.ProfileCard) or ok,
           [ctl.bridge_live(A), ctl.bridge_ver(A)])
     new_tab(A, "https://example.com/?user_tab=1"); pump(6)
     # ---------------- S1 healthy, window minimized ----------------
@@ -287,6 +336,8 @@ try:
     check("S1 step log file written with timestamps (1/5..5/5, [visible])", all(f"{i}/5" in lt for i in range(1, 6)) and "[visible]" in lt, lt[-600:])
     # ---------------- S2 VPN unknown, no Hark tab, proxy dead ----------------
     close_tabs(A, r"hark\.com"); pump(2)
+    check("S2 pre: the bridge's test-only geo hook is set (simulated exit countries)", set_geo(A))
+    new_tab(A, LAB.url()); pump(2)          # v1.0.39 leak probe page (kept open through the fix and the restart)
     mode("down")
     ctl.vpn_check(A); pump(25)
     before = ctl.vpn(A)
@@ -316,8 +367,13 @@ try:
     print("   S2 badge before the click (proxy dead, no Hark tab):", before, flush=True)
     check("S2 Hark step opens a Hark tab in front, unreachable -> WAIT (VPN first), VPN FIXED, Hark re-checked (reachable)",
           done and run.row("hark")["state"] in ("FIXED", "WARN") and run.row("vpn")["state"] == "FIXED" and "after the VPN fix" in run.row("hark")["detail"], rows(run))
-    check("S2 each VPN step visible as the active tab: Hark tab, internet test page, Browsec's Extensions page (reconnect), hide.me's page",
-          "browsec_page" in seq and "hideme_popup" in seq and seq.index("browsec_page") < seq.index("hideme_popup") and seq[0] == "hark", seq)
+    check("S2 v1.0.39 FAST: Hark tab first, then hide.me's page in front - NO Browsec Extensions-page reconnect step any more",
+          "hideme_popup" in seq and "browsec_page" not in seq and seq[0] == "hark", seq)
+    lk = LAB.leaks(t2, time.time())
+    check("S2 LEAK CHECK: the probe page sent ZERO requests directly during the whole fix (kill switch, restart included)", not lk, lk[:5])
+    lt2 = logtext(A)
+    check("S2 the recovery log has the bridge's time-stamped kill-switch steps (ON before Browsec off, OFF after the US proof)",
+          "kill switch ON" in lt2 and "kill switch OFF" in lt2 and lt2.index("kill switch ON") < lt2.index("off Browsec") < lt2.index("kill switch OFF"), lt2[-1500:])
     check("S2 VPN on through hide.me afterwards", ctl.vpn(A)[0] == "on" and "hide.me" in ctl.vpn(A)[1], ctl.vpn(A))
     lt = logtext(A)
     check("S2 the log has the VPN sub-steps (reconnect, hide.me)", "Browsec" in lt and "hide.me" in lt and "WAIT" in lt, lt[-900:])
@@ -430,6 +486,36 @@ try:
     check("S8 summary per profile: C FAILED (Hark blocked), A and B not failed", dict((n, s) for n, s, _t in summ).get(TAGS["recc01"]) == "FAILED"
           and all(s != "FAILED" for n, s, _t in summ if n != TAGS["recc01"]), summ)
     check("S8 the summary is on the header Refresh tooltip", TAGS["recc01"] + ": FAILED" in page.refresh_btn.toolTip(), page.refresh_btn.toolTip())
+    # ---------------- S9 v1.0.39 US lock ----------------
+    GEO["browsec"] = "NL"
+    set_geo(A)
+    ctl.vpn_check(A); pump(20)
+    b0 = ctl.vpn(A)
+    vb9 = W.VpnBadge(13); vb9.set_state(*b0, who=A.name)
+    check("S9 Browsec working but exiting NL -> badge red 'VPN · Not US'", b0 == ("notus", "NL") and vb9.text() == "VPN · Not US", [b0, vb9.text()])
+    asked = []
+    _q = ctl.bridge.queue_command
+
+    def q9(key, cmd):
+        if cmd.get("type") in ("vpn_fallback", "vpn_switch"):
+            asked.append(cmd.get("country"))
+        return _q(key, cmd)
+    ctl.bridge.queue_command = q9
+    try:
+        vbtn9 = W.VpnRefreshButton(ctl, lambda: A, vb9, 13)
+        vbtn9.click()
+        run = ctl.recovery.run_for(A.directory)
+        done = drive(run, 480)
+    finally:
+        ctl.bridge.queue_command = _q
+    lt = logtext(A)
+    print("   S9:", rows(run), ctl.vpn(A), asked, flush=True)
+    check("S9 VPN icon: not US -> FAST switch (no Browsec reconnect) -> hide.me asked for US only -> VPN FIXED, 'VPN on · US (hide.me)'",
+          done and run.row("vpn")["state"] == "FIXED" and ctl.vpn(A) == ("on", "US (hide.me)") and asked and all(x == "US" for x in asked), [rows(run), ctl.vpn(A), asked])
+    check("S9 country decisions in the recovery log ([country] NOT US, location United States locked, hide.me USA)",
+          "[country]" in lt and "NOT US" in lt and "United States (locked" in lt and "hide.me USA" in lt, lt[-1500:])
+    GEO["browsec"] = "US"
+    set_geo(A)
 except Exception:
     traceback.print_exc()
     check("script ran without an error", False, traceback.format_exc()[-1500:])
@@ -445,5 +531,9 @@ finally:
             pass
     for x in procs:
         x.kill()
+    try:
+        LAB.stop()
+    except Exception:
+        pass
     print(f"SUMMARY {sum(R)}/{len(R)} PASS, {len(NR)} NOT RUN", flush=True)
     os._exit(0 if all(R) else 1)

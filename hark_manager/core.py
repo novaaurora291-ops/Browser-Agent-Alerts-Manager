@@ -2,7 +2,7 @@
 import threading
 import os
 import time
-EXT_VERSION = "1.0.38"   # must equal extension/manifest.json "version"
+EXT_VERSION = "1.0.39"   # must equal extension/manifest.json "version"
 # v1.0.34: the bridge's reason for an unverified VPN look -> the short text on the badge
 VPN_WHY = {"ip check failed": "Proxy not answering", "proxy api": "Proxy API error", "error": "Check failed",
            "old bridge script": "Extension updating", "no page check": "No Hark tab to check"}
@@ -20,6 +20,7 @@ from . import low_usage
 from .config import Settings, get_bot_token, log
 
 RECONNECT_GAP = 75  # seconds of silence after which a returning bridge gets a fresh usage check
+from .vpn_fallback import LOCK_CC   # v1.0.39: every VPN exit must be this country (United States)
 STALE = 20  # seconds without a report = bridge not live for that profile
 
 
@@ -440,9 +441,33 @@ class Controller(QObject):
         if r is not None and r.done and r.failed and st != "on" and time.time() - r.end_t < 600:
             i = r.steps.index(r.failed)
             return "fbfail", f"Step {i + 1} failed: {r.failed.capitalize() if r.failed != 'hark' else 'Hark'}"
-        if st == "on" and (self.vpn_raw(p) or {}).get("ext") == "hide.me":
-            return "on", (info + " (hide.me)") if info else "(hide.me)"
+        if st in ("on", "notus") and (self.vpn_raw(p) or {}).get("ext") == "hide.me":
+            return st, (info + " (hide.me)") if info else "(hide.me)"
         return st, info
+
+    def _country_log(self, p, old, v):
+        """v1.0.39 US lock: every change of the exit country goes into the profile's recovery log too."""
+        if p is None or v.get("state") not in ("on", "noinet", "off"):
+            return
+        cc = str(v.get("country") or "").upper()
+        if v.get("state") == "on" and cc and cc != (old[1] or "").upper():
+            what = "OK (United States)" if cc == LOCK_CC else f"NOT US -> the VPN fix puts it back on {LOCK_CC}"
+            src = {"page": "IP lookup in the hark.com tab", "sw": "IP lookup by the bridge", "pac": "Browsec's PAC"}.get(v.get("via") or "", "last verified look" if v.get("held_last") else "IP lookup")
+            msg = f"exit country {cc} ({src}): {what}"
+        elif v.get("state") == "on" and not cc and old[1]:
+            msg = "exit country unknown (geo lookup failed / blocked): VPN kept as it is (a failed lookup alone is no fault)"
+        else:
+            return
+        try:
+            self.rec_log(p, "[country] " + msg + (f"; Browsec location {v.get('pac_country')}" if v.get("pac_country") else ""))
+        except Exception:
+            pass
+
+    def vpn_country(self, p):
+        """v1.0.39: (exit country, Browsec's selected location) as this profile's bridge last saw them ('' = unknown)."""
+        v = self.vpn_raw(p)
+        cc = str(v.get("country") or "").upper() if v.get("state") == "on" else ""
+        return cc, str(v.get("pac_country") or "").upper()
 
     def vpn_raw(self, p):
         return (self.state.get(p.directory) or {}).get("vpn") or {}
@@ -469,8 +494,18 @@ class Controller(QObject):
         if not st or time.time() - st.get("vpn_t", 0) > 90:
             return "unknown", "Extension not connected"
         v = st.get("vpn") or {}
+        if v.get("state") == "blocked":
+            # v1.0.39 kill switch: the bridge blocks this profile's traffic on purpose (a VPN switch running, or every VPN
+            # failed): red "VPN failed · traffic blocked"; nothing goes out from the real IP
+            return "blocked", str(v.get("why") or "kill switch on")
         if v.get("state") == "on" and v.get("country"):
-            return "on", v["country"]
+            # v1.0.39 US lock: the exit IP's country (looked up through this profile's own proxied page traffic, the
+            # same path as the hark.com-tab check) must be United States. Anything else is a failing VPN ("Not US"):
+            # the recovery / refresh / automatic fix puts it back on US (Browsec US, else hide.me USA).
+            cc = str(v["country"]).upper()
+            if cc != LOCK_CC:
+                return "notus", cc
+            return "on", cc
         # v1.0.35: pages load through the VPN, only the IP-country services were blocked -> "VPN on" (country ?)
         if v.get("state") == "on" and v.get("why") == "country check blocked":
             return "on", ""
@@ -519,9 +554,9 @@ class Controller(QObject):
 
     def vpn_refresh(self, p):
         """v1.0.37 the VPN badge's refresh icon (the only VPN control in the header): the SAME logic as the automatic
-        watcher, now (Fallback.start_check): fresh VPN look + real internet test; no internet -> Browsec reconnect once,
-        then hide.me (Settings > VPN > Auto fallback VPN; no 10-minute wait for a click); on hide.me it first tries
-        Browsec again. Browser / bridge not reachable -> one read-only look. Returns the time asked;
+        watcher, now (Fallback.start_check): fresh VPN look + ONE quick internet test; no internet / not US -> v1.0.39 the
+        FAST switch with the kill switch (hide.me USA at once, Browsec only if it passes; Settings > VPN > Auto fallback
+        VPN; no 10-minute wait for a click); on hide.me one switch job tries Browsec first. Browser / bridge not reachable -> one read-only look. Returns the time asked;
         vpn_refresh_done(p, t0) says when it is over."""
         t0 = time.time()
         fb = getattr(self, "vpnfb", None)
@@ -547,7 +582,7 @@ class Controller(QObject):
 
     def vpn_reconnect(self, p, visible=False):
         """Browsec reconnect: THIS profile's bridge turns its VPN extension (Browsec) off and on again, then sends a fresh
-        VPN look. v1.0.37: only as a step of the VPN check / automatic fix (Fallback). v1.0.38 visible: the user's
+        VPN look. v1.0.39: no longer used by the FAST path (kept for older callers). v1.0.38 visible: the user's
         Refresh click shows Browsec's Extensions page while it happens. Returns the time asked."""
         t0 = time.time()
         cmd = {"type": "vpn_reconnect"}
@@ -658,7 +693,7 @@ class Controller(QObject):
         fb = getattr(self, "vpnfb", None)
         if fb is not None:
             run = fb.fb.get(p.directory) or {}
-            if run.get("phase") in ("failed", "failed_back") and self.vpn_base(p)[0] == "on":
+            if run.get("phase") in ("failed", "failed_back") and self.vpn_base(p)[0] == "on":   # never clears "traffic blocked"
                 run.update(phase="idle", msg="")
                 out.append("old 'Fallback VPN failed'")
         if out:
@@ -794,6 +829,7 @@ class Controller(QObject):
             st["vpn_t"] = rep["_t"]
             if old != (st["vpn"].get("state"), st["vpn"].get("country")):
                 log(f"vpn {p.directory}: {st['vpn'].get('state')} {st['vpn'].get('country', '')} ({st['vpn'].get('lvl', '')}/{st['vpn'].get('mode', '')})")
+                self._country_log(p, old, st["vpn"])
                 QTimer.singleShot(0, self.changed.emit)
         if rep.get("vpn_reconnect") is not None:
             st["vpn_reconnect"], st["vpn_reconnect_t"] = rep["vpn_reconnect"], rep["_t"]

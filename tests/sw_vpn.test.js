@@ -10,6 +10,8 @@
 // v1.0.36 VPN fallback (hide.me): which VPN holds the proxy (badge name), the real internet test (page + test tab,
 //   2 tries), vpnFallback (Browsec off, hide.me on, its popup tab with ?hbm_auto=1, state read from the tab title,
 //   tab closed, needs-install / failure answers) and vpnBack (hide.me off, Browsec on).
+// v1.0.39 FAST switch + kill switch: vpnSwitch against a model of Chrome's proxy precedence (KS1-KS9): no direct moment,
+//   rules + blackhole before Browsec off, need_release handshake, released only after a US exit is proven, blocked on fail.
 // v1.0.38 Refresh recovery: visible steps (Browsec's page in front for the reconnect, the test page active and kept,
 //   one tab per kind, rec_end closes them or keeps the failing one), Browsec switched OFF -> switched ON, exts listed.
 const fs = require("fs");
@@ -244,7 +246,7 @@ const fresh = (o) => Object.assign({ proxy: PAC("us1.browsec.net"), store: {}, c
                               works: { netherlands: true, usa: true, switzerland: true }, errLabel: false, msgs: [] }, o);
     const doc = { set title(t) { e.titles.push(t); }, get title() { return e.titles[e.titles.length - 1] || ""; },
                   querySelector: sel => (sel === "label.proxy_toggle.error" && e.errLabel) ? {} : null };
-    const sel = () => { const s2 = e.sync._selected_server; return Object.keys(LIST).find(k => s2 && LIST[k].host === s2.host) || ""; };
+    const sel = () => { const s2 = e.sync._selected_server, L = e.sync._servers_list || LIST; return Object.keys(L).find(k => s2 && L[k].host === s2.host) || ""; };
     const chrome = {
       runtime: { lastError: undefined, sendMessage: (m, cb) => { e.msgs.push(m.type); setTimeout(() => {
         if (m.type === "connect_proxy") {
@@ -271,22 +273,30 @@ const fresh = (o) => Object.assign({ proxy: PAC("us1.browsec.net"), store: {}, c
     while (Date.now() < end && !/^HBM:(connected|fail)/.test(doc.title)) await new Promise(r => setTimeout(r, 5));
     return Object.assign(e, { last: doc.title });
   }
+  // v1.0.39 US lock: ONLY the USA location, whatever ?cc= asks; never Netherlands / Switzerland
+  const usedIds = e => e.titles.filter(t => /^HBM:connect:/.test(t)).map(t => t.split(":")[2]);
   let a = await auto({ cc: "NL" });
-  ok("hbm_auto: Browsec country NL free on hide.me -> Netherlands, real page load works -> connected NL", /^HBM:connected:NL\|Netherlands via hark\.com$/.test(a.last) && a.msgs.includes("refresh_servers") && a.msgs.includes("connect_proxy"), a.titles);
+  ok("hbm_auto US lock: asked NL (Browsec's country) -> USA anyway, connected US; Netherlands never selected",
+     /^HBM:connected:US\|USA via hark\.com/.test(a.last) && usedIds(a).every(x => x === "usa") && a.msgs.includes("refresh_servers") && a.msgs.includes("connect_proxy"), a.titles);
+  a = await auto({ cc: "US" });
+  ok("hbm_auto US lock: asked US -> USA, connected US", /^HBM:connected:US\|USA/.test(a.last) && usedIds(a).join(",") === "usa", a.titles);
   a = await auto({ cc: "PK" });
-  ok("hbm_auto: Browsec country PK (not free) -> USA, connected US", /^HBM:connected:US\|USA/.test(a.last), a.titles);
-  a = await auto({ cc: "NL", works: { netherlands: false, usa: true, switzerland: true } });
-  ok("hbm_auto: NL holds the proxy but NOTHING loads -> NOT connected there; next free location USA works -> connected US", /^HBM:connected:US/.test(a.last) && a.titles.some(t => /^HBM:retry:Netherlands: connected but nothing loads/.test(t)), a.titles);
-  a = await auto({ cc: "NL", errLabel: true });
+  ok("hbm_auto US lock: asked PK -> USA, connected US", /^HBM:connected:US\|USA/.test(a.last), a.titles);
+  a = await auto({ cc: "US", works: { netherlands: true, usa: false, switzerland: true } });
+  ok("hbm_auto US lock: USA holds the proxy but NOTHING loads -> tried twice, then 'fail: US unavailable'; NL / CH (working) NEVER tried",
+     /^HBM:fail:US unavailable/.test(a.last) && !a.titles.some(t => /^HBM:connected/.test(t)) && usedIds(a).join(",") === "usa,usa" && a.msgs.filter(m => m === "connect_proxy").length === 2, a.titles);
+  a = await auto({ cc: "US", exit: "DE" });
+  ok("hbm_auto US lock: USA server but the IP lookup sees exit DE -> NOT connected, 'fail: US unavailable'", /^HBM:fail:US unavailable/.test(a.last) && !a.titles.some(t => /^HBM:connected/.test(t)), a.titles);
+  a = await auto({ cc: "US", sync: { _servers_list: { netherlands: LIST.netherlands, switzerland: LIST.switzerland }, connected: false } });
+  ok("hbm_auto US lock: hide.me lists no USA server -> 'fail: US unavailable' at once, nothing connected", /^HBM:fail:US unavailable/.test(a.last) && !a.msgs.includes("connect_proxy"), a.titles);
+  a = await auto({ cc: "US", sync: { _servers_list: { netherlands: LIST.netherlands, us_east: { name: "United States East", host: "9.9.9.9", port: 3 } }, connected: false }, works: { us_east: true, netherlands: true } });
+  ok("hbm_auto US lock: a USA location under another id is found by its name ('United States ...')", /^HBM:connected:/.test(a.last) && usedIds(a).every(x => x === "us_east"), a.titles);
+  a = await auto({ cc: "US", errLabel: true });
   ok("hbm_auto: hide.me's popup shows its proxy error (red toggle) -> never 'connected', ends 'fail'", /^HBM:fail:/.test(a.last) && !a.titles.some(t => /^HBM:connected/.test(t)) && /proxy error shown/.test(a.last), a.titles);
-  a = await auto({ cc: "", works: { netherlands: false, usa: false, switzerland: false } });
-  ok("hbm_auto: proxy set on every free location but no page loads (blocked network) -> fail after 3, never connected", /^HBM:fail:hide\.me did not give internet/.test(a.last) && !a.titles.some(t => /^HBM:connected/.test(t)) && a.msgs.filter(m => m === "connect_proxy").length === 3, a.titles);
   a = await auto({ cc: "US", connectFails: true });
   ok("hbm_auto: hide.me sets its own error on connect -> fail, never connected", /^HBM:fail:/.test(a.last) && !a.titles.some(t => /^HBM:connected/.test(t)), a.titles);
   a = await auto({ cc: "US", lvl: "controlled_by_other_extensions" });
   ok("hbm_auto: another extension still holds the proxy -> fail at once, nothing connected", /^HBM:fail:another extension/.test(a.last) && !a.msgs.includes("connect_proxy"), a.titles);
-  a = await auto({ cc: "CH", exit: "DE" });
-  ok("hbm_auto: the exit country reported is the one the IP lookup saw (not the server's label)", /^HBM:connected:DE\|Switzerland/.test(a.last), a.titles);
   // ---------- v1.0.38 Refresh recovery: visible steps ----------
   const BS = { id: "bsid", name: "Browsec VPN", type: "extension", enabled: true, permissions: ["proxy"] };
   const HM = { id: "ohjocgmpmlfahafbipehkhbaacoemojp", name: "hide.me Proxy", type: "extension", enabled: true, permissions: ["proxy"] };
@@ -329,6 +339,174 @@ const fresh = (o) => Object.assign({ proxy: PAC("us1.browsec.net"), store: {}, c
   const t3 = await W.recTab("https://hark.com/chat", "hark");
   try { await W.recCmd({ type: "rec_end", id: "r2", restore: false }); } catch (e) {}
   ok("v1.0.38 rec_end after a FAILED step keeps the failing step's tab on screen", !(r8.removed || []).includes(t3.id) && !r8.store.hbm_rec, [r8.removed]);
+  // ---------- v1.0.39 FAST switch + kill switch (vpnSwitch) against a model of Chrome's proxy precedence ----------
+  // Model (measured on Chromium 156, tests/killswitch_e2e.py): every extension's proxy set() is STORED; the effective one
+  // is the newest-installed ENABLED extension that has a value; a disabled extension's value is dropped. The page/network
+  // block rules (declarativeNetRequest) block page traffic; an allow rule lets ONE tab through. Every state change is put
+  // on a timeline with what the profile's pages would do right now: "direct" (= real IP leak) / "vpn" / "blocked".
+  const KS = await (async () => {
+    const res = [];
+    const BPACV = { mode: "pac_script", pacScript: { data: "const globalReturn=\"us\";function FindProxyForURL(){return 'HTTPS us1.browsec.net:443';}" } };
+    const HMV = { mode: "fixed_servers", rules: { singleProxy: { scheme: "socks5", host: "107.150.41.226", port: 1080 } } };
+    function ksWorker(o) {
+      const env = Object.assign({ rank: { bridge: 3, browsec: 1, hideme: 2 }, val: { bridge: null, browsec: BPACV, hideme: null },
+        en: { browsec: true, hideme: true }, hidemeInstalled: true, browsecNet: false, browsecCC: "US", hidemeWorks: true, hidemeCC: "US",
+        dnr: [], allow: [], tl: [], store: {}, tabs: [{ id: 7, url: "https://hark.com/chat/abc", status: "complete", active: true }], nextTab: 900,
+        webrtc: "default", injectsAllowed: [] }, o || {});
+      const ID = { browsec: "omghfjlpggmjjaagoclmmobgdodcjboh", hideme: "ohjocgmpmlfahafbipehkhbaacoemojp" };
+      const owner = () => {
+        let best = null;
+        for (const k of ["bridge", "browsec", "hideme"]) {
+          if (k !== "bridge" && (!env.en[k] || (k === "hideme" && !env.hidemeInstalled))) continue;
+          if (env.val[k] && (best === null || env.rank[k] > env.rank[best])) best = k;
+        }
+        return best;
+      };
+      const pages = () => {
+        if (env.dnr.length) return "blocked";
+        const w = owner();
+        return w === null ? "direct" : w === "bridge" ? "blocked" : "vpn:" + w;
+      };
+      const mark = what => env.tl.push({ what, pages: pages(), owner: owner() });
+      const noop2 = () => new Proxy(function () {}, { get: (t, k) => (k === "then" ? undefined : noop2()), apply: () => Promise.resolve(undefined) });
+      const wn = o => new Proxy(o, { get: (t2, k2) => (k2 in t2 ? t2[k2] : noop2()) });
+      const chrome = new Proxy({}, { get: (t, k) => wn((() => {
+        if (k === "proxy") return { settings: {
+          get: async () => { const w = owner(); const lvl = w === "bridge" ? "controlled_by_this_extension" : (w && env.rank[w] > env.rank.bridge) ? "controlled_by_other_extensions" : "controllable_by_this_extension";
+                             return JSON.parse(JSON.stringify({ levelOfControl: lvl, value: w ? env.val[w] : { mode: "system" } })); },
+          set: async ({ value }) => { env.val.bridge = JSON.parse(JSON.stringify(value)); mark("bridge set " + (value.pacScript ? "blackhole" : value.mode)); },
+          clear: async () => { env.val.bridge = null; mark("bridge clear"); }, onChange: { addListener() {} } } };
+        if (k === "privacy") return { network: { webRTCIPHandlingPolicy: { set: async ({ value }) => { env.webrtc = value; }, get: async () => ({ value: env.webrtc, levelOfControl: "controlled_by_this_extension" }) } } };
+        if (k === "declarativeNetRequest") return {
+          updateDynamicRules: async ({ removeRuleIds, addRules }) => { env.dnr = env.dnr.filter(r => !(removeRuleIds || []).includes(r.id)).concat(addRules || []); mark("dnr " + (env.dnr.length ? "on" : "off")); },
+          getDynamicRules: async () => JSON.parse(JSON.stringify(env.dnr)),
+          updateSessionRules: async ({ removeRuleIds, addRules }) => { env.allow = env.allow.filter(r => !(removeRuleIds || []).includes(r.id)).concat(addRules || []); } };
+        if (k === "storage") return { local: { get: async k2 => { const r = {}; [].concat(k2).forEach(x => { if (x in env.store) r[x] = JSON.parse(JSON.stringify(env.store[x])); }); return r; },
+                                             set: async v => { Object.assign(env.store, JSON.parse(JSON.stringify(v))); }, remove: async k2 => { [].concat(k2).forEach(x => { delete env.store[x]; }); } } };
+        if (k === "runtime") return { id: "hbmbridge", getManifest: () => ({ version: "1.0.39" }), onMessage: { addListener() {} }, onStartup: { addListener() {} }, onInstalled: { addListener() {} }, reload() {} };
+        if (k === "management") return {
+          getAll: async () => [{ id: ID.browsec, name: "Browsec VPN - Free VPN for Chrome", type: "extension", enabled: env.en.browsec, permissions: ["proxy"] }]
+            .concat(env.hidemeInstalled ? [{ id: ID.hideme, name: "hide.me Proxy", type: "extension", enabled: env.en.hideme, permissions: ["proxy"] }] : []),
+          setEnabled: async (id, on) => {
+            const k2 = id === ID.browsec ? "browsec" : "hideme";
+            env.en[k2] = on;
+            if (!on) env.val[k2] = null;                                   // a disabled extension's setting is dropped
+            if (on && k2 === "browsec") env.val.browsec = JSON.parse(JSON.stringify(BPACV));   // Browsec restores its connection
+            mark((on ? "on " : "off ") + k2);
+          } };
+        if (k === "tabs") return {
+          query: async q => JSON.parse(JSON.stringify(env.tabs.filter(t => !q || !q.url || /hark\.com/.test(t.url) || q.active))),
+          create: async p => { const tb = { id: env.nextTab++, url: p.url, status: "complete", title: "", active: !!p.active, step: 0 }; env.tabs.push(tb); return JSON.parse(JSON.stringify(tb)); },
+          get: async id => {
+            const tb = env.tabs.find(x => x.id === id); if (!tb) throw new Error("no tab");
+            if (/hbm_auto=1/.test(tb.url)) {                                // hbm_auto.js in hide.me's popup (kill-switch mode)
+              const w = owner();
+              if (w === "bridge" && env.rank.bridge > env.rank.hideme) { tb.title = "HBM:need_release:controlled_by_other_extensions"; env.sawRelease = true; }
+              else if (!env.hidemeWorks) tb.title = "HBM:fail:US unavailable: hide.me USA did not give internet";
+              else { env.val.hideme = JSON.parse(JSON.stringify(HMV)); if (!env.hmMarked) { env.hmMarked = true; mark("hideme connect"); } tb.title = "HBM:connected:" + env.hidemeCC + "|USA via hark.com"; }
+            }
+            return JSON.parse(JSON.stringify(tb));
+          },
+          update: async (id, p) => { const tb = env.tabs.find(x => x.id === id); if (tb && p.url) { tb.url = p.url; if (id === 7) mark("hark tab -> " + p.url); } return tb ? JSON.parse(JSON.stringify(tb)) : null; },
+          remove: async id => { env.tabs = env.tabs.filter(x => x.id !== id); } };
+        if (k === "windows") return { getLastFocused: async () => ({ id: 1, tabs: env.tabs }), update: async () => ({}) };
+        if (k === "scripting") return { executeScript: async ({ target }) => {
+          // the test page (ksTestTab): what a page load in that tab would do right now
+          const allowed = env.allow.some(r => (r.condition.tabIds || []).includes(target.tabId));
+          env.injectsAllowed.push(allowed);
+          const w = owner();
+          if (env.dnr.length && !allowed) return [{ result: { net: false, country: "" } }];
+          if (w === null) { env.directTest = true; return [{ result: { net: true, country: "PK" } }]; }   // DIRECT = real IP
+          if (w === "bridge") return [{ result: { net: false, country: "" } }];
+          if (w === "browsec") return [{ result: env.browsecNet ? { net: true, country: env.browsecCC } : { net: false, country: "" } }];
+          return [{ result: env.hidemeWorks ? { net: true, country: env.hidemeCC } : { net: false, country: "" } }];
+        } };
+        return {};
+      })()) });
+      const ctx = { chrome, fetch: async () => { throw new Error("no manager"); }, console: { log() {}, warn() {}, error() {}, info() {} },
+                    setTimeout: (f, ms) => setTimeout(f, Math.min(ms, 5)), clearTimeout, setInterval: () => 0, clearInterval() {}, AbortController, URL,
+                    TextEncoder, TextDecoder, atob, btoa, Date, Math, JSON, Promise, Object, Array, String, Number };
+      ctx.self = ctx; ctx.globalThis = ctx;
+      vm.createContext(ctx);
+      vm.runInContext(src, ctx);
+      return { W: ctx, env, mark };
+    }
+    const idx = (tl, rx) => tl.findIndex(x => rx.test(x.what));
+    const leak = tl => tl.filter(x => x.pages === "direct");
+    // S1 Browsec no internet, the bridge outranks BOTH VPNs (it is reloaded/loaded last): hide.me needs the release
+    let k = ksWorker({});
+    await new Promise(r => setTimeout(r, 20));            // ksBoot
+    k.env.tl = [];
+    let r = await k.W.vpnSwitch({ order: ["hideme", "browsec"], why: "no internet" });
+    const tl = k.env.tl;
+    res.push(["KS1 fast path: ONE job, hide.me USA proven -> ok, holder hide.me, exit US (no Browsec off/on retry loop)",
+              r.ok && r.holder === "hide.me" && r.country === "US" && r.via === "hideme" && !tl.some(x => /on browsec/.test(x.what)), [r.err, tl.map(x => x.what)]]);
+    res.push(["KS1 no-leak: block rules ON and blackhole set BEFORE Browsec is switched off",
+              idx(tl, /^dnr on/) >= 0 && idx(tl, /bridge set blackhole/) >= 0 && idx(tl, /^dnr on/) < idx(tl, /off browsec/) && idx(tl, /bridge set blackhole/) < idx(tl, /off browsec/), tl.map(x => x.what)]);
+    res.push(["KS1 no-leak: the profile's pages are NEVER direct at any moment of the switch (timeline)", leak(tl).length === 0, tl]);
+    res.push(["KS1 bridge outranks hide.me -> HBM:need_release -> ONLY the proxy layer released while the block rules stay on",
+              k.env.sawRelease && r.steps.some(s => /released for hide\.me/.test(s)) && tl[idx(tl, /bridge clear/)].pages === "blocked", r.steps]);
+    res.push(["KS1 block rules removed only AFTER hide.me holds the proxy and the test page showed exit US",
+              idx(tl, /dnr off/) > idx(tl, /hideme connect/) && r.steps.findIndex(s => /test page through hide\.me: loads, exit US/.test(s)) < r.steps.findIndex(s => /kill switch OFF/.test(s)), r.steps]);
+    res.push(["KS1 the test page was the ONLY tab let through (allow rule for its tab id), never a direct load", k.env.injectsAllowed.length >= 1 && k.env.injectsAllowed.every(Boolean) && !k.env.directTest, k.env.injectsAllowed]);
+    res.push(["KS1 Hark tab paused (about:blank) during the switch and reopened at its URL after",
+              idx(tl, /hark tab -> about:blank/) < idx(tl, /off browsec/) && /hark\.com\/chat\/abc/.test((tl[tl.length - 1] && k.env.tabs.find(x => x.id === 7).url) || "") && idx(tl, /hark tab -> https/) > idx(tl, /dnr off/), tl.map(x => x.what)]);
+    res.push(["KS1 WebRTC locked to disable_non_proxied_udp; every step time-stamped (UTC + seconds)", k.env.webrtc === "disable_non_proxied_udp" && r.steps.every(s => /^\d\d:\d\d:\d\d\.\d{3}Z \+\d+\.\ds /.test(s)), r.steps.slice(0, 3)]);
+    res.push(["KS1 kill switch state cleared (storage), effective proxy = hide.me", !k.env.store.hbm_ks && k.env.val.bridge === null && k.env.en.browsec === false, [k.env.store, k.env.val]]);
+    // S2 hide.me outranks the bridge: no release needed, the blackhole stays UNDER hide.me until cleared
+    k = ksWorker({ rank: { bridge: 2, browsec: 1, hideme: 3 } });
+    r = await k.W.vpnSwitch({ order: ["hideme", "browsec"] });
+    res.push(["KS2 hide.me newer than the bridge: no need_release, ok, never direct", r.ok && !k.env.sawRelease && leak(k.env.tl).length === 0, [r.err, k.env.tl.map(x => x.what + ":" + x.pages)]]);
+    // S3 Browsec newer than the bridge: the blackhole is stored under Browsec and takes over the moment Browsec goes off
+    k = ksWorker({ rank: { bridge: 2, browsec: 3, hideme: 1 } });
+    r = await k.W.vpnSwitch({ order: ["hideme", "browsec"] });
+    const t3 = k.env.tl, off3 = idx(t3, /off browsec/);
+    res.push(["KS3 Browsec newer than the bridge: blackhole STORED before Browsec off and effective right after it (owner bridge), never direct",
+              r.ok && off3 >= 0 && t3[off3].owner === "bridge" && leak(t3).length === 0, t3.map(x => x.what + ":" + x.owner)]);
+    // S4 hide.me USA fails and Browsec still has no internet -> traffic stays BLOCKED
+    k = ksWorker({ hidemeWorks: false, browsecNet: false });
+    r = await k.W.vpnSwitch({ order: ["hideme", "browsec"] });
+    let vs = await k.W.vpnState(false);
+    res.push(["KS4 hide.me fails + Browsec fails -> ok:false blocked:true; block rules still ON, blackhole effective, Browsec + hide.me off, Hark tab still blank",
+              !r.ok && r.blocked && k.env.dnr.length === 2 && k.env.val.bridge && k.env.val.bridge.pacScript && !k.env.en.browsec && !k.env.en.hideme
+              && k.env.tabs.find(x => x.id === 7).url === "about:blank", [r, k.env.en]]);
+    res.push(["KS4 ...never direct, Browsec was tried only behind the kill switch, then switched off again", leak(k.env.tl).length === 0 && idx(k.env.tl, /on browsec/) > 0 && idx(k.env.tl, /off browsec/) < idx(k.env.tl, /on browsec/), k.env.tl.map(x => x.what + ":" + x.pages)]);
+    res.push(["KS4 vpnState -> 'blocked' (badge 'VPN failed · traffic blocked'), no IP lookup", vs.state === "blocked" && vs.ks && vs.ks.dnr && /hide\.me USA/.test(vs.why), vs]);
+    k.env.dnr = []; k.env.val.bridge = null; k.env.webrtc = "default";   // as if lost
+    await k.W.ksBoot();
+    res.push(["KS4 bridge restart while blocked -> kill switch re-asserted (rules + blackhole + WebRTC)",
+              k.env.dnr.length === 2 && !!(k.env.val.bridge && k.env.val.bridge.pacScript) && k.env.webrtc === "disable_non_proxied_udp", [k.env.dnr.length, k.env.val.bridge]]);
+    // S5 hide.me fails, Browsec works on US -> Browsec, released
+    k = ksWorker({ hidemeWorks: false, browsecNet: true, browsecCC: "US" });
+    r = await k.W.vpnSwitch({ order: ["hideme", "browsec"] });
+    res.push(["KS5 hide.me fails, Browsec passes US + internet behind the kill switch -> ok via Browsec, released, never direct",
+              r.ok && r.via === "browsec" && !k.env.dnr.length && k.env.en.browsec && !k.env.en.hideme && leak(k.env.tl).length === 0, [r.err, k.env.tl.map(x => x.what + ":" + x.pages)]]);
+    // S6 hide.me exits NL, Browsec works but NL too -> blocked (US lock), never accepted
+    k = ksWorker({ hidemeCC: "NL", browsecNet: true, browsecCC: "NL" });
+    r = await k.W.vpnSwitch({ order: ["hideme", "browsec"] });
+    res.push(["KS6 hide.me exit NL + Browsec exit NL -> NOT accepted: blocked (US lock), never direct", !r.ok && r.blocked && leak(k.env.tl).length === 0, [r.err]]);
+    // S7 hide.me not installed -> need_install BEFORE anything is touched
+    k = ksWorker({ hidemeInstalled: false });
+    r = await k.W.vpnSwitch({ order: ["hideme", "browsec"] });
+    res.push(["KS7 hide.me not loaded -> need_install, nothing touched (no rules, no blackhole, Browsec on, Hark tab kept)",
+              r.need_install && !k.env.dnr.length && !k.env.val.bridge && k.env.en.browsec && k.env.tabs.find(x => x.id === 7).url.startsWith("https://"), [r, k.env.tl]]);
+    // S8 Auto fallback OFF: order ["browsec"] -> hide.me never switched on
+    k = ksWorker({ browsecNet: true, en: { browsec: false, hideme: false }, val: { bridge: null, browsec: null, hideme: null } });
+    r = await k.W.vpnSwitch({ order: ["browsec"] });
+    res.push(["KS8 order ['browsec'] (Auto fallback OFF / Browsec switched off): Browsec on behind the kill switch, hide.me never on",
+              r.ok && r.via === "browsec" && !k.env.tl.some(x => /on hideme/.test(x.what)), [r.err, k.env.tl.map(x => x.what)]]);
+    // S9 the block rules cannot be set AND the blackhole is refused -> nothing switched
+    k = ksWorker({});
+    const savedDnr = k.W.ksDnrOn, savedPx = k.W.ksProxyOn;
+    k.W.ksDnrOn = async () => ({ ok: false, err: "refused" });
+    k.W.ksProxyOn = async () => ({ stored: false, effective: false, lvl: "not_controllable", err: "refused" });
+    r = await k.W.vpnSwitch({ order: ["hideme", "browsec"] });
+    res.push(["KS9 kill switch unavailable (rules + proxy refused) -> ks_failed, Browsec NOT switched off, Hark tab restored",
+              !r.ok && r.ks_failed && k.env.en.browsec && k.env.tabs.find(x => x.id === 7).url.startsWith("https://"), [r, k.env.en]]);
+    k.W.ksDnrOn = savedDnr; k.W.ksProxyOn = savedPx;
+    return res;
+  })();
+  for (const [n, c, e] of KS) ok(n, c, e);
   for (const l of out) console.log(l);
   const f = out.filter(l => l.startsWith("FAIL")).length;
   console.log(`SUMMARY ${out.length - f}/${out.length} PASS`);

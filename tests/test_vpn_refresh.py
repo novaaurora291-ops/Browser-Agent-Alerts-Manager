@@ -28,6 +28,10 @@ from hark_manager.bridge import Bridge        # noqa: E402
 from hark_manager.ui import widgets as W      # noqa: E402
 from hark_manager.ui.widgets import VpnBadge, VpnRefreshButton   # noqa: E402
 config.TOOL_DIR = tempfile.mkdtemp(prefix="hbm_vpnref_")
+_d = os.path.join(config.TOOL_DIR, "vpn_fallback", "hideme")
+os.makedirs(_d, exist_ok=True)
+for _f, _c in (("manifest.json", "{}"), ("hbm_auto.js", "x"), (".hbm_patch", "5")):
+    open(os.path.join(_d, _f), "w").write(_c)
 
 R = []
 
@@ -176,7 +180,12 @@ check("v1.0.35 pages load, IP-country services blocked -> green 'VPN on' (countr
       and "#1F7A1F" in badge_b.styleSheet(), (ctl.vpn(b), badge_b.tx.text(), badge_b.toolTip()))
 ctl.state[b.directory].update(vpn={"state": "on", "country": "NL", "via": "pac", "why": "country check blocked"}, vpn_t=time.time())
 badge_b.set_state(*ctl.vpn(b), who=b.name)
-check("v1.0.35 country from the VPN's proxy setup -> 'VPN on · NL'", badge_b.tx.text() == "VPN on · NL", badge_b.tx.text())
+check("v1.0.39 country NL from the VPN's proxy setup -> red 'VPN · Not US' (US lock), tooltip names NL",
+      ctl.vpn(b) == ("notus", "NL") and badge_b.tx.text() == "VPN · Not US" and "Exit country is NL" in badge_b.toolTip() and "#B42318" in badge_b.styleSheet(),
+      (ctl.vpn(b), badge_b.tx.text(), badge_b.toolTip()))
+ctl.state[b.directory].update(vpn={"state": "on", "country": "US", "via": "pac", "why": "country check blocked"}, vpn_t=time.time())
+badge_b.set_state(*ctl.vpn(b), who=b.name)
+check("v1.0.35 country from the VPN's proxy setup -> 'VPN on · US'", badge_b.tx.text() == "VPN on · US", badge_b.tx.text())
 ctl.state[b.directory].update(vpn={"state": "unknown", "why": "no page check"}, vpn_t=time.time())
 badge_b.set_state(*ctl.vpn(b), who=b.name)
 check("v1.0.35 no hark.com tab to test page traffic -> 'VPN ? · No Hark tab to check' with how to fix it",
@@ -199,17 +208,15 @@ ic.click(); pump(0.1)
 check("click on 'VPN · No internet' -> fresh look + internet test for THIS profile", types(ctl, "cent003") == ["vpn_check", "vpn_nettest"], types(ctl, "cent003"))
 ctl.vpnfb.on_job(c, {"type": "vpn_nettest", "ok": False, "tries": [{"via": "hark tab", "net": False}]})
 pump(0.2)
-check("test fails -> Browsec reconnect sent; the badge shows the step (amber 'Reconnecting Browsec…'), icon still spinning",
-      types(ctl, "cent003")[-1] == "vpn_reconnect" and badge_c.text() == "Reconnecting Browsec…" and ic.busy(), (types(ctl, "cent003"), badge_c.text()))
+check("v1.0.39 FAST: test fails -> NO Browsec reconnect, ONE vpn_switch (kill switch, hide.me USA first); amber 'Switching to hide.me…', icon spinning",
+      types(ctl, "cent003")[-1] == "vpn_switch" and "vpn_reconnect" not in types(ctl, "cent003") and badge_c.text() == "Switching to hide.me…" and ic.busy(),
+      (types(ctl, "cent003"), badge_c.text()))
 now = time.time()
-ctl.state[c.directory].update(vpn={"state": "on", "country": "FR", "via": "page", "ext": "Browsec VPN"}, vpn_t=now, vpn_fresh_t=now,
-                              vpn_reconnect={"ok": True, "name": "Browsec", "proxy_back": True}, vpn_reconnect_t=now + 0.01)
-ctl.vpnfb.tick()
-check("reconnect answered -> internet test again", types(ctl, "cent003")[-1] == "vpn_nettest", types(ctl, "cent003"))
-ctl.vpnfb.on_job(c, {"type": "vpn_nettest", "ok": True})
+ctl.state[c.directory].update(vpn={"state": "on", "country": "US", "via": "page", "ext": "hide.me"}, vpn_t=now, vpn_fresh_t=now)
+ctl.vpnfb.on_job(c, {"type": "vpn_switch", "ok": True, "holder": "hide.me", "via": "hideme", "country": "US", "steps": ["kill switch ON", "DONE"]})
 pump(0.3)
-check("Browsec reconnect fixed it -> 'VPN on · FR', icon stops, no hide.me", badge_c.text() == "VPN on · FR" and not ic.busy() and ic.isEnabled()
-      and "vpn_fallback" not in types(ctl, "cent003"), (badge_c.text(), ic.busy(), types(ctl, "cent003")))
+check("switch proven (hide.me USA) -> 'VPN on · US (hide.me)', icon stops, no Browsec retry", badge_c.text() == "VPN on · US (hide.me)" and not ic.busy() and ic.isEnabled()
+      and "vpn_reconnect" not in types(ctl, "cent003"), (badge_c.text(), ic.busy(), types(ctl, "cent003")))
 # placement: next to the badge on the Open card, the list row and the Multi-View tile header; no other VPN buttons
 src = {f: open(os.path.join(ROOT, "hark_manager", "ui", f), encoding="utf-8").read() for f in ("pages.py", "multiview.py", "widgets.py")}
 check("the refresh icon is placed right after the VPN badge on the Open card + row (pages) and the tile header (multiview)",
