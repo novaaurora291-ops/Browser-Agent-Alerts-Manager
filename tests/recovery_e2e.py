@@ -367,8 +367,16 @@ try:
     print("   S2 badge before the click (proxy dead, no Hark tab):", before, flush=True)
     check("S2 Hark step opens a Hark tab in front, unreachable -> WAIT (VPN first), VPN FIXED, Hark re-checked (reachable)",
           done and run.row("hark")["state"] in ("FIXED", "WARN") and run.row("vpn")["state"] == "FIXED" and "after the VPN fix" in run.row("hark")["detail"], rows(run))
+    # The sampled active tab comes from the bridge's tab reports, which can lag a short step (the Hark step on a dead proxy
+    # shows Chrome's error page for ~4 s): when the first Hark sample is missed, the run's own log decides the order
+    # ("2/5 Checking Hark ... loading the Hark tab" written before the bridge's "hide.me popup tab open").
+    lt_s2 = logtext(A)
+    lt_s2 = lt_s2[lt_s2.rfind("=== Refresh (master)"):]
+    i_h, i_p = lt_s2.find("Checking Hark"), lt_s2.find("hide.me popup tab open")
+    hark_first = seq[:1] == ["hark"] or (0 <= i_h < i_p and "loading the Hark tab" in lt_s2[:max(i_p, 0)])
+    print("   S2 first samples:", [(x[0], x[2][:60]) for x in s2[:12]], "| log order hark < popup:", 0 <= i_h < i_p, flush=True)
     check("S2 v1.0.39 FAST: Hark tab first, then hide.me's page in front - NO Browsec Extensions-page reconnect step any more",
-          "hideme_popup" in seq and "browsec_page" not in seq and seq[0] == "hark", seq)
+          "hideme_popup" in seq and "browsec_page" not in seq and hark_first, [seq, i_h, i_p])
     lk = LAB.leaks(t2, time.time())
     check("S2 LEAK CHECK: the probe page sent ZERO requests directly during the whole fix (kill switch, restart included)", not lk, lk[:5])
     lt2 = logtext(A)

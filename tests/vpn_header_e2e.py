@@ -87,7 +87,8 @@ heads = {"card": card, "row": row, "tile": pane.head}
 STATES = [("on", "US (hide.me)"), ("on", "US"), ("on", ""), ("off", ""), ("noinet", "No internet"), ("unknown", "Extension not connected"),
           ("unknown", "No Hark tab to check"), ("unknown", "Proxy not answering"), ("fbrun", "Reconnecting Browsec…"), ("fbrun", "Loading hide.me…"),
           ("fbrun", "Trying Browsec…"), ("fbfail", "Fallback VPN failed"), ("checking", ""),
-          ("notus", "NL"), ("fbfail", "Fallback VPN failed (US unavailable)")]   # v1.0.39 US lock states
+          ("notus", "NL"), ("blocked", "")]   # v1.0.39 US lock + kill switch states ('Fallback VPN failed (US unavailable)'
+#   is no longer shown by the v1.0.39 Manager: the fast switch ends in 'VPN failed · traffic blocked' instead)
 geo, shots, texts, bad_btn = {}, [], [], []
 from PIL import Image, ImageDraw   # noqa: E402
 for stt, info in STATES:
