@@ -924,14 +924,17 @@ async function harkProbe(tabId, ms) {
     try {
       const [r] = await chrome.scripting.executeScript({ target: { tabId }, world, func: () => {
         const p = location.pathname, txt = (document.body && document.body.innerText) || "";
-        return { host: location.hostname, url: location.href.split("#")[0], title: document.title || "", len: txt.length,
+        // Chrome's own "This site can't be reached" page (it can keep the site's address): never counts as loaded
+        const neterr = location.protocol === "chrome-error:" || !!document.getElementById("main-frame-error")
+          || !!(document.body && document.body.classList && document.body.classList.contains("neterror"));
+        return { host: location.hostname, url: location.href.split("#")[0], title: document.title || "", len: txt.length, neterr,
                  signin: /sign-?in|login|verify-age/i.test(p) || !!document.querySelector("iframe[src*=framed-sign-in]"),
                  chat: p.startsWith("/chat") || p.startsWith("/project") };
       } });
       const v = r && r.result;
       if (v) {
-        const ok = /(^|\.)hark\.com$/.test(v.host) && (v.len > 0 || !!v.title);
-        return Object.assign({ ok, why: ok ? "" : "blank page" }, v);
+        const ok = !v.neterr && /(^|\.)hark\.com$/.test(v.host) && (v.len > 0 || !!v.title);
+        return Object.assign({ ok, why: ok ? "" : (v.neterr ? "error page (site can't be reached)" : "blank page") }, v);
       }
     } catch (e) {
       if (/error page/i.test(String(e && e.message))) return { ok: false, why: "error page (site can't be reached)", url: x.url || "" };

@@ -38,8 +38,11 @@ async def handle(r, w):
             ok = NOAUTH or (auth == GOOD and not (MODE["m"] == "rechallenge" and first))
             first = False
             log(method=method, target=target, auth=bool(auth), ok=ok and MODE["m"] != "down")
-            # v1.0.38 recovery e2e: "nohark" = hark.com does not load through this proxy, everything else does
-            if MODE["m"] == "down" or (MODE["m"] == "nohark" and "hark.com" in target):
+            # v1.0.38 recovery e2e: "nohark" = hark.com does not load through this proxy, everything else does: the tunnel
+            # is accepted and cut at once (a 502 lets Chrome retry hark.com DIRECT, seen in the e2e)
+            if MODE["m"] == "nohark" and "hark.com" in target and method == "CONNECT":
+                w.write(b"HTTP/1.1 200 Connection established\r\n\r\n"); await w.drain(); w.close(); return
+            if MODE["m"] == "down":
                 w.write(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"); await w.drain(); w.close(); return
             if not ok:
                 w.write(b'HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm="HbmTest"\r\nContent-Length: 0\r\n\r\n'); await w.drain()

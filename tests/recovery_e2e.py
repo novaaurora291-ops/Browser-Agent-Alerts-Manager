@@ -374,6 +374,10 @@ try:
     ctl.open_in(C, "https://hark.com/")
     okc = wait_live(C, 60)
     ctl.refresh_windows(); pump(15)
+    # the first page load of a new profile can win the race against the VPN setting its proxy (it then loaded
+    # DIRECT): load the Hark tab again, now through the proxy that blocks hark.com
+    cdp(C, "hark.com", "location.reload(); 1")
+    pump(10)
     ctl.vpn_check(C); pump(15)
     vc = ctl.vpn(C)
     SAMPLES.clear()
@@ -383,6 +387,7 @@ try:
     done = drive(run, 240)
     pump(3)
     print("   S6:", vc, rows(run), run.status_text(), active_url(C), flush=True)
+    print("   S6 hark_check:", {k: v for k, v in ((ctl.state.get(C.directory) or {}).get("hark_check") or {}).items() if k != "id"}, flush=True)
     check("S6 Hark unreachable while the VPN works -> VPN checked OK (nothing to fix), Hark re-checked -> FAILED at step 2, status/refresh not run, the Hark tab stays in front",
           okc and done and run.failed == "hark" and run.row("vpn")["state"] == "OK" and run.row("status")["state"] == "" and "hark.com" in active_url(C),
           [okc, vc, rows(run), active_url(C)])
