@@ -478,7 +478,17 @@ class VpnRefreshButton(QPushButton):
         p = self.profile()
         if p is None or self.busy():
             return
-        self.t0 = self.ctl.vpn_refresh(p)
+        self.run = None
+        rec = getattr(self.ctl, "recover", None)
+        if rec is not None and getattr(self.ctl, "recovery", None) is not None:
+            # v1.0.38: a VISIBLE recovery of what the VPN needs: 1 bridge -> 2 Hark tab -> 3 VPN check + fix, each step in
+            # front in that profile's window; the step list shows where it stands (RecoveryToast)
+            import time as _time
+            self.t0 = _time.time()
+            self.run = rec(p, "vpn", True)
+            RecoveryToast.show_for(self.ctl, p.directory)
+        else:
+            self.t0 = self.ctl.vpn_refresh(p)
         self.checks += 1
         self.badge.set_checking(True)
         self.setEnabled(False)
@@ -491,6 +501,9 @@ class VpnRefreshButton(QPushButton):
 
     def _done(self, p):
         import time as _time
+        run = getattr(self, "run", None)
+        if run is not None:
+            return run.done or _time.time() - self.t0 > self.RUN_TIMEOUT
         f = getattr(self.ctl, "vpn_refresh_done", None)
         if f is not None:
             return f(p, self.t0, self.TIMEOUT) or _time.time() - self.t0 > self.RUN_TIMEOUT
@@ -515,6 +528,236 @@ class VpnRefreshButton(QPushButton):
         if step is not None and getattr(self.badge, "_checking", False) and step(p):
             self.badge.set_checking(False)
             self.badge.set_state(*self.ctl.vpn(p), who=p.name)
+
+
+class RecoveryButton(QPushButton):
+    """v1.0.38 the profile's own Refresh = master recovery: ONE click checks the whole profile and fixes what it can,
+    in front of the user (1 bridge -> 2 Hark -> 3 VPN -> 4 usage + status -> 5 refresh; Controller.recover). compact = the
+    icon alone (Multi-View tile header, fixed size); else 'Refresh' with the icon (Open card / list row). A click while a
+    run is going follows it (shows its step list)."""
+    TIP = "Refresh profile: check + fix everything (bridge, Hark, VPN, status) in front of you"
+
+    def __init__(self, ctl, profile, compact=False):
+        super().__init__("" if compact else "  Refresh")
+        self.ctl, self._prof, self.compact = ctl, profile, compact
+        self.setObjectName("recBtn" if compact else "outline")
+        self.setCursor(Qt.PointingHandCursor)
+        self.sz = 20 if compact else 18
+        if compact:
+            self.setFixedSize(38, 34)
+            self.setFlat(True)
+            self.setStyleSheet("QPushButton#recBtn{border:0;background:transparent;border-radius:8px;}"
+                               "QPushButton#recBtn:hover{background:#EAF8D2;}")
+        else:
+            self.setMinimumHeight(40)
+            self.setFixedWidth(124)
+        self.setToolTip(self.TIP)
+        self.angle = 0
+        self.run = None
+        self.clicks = 0                     # test hook
+        self._t = QTimer(self)
+        self._t.setInterval(80)
+        self._t.timeout.connect(self._tick)
+        self._paint()
+        p = self.profile()
+        self.setAccessibleName(f"Refresh profile {p.name}" if p is not None else "Refresh profile")
+        self.clicked.connect(self.start)
+
+    def profile(self):
+        return self._prof() if callable(self._prof) else self._prof
+
+    def busy(self):
+        return self.run is not None and not self.run.done
+
+    def _paint(self):
+        from PySide6.QtGui import QIcon, QTransform
+        pm = icons.pixmap("recover", self.sz, "#2B3036")
+        if self.angle:
+            pm = pm.transformed(QTransform().rotate(self.angle), Qt.SmoothTransformation)
+            pm = pm.copy((pm.width() - self.sz) // 2, (pm.height() - self.sz) // 2, self.sz, self.sz)
+        self.setIcon(QIcon(pm))
+        self.setIconSize(QSize(self.sz, self.sz))
+
+    def start(self):
+        p = self.profile()
+        rec = getattr(self.ctl, "recover", None)
+        if p is None or rec is None:
+            return
+        self.clicks += 1
+        self.run = rec(p, "master", True)
+        RecoveryToast.show_for(self.ctl, p.directory)
+        self._t.start()
+        self._tick()
+
+    def _tick(self):
+        r = self.run
+        if r is None:
+            self._t.stop()
+            return
+        if r.done:
+            self._t.stop()
+            self.angle = 0
+            self._paint()
+            if not self.compact:
+                self.setText("  Refresh")
+            self.setToolTip(f"Last Refresh {r.overall()}: {r.status_text()}\n{self.TIP}")
+            return
+        self.angle = (self.angle + 30) % 360
+        self._paint()
+        if not self.compact:
+            self.setText(f"  {max(r.cur, 0) + 1}/{len(r.rows)}…")
+        self.setToolTip(r.status_text())
+
+
+class RecoveryToast(QFrame):
+    """v1.0.38 the step list of a running Refresh recovery, readable while the profile's browser window is in front:
+    a small always-on-top panel at the bottom right of the screen ('1/5 Checking bridge… OK', '3/5 Checking VPN…
+    FAILED: …'). It closes itself a few seconds after a good run; after a failure it stays until closed. One panel
+    for the whole Manager: it follows the run started last (or the header Refresh of all profiles)."""
+    COLORS = {"OK": "#1F7A1F", "FIXED": "#1F7A1F", "FAILED": "#B42318", "WARN": "#8A5300", "WAIT": "#5B616B",
+              "RUN": "#1F5FBF", "": "#1F5FBF", "SKIPPED": "#5B616B", "WAITING": "#5B616B"}
+    _inst = None
+
+    @classmethod
+    def show_for(cls, ctl, directory=None, all_run=False):
+        t = cls._inst
+        try:
+            if t is None:
+                t = cls._inst = cls(ctl)
+        except RuntimeError:
+            t = cls._inst = cls(ctl)
+        t.follow(directory, all_run)
+        return t
+
+    def __init__(self, ctl):
+        super().__init__(None, Qt.Tool | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint)
+        self.ctl = ctl
+        self.setAttribute(Qt.WA_ShowWithoutActivating, True)
+        self.setObjectName("recToast")
+        self.setStyleSheet("QFrame#recToast{background:white;border:2px solid #9BEA2C;border-radius:12px;}"
+                           "QLabel{background:transparent;}")
+        v = QVBoxLayout(self)
+        v.setContentsMargins(16, 10, 12, 12)
+        v.setSpacing(6)
+        top = QHBoxLayout()
+        self.title = QLabel("")
+        self.title.setStyleSheet("font-size:15px;font-weight:700;color:#14181D;")
+        top.addWidget(self.title, 1)
+        self.b_log = QPushButton("Open log")
+        self.b_log.setObjectName("link")
+        self.b_log.setCursor(Qt.PointingHandCursor)
+        self.b_log.setStyleSheet("QPushButton{border:0;color:#1F5FBF;font-size:13px;background:transparent;}")
+        self.b_log.clicked.connect(self.open_log)
+        top.addWidget(self.b_log)
+        self.b_x = QPushButton("✕")
+        self.b_x.setFixedSize(26, 26)
+        self.b_x.setCursor(Qt.PointingHandCursor)
+        self.b_x.setStyleSheet("QPushButton{border:0;font-size:14px;color:#5B616B;background:transparent;}"
+                               "QPushButton:hover{background:#F0F2F4;border-radius:6px;}")
+        self.b_x.setAccessibleName("Close step list")
+        self.b_x.clicked.connect(self.hide)
+        top.addWidget(self.b_x)
+        v.addLayout(top)
+        self.body = QLabel("")
+        self.body.setTextFormat(Qt.RichText)
+        self.body.setWordWrap(True)
+        self.body.setStyleSheet("font-size:13px;color:#2B3036;")
+        self.body.setMinimumWidth(420)
+        self.body.setMaximumWidth(520)
+        v.addWidget(self.body)
+        self.dir, self.all_run, self.done_at = None, False, 0.0
+        self.texts = []
+        self._t = QTimer(self)
+        self._t.setInterval(300)
+        self._t.timeout.connect(self.update_view)
+
+    def follow(self, directory, all_run=False):
+        self.dir, self.all_run, self.done_at = directory, all_run, 0.0
+        self.update_view()
+        self._place()
+        self.show()
+        self.raise_()
+        self._t.start()
+
+    def _place(self):
+        from PySide6.QtGui import QGuiApplication
+        self.adjustSize()
+        scr = QGuiApplication.primaryScreen()
+        if scr is None:
+            return
+        g = scr.availableGeometry()
+        self.move(g.right() - self.width() - 24, g.bottom() - self.height() - 24)
+
+    def _row_html(self, line, state):
+        import html
+        c = self.COLORS.get(state, "#2B3036")
+        return f"<div style='color:{c};margin:1px 0'>{html.escape(line)}</div>"
+
+    def update_view(self):
+        import time as _time
+        rec = getattr(self.ctl, "recovery", None)
+        if rec is None:
+            return
+        rows, title, done, failed = [], "", True, False
+        if self.all_run and rec.all is not None:
+            ar = rec.all
+            title = f"Refresh all profiles ({len(ar.dirs)})" + ("" if ar.done else "…")
+            for name, state, text in ar.summary():
+                rows.append((f"{name}: {state}" + (f" — {text}" if text else ""), state if state in self.COLORS else ""))
+            cur = rec.run_for(ar.cur) if ar.cur else None
+            if cur is not None and not cur.done:
+                rows.append(("", ""))
+                rows += [("   " + ln, cur.rows[i]["state"] or "RUN") for i, ln in
+                         ((i, cur.line(i)) for i in range(len(cur.rows))) if cur.rows[i]["state"] or i == cur.cur]
+            done = ar.done and not (self.ctl.fr or {}).get("running")
+            failed = any(s == "FAILED" for _n, s, _t in ar.summary())
+        else:
+            r = rec.run_for(self.dir) if self.dir else None
+            if r is None:
+                return
+            title = f"Refresh {r.name}" + (" (VPN)" if r.kind == "vpn" else "") + (f" — {r.overall()}" if r.done else "…")
+            for i, row in enumerate(r.rows):
+                if row["state"] or i == r.cur:
+                    rows.append((r.line(i), row["state"] or "RUN"))
+            done, failed = r.done, r.overall() == "FAILED"
+        self.title.setText(title)
+        self.texts = [title] + [ln for ln, _s in rows if ln]
+        self.body.setText("".join(self._row_html(ln, s) if ln else "<div>&nbsp;</div>" for ln, s in rows))
+        self.setAccessibleName("Refresh steps: " + "; ".join(self.texts))
+        self._place()
+        if done:
+            if not self.done_at:
+                self.done_at = _time.time()
+            if not failed and _time.time() - self.done_at > 12:
+                self._t.stop()
+                self.hide()
+        else:
+            self.done_at = 0.0
+
+    def open_log(self):
+        rec = getattr(self.ctl, "recovery", None)
+        d = self.dir
+        if self.all_run and rec is not None and rec.all is not None:
+            d = rec.all.cur or (rec.all.dirs[-1] if rec.all.dirs else None)
+        p = self.ctl.profile(d) if d else None
+        if p is not None:
+            open_recovery_log(self.ctl, p)
+
+
+def open_recovery_log(ctl, p):
+    """Open this profile's recovery log (created empty when nothing ran yet) in the system's text viewer."""
+    import os
+    path = ctl.recover_log_path(p)
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        if not os.path.exists(path):
+            with open(path, "a", encoding="utf-8") as f:
+                f.write("")
+        os.startfile(path)                       # Windows: the default .log / text viewer
+    except Exception as e:
+        from .. import config
+        config.log(f"open recovery log {path}: {e}")
+    return path
 
 
 class UsagePopup(QFrame):

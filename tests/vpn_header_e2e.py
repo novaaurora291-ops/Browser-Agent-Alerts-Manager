@@ -13,7 +13,7 @@ usage: python tests/vpn_header_e2e.py <code_root> <out_dir>"""
 import json, os, re, shutil, sys, time
 sys.stdout.reconfigure(encoding="utf-8")
 ROOT, OUT = sys.argv[1], sys.argv[2]
-assert "hbm38_test" in OUT.lower(), "isolated test dir only"
+assert "hbm38_test" in OUT.lower() or "hbm39_test" in OUT.lower(), "isolated test dir only"
 PORT = 48188
 shutil.rmtree(OUT, ignore_errors=True)
 os.makedirs(OUT)
@@ -121,7 +121,8 @@ tile_btns = sorted(b.objectName() or b.toolTip()[:20] for b in buttons(pane.head
 print("   tile header buttons:", tile_btns, flush=True)
 print("   texts:", texts, flush=True)
 check("H1 no 'Reconnect VPN' / 'Use fallback VPN' / 'Back to Browsec' button in the card, row or tile header in any state", not bad_btn, bad_btn)
-check("H1 tile header buttons = Get Note, usage, the VPN refresh icon, Expand (nothing else)", tile_btns == ["link", "noteBtn", "usageBadge", "vpnRefresh"], tile_btns)
+check("H1 tile header buttons = Get Note, usage, the VPN refresh icon, the profile Refresh icon (v1.0.38, fixed size), Expand (nothing else)",
+      tile_btns == ["link", "noteBtn", "recBtn", "usageBadge", "vpnRefresh"], tile_btns)
 row_btns = sorted(b.objectName() for b in buttons(row) if "vpn" in b.objectName().lower() or "VPN" in b.text())
 card_btns = sorted(b.objectName() for b in buttons(card) if "vpn" in b.objectName().lower() or "VPN" in b.text())
 check("H1 card + row: the refresh icon is their only VPN button", row_btns == ["vpnRefresh"] and card_btns == ["vpnRefresh"], (row_btns, card_btns))

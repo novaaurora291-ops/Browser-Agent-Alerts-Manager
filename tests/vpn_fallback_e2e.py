@@ -40,7 +40,7 @@ sys.path.insert(0, ROOT)
 CENT = os.environ.get("HBM_TEST_CENT") or r"C:\Users\PC LINK\AppData\Local\CentBrowser\Application\chrome.exe"
 BASE = os.environ.get("HBM_E2E_DIR") or r"D:\hbm38_test\e2e"
 PX, CTRL, MGR, DBG, PX2, CTRL2 = 48181, 48182, 48183, 48184, 48185, 48187
-assert "hbm38_test" in BASE or os.environ.get("HBM_E2E_DIR"), "isolated test dir only"
+assert "hbm38_test" in BASE or "hbm39_test" in BASE or os.environ.get("HBM_E2E_DIR"), "isolated test dir only"
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from hark_manager import config, vpn_fallback as vf   # noqa: E402
 R, NR = [], []

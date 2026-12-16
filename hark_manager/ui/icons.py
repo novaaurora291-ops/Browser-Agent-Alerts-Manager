@@ -12,6 +12,7 @@ SVG = {
     "search": '<svg {s}><circle cx="11" cy="11" r="6.5"/><path d="M20 20l-4.2-4.2"/></svg>',
     "refresh": '<svg {s}><path d="M20 11a8 8 0 0 0-14.6-4.5L4 8"/><path d="M4 3.5V8h4.5"/><path d="M4 13a8 8 0 0 0 14.6 4.5L20 16"/><path d="M20 20.5V16h-4.5"/></svg>',
     "plus": '<svg {s}><path d="M12 5v14M5 12h14"/></svg>',
+    "recover": '<svg {s}><path d="M20 12a8 8 0 1 1-2.4-5.7"/><path d="M20 3.8V8h-4.2"/><path d="M12 8.6v6.8M8.6 12h6.8"/></svg>',
     "window": '<svg {s}><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 9h18"/></svg>',
     "back": '<svg {s}><path d="M19 12H5M11 6l-6 6 6 6"/></svg>',
     "expand": '<svg {s}><path d="M14 4h6v6M20 4l-7 7M10 20H4v-6M4 20l7-7"/></svg>',

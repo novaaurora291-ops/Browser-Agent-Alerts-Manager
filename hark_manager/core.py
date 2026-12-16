@@ -2,7 +2,7 @@
 import threading
 import os
 import time
-EXT_VERSION = "1.0.36"   # must equal extension/manifest.json "version"
+EXT_VERSION = "1.0.38"   # must equal extension/manifest.json "version"
 # v1.0.34: the bridge's reason for an unverified VPN look -> the short text on the badge
 VPN_WHY = {"ip check failed": "Proxy not answering", "proxy api": "Proxy API error", "error": "Check failed",
            "old bridge script": "Extension updating", "no page check": "No Hark tab to check"}
@@ -83,6 +83,7 @@ class Controller(QObject):
     delete_done = Signal(list, list)     # deleted [{key, name, ...}], refused / failed [{key, name, why}]
     low_usage_alert = Signal(str, dict)  # profile_dir, {tag, name, left, text}: Low Usage Alert popup (voice already played)
     vpn_alert_sig = Signal(str, str)     # v1.0.36 profile_dir, text: "Fallback VPN failed" desktop notification
+    recovery_changed = Signal(str)       # v1.0.38 Refresh recovery: a step of this profile changed ('' = header run)
     _del_finish = Signal(list, list)     # worker thread -> UI thread: folders removed / refused
 
     def __init__(self, staged=False):
@@ -116,6 +117,9 @@ class Controller(QObject):
         from .vpn_fallback import Fallback
         self.vpnfb = Fallback(self)
         self.stop_done.connect(self.vpnfb.on_stop_done)
+        from .recovery import Recovery
+        self.ext_version = EXT_VERSION
+        self.recovery = Recovery(self)        # v1.0.38 master Refresh / VPN refresh icon / header Refresh
         self.bridge = Bridge()
         self.bridge.ext_version = EXT_VERSION
         self.bridge_ok = self.bridge.start()
@@ -430,6 +434,12 @@ class Controller(QObject):
         if o:
             return o
         st, info = self.vpn_base(p)
+        # v1.0.38: a Refresh recovery that stopped at a step says which one (until the VPN works / 10 min)
+        rec = getattr(self, "recovery", None)
+        r = rec.run_for(p.directory) if rec is not None else None
+        if r is not None and r.done and r.failed and st != "on" and time.time() - r.end_t < 600:
+            i = r.steps.index(r.failed)
+            return "fbfail", f"Step {i + 1} failed: {r.failed.capitalize() if r.failed != 'hark' else 'Hark'}"
         if st == "on" and (self.vpn_raw(p) or {}).get("ext") == "hide.me":
             return "on", (info + " (hide.me)") if info else "(hide.me)"
         return st, info
@@ -535,11 +545,15 @@ class Controller(QObject):
         fb = getattr(self, "vpnfb", None)
         return bool(fb and fb.busy(p) and fb.badge(p))
 
-    def vpn_reconnect(self, p):
+    def vpn_reconnect(self, p, visible=False):
         """Browsec reconnect: THIS profile's bridge turns its VPN extension (Browsec) off and on again, then sends a fresh
-        VPN look. v1.0.37: only as a step of the VPN check / automatic fix (Fallback). Returns the time asked."""
+        VPN look. v1.0.37: only as a step of the VPN check / automatic fix (Fallback). v1.0.38 visible: the user's
+        Refresh click shows Browsec's Extensions page while it happens. Returns the time asked."""
         t0 = time.time()
-        self.bridge.queue_command(self.bridge_key(p), {"type": "vpn_reconnect"})
+        cmd = {"type": "vpn_reconnect"}
+        if visible:
+            cmd["visible"] = True
+        self.bridge.queue_command(self.bridge_key(p), cmd)
         log(f"vpn reconnect {p.tag}: Browsec off/on in this profile only")
         return t0
 
@@ -555,6 +569,112 @@ class Controller(QObject):
     def bridge_live(self, p):
         st = self.state.get(p.directory)
         return bool(st and time.time() - st["t"] < STALE)
+
+    # ---------- v1.0.38 Refresh recovery: what the steps (recovery.Recovery) use ----------
+    def profile_open(self, p):
+        return bool(self.windows.get(p.directory) or p.directory in self.embedded)
+
+    def recover(self, p, kind="master", visible=True):
+        """The profile's Refresh (master) / the VPN refresh icon ('vpn'): one run per profile, a second click follows it."""
+        return self.recovery.start(p, kind, visible)
+
+    def recover_log_path(self, p):
+        from .recovery import log_path
+        return log_path(p)
+
+    def rec_log(self, p, msg):
+        from .recovery import write_log
+        write_log(p, msg)
+
+    def bridge_disk_state(self, p):
+        return chrome.bridge_devmode_state(p)
+
+    def rec_install_bridge(self, p, visible=True):
+        """Install the bridge into this profile (Extensions > Load unpacked, its own _hbm_bridge copy). Worker thread."""
+        from . import installer
+        self.no_dock.add(p.directory)
+        try:
+            ext = config.ensure_profile_extension(p.data_dir, p.tag)
+            return installer.install_bridge(p, ext, self.exe_for(p), visible=visible)
+        finally:
+            self.no_dock.discard(p.directory)
+
+    def rec_enable_devmode(self, p, visible=True):
+        from . import installer
+        self.no_dock.add(p.directory)
+        try:
+            return installer.enable_developer_mode(p, self.exe_for(p), visible=visible)
+        finally:
+            self.no_dock.discard(p.directory)
+
+    def rec_enable_bridge(self, p, visible=True):
+        """The bridge is in the profile but switched off: its own Extensions page, switch On."""
+        from . import installer
+        self.no_dock.add(p.directory)
+        try:
+            return installer.enable_bridge(p, self.exe_for(p), visible=visible)
+        finally:
+            self.no_dock.discard(p.directory)
+
+    def rec_restart(self, p, timeout=40):
+        """Stop this profile's Cent and open it again with the tabs it had (from its bridge's last report). Worker thread."""
+        urls = self.tab_urls(p.directory) or ["https://hark.com/chat"]
+        done = threading.Event()
+        res = {}
+
+        def on_stop(d, ok, msg):
+            if d == p.directory:
+                res.update(ok=ok, msg=msg)
+                done.set()
+        self.stop_done.connect(on_stop)
+        try:
+            self.recovery.call_main(lambda: self.stop_profile(p))
+            if not done.wait(timeout):
+                return False, "stop timed out"
+        finally:
+            try:
+                self.stop_done.disconnect(on_stop)
+            except Exception:
+                pass
+        if not res.get("ok"):
+            return False, res.get("msg") or "stop failed"
+        time.sleep(1.5)
+        ok = self.recovery.call_main(lambda: self.open_in(p, urls[0], extra=urls[1:]))
+        log(f"recovery {p.tag}: restarted with {len(urls)} tab(s)")
+        return bool(ok), f"reopened {len(urls)} tab(s)"
+
+    def clear_stuck(self, p):
+        """Statuses that can be stuck from an earlier run: the Unknown marks of an old Refresh, a Check Limit that never
+        answered, a failed VPN fallback note while the VPN works. Returns what was cleared."""
+        out = []
+        r = (self.fr or {}).get("res") or {}
+        if not (self.fr or {}).get("running") and p.directory in r and "unknown" in r[p.directory].values():
+            r.pop(p.directory, None)
+            out.append("old 'Unknown'")
+        st = self.state.get(p.directory) or {}
+        if st.get("checking") and time.time() - st["checking"] > 60:
+            st["checking"] = 0
+            out.append("stuck Check Limit")
+        fb = getattr(self, "vpnfb", None)
+        if fb is not None:
+            run = fb.fb.get(p.directory) or {}
+            if run.get("phase") in ("failed", "failed_back") and self.vpn_base(p)[0] == "on":
+                run.update(phase="idle", msg="")
+                out.append("old 'Fallback VPN failed'")
+        if out:
+            log(f"recovery {p.tag}: cleared {', '.join(out)}")
+            self.changed_soon()
+        return out
+
+    def usage_answered(self, p, t0):
+        r = self.usage.get(p.tag) or {}
+        return max(float(r.get("checked") or 0), float(r.get("failed") or 0)) >= t0
+
+    def usage_text(self, p):
+        try:
+            return self.usage.card_text(p.tag)
+        except Exception:
+            return "?"
 
     def refresh_windows(self):
         try:
@@ -681,6 +801,14 @@ class Controller(QObject):
         if rep.get("vpn_job") is not None and not old_script:     # v1.0.36 fallback step answers
             st["vpn_job"], st["vpn_job_t"] = rep["vpn_job"], rep["_t"]
             QTimer.singleShot(0, lambda p=p, j=rep["vpn_job"]: self.vpnfb.on_job(p, j))
+        if rep.get("rec_ack") is not None:            # v1.0.38 Refresh recovery: a visible step / the Hark check
+            ack = rep["rec_ack"]
+            st["t"] = rep["_t"]
+            st.setdefault("rec_acks", {})[ack.get("type") or ""] = (rep["_t"], ack)
+            if rep.get("hark_check") is not None:
+                st["hark_check"], st["hark_check_t"] = rep["hark_check"], rep["_t"]
+            log(f"recovery {p.tag}: bridge {ack.get('type')} -> " + ", ".join(f"{k}={v}" for k, v in ack.items() if k in ("ok", "why", "url", "opened", "reloaded", "signin", "err", "kept"))[:300])
+            return False
         if rep.get("vpn_only"):
             st["t"] = rep["_t"]
             if not old_script:     # an older script's answer is no fresh VPN look (Refresh shows Unknown)
@@ -1369,7 +1497,7 @@ class Controller(QObject):
     # ---------- Profiles page Refresh: fresh VPN + activity + Check Limit for every open profile ----------
     REFRESH_TIMEOUT = 45      # s: a bridge picks commands up on its next report (Hark tab change or 30 s heartbeat)
 
-    def fresh_refresh(self, timeout=None):
+    def fresh_refresh(self, timeout=None, only=None):
         """Ask every open Cent profile's bridge, read-only, for a FRESH VPN look (vpn_check), its live Hark state
         (rescan: every Hark tab re-reports) and the Check Limit probe. Answers that arrive after the command was
         handed out count; any check without one by the deadline is "unknown" (shown as Unknown, never an older
@@ -1379,7 +1507,9 @@ class Controller(QObject):
         t0 = time.time()
         self.refresh_windows()
         ps = [p for p in self.profiles if self.windows.get(p.directory) or p.directory in self.embedded]
-        self.fr = {"t0": t0, "end": None, "running": True, "deadline": t0 + (timeout or self.REFRESH_TIMEOUT),
+        if only is not None:          # v1.0.38: one profile's Refresh (master recovery step 5)
+            ps = [p for p in ps if p.directory in set(only)]
+        self.fr = {"only": list(only) if only is not None else None, "t0": t0, "end": None, "running": True, "deadline": t0 + (timeout or self.REFRESH_TIMEOUT),
                    "res": {p.directory: {"vpn": None, "activity": None, "limit": None} for p in ps},
                    "cid": {}, "ans": {}}
         for i, p in enumerate(ps):
@@ -1397,6 +1527,8 @@ class Controller(QObject):
             self.check_limit(p, cid)
         # closed profiles: nothing can be running there
         for p in self.profiles:
+            if only is not None:
+                break
             if p.directory not in self.fr["res"] and self.state.get(p.directory):
                 self.state[p.directory]["hark"] = {}
         log(f"refresh: fresh VPN + activity + limit asked in {len(ps)} open profile(s)")
