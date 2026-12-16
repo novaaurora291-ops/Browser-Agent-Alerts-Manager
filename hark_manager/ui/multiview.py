@@ -17,7 +17,7 @@ from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QFrame, QLabel
                                QDialogButtonBox, QSizePolicy)
 
 from .browser_view import Host, EmbedFocus
-from .widgets import label, button, Dot, VpnBadge, UsageBadge, VpnRefreshButton
+from .widgets import label, button, Dot, VpnBadge, UsageBadge, VpnRefreshButton, RecoveryButton
 from .style import build_qss, GREEN, LIME
 from . import icons
 from .. import chrome
@@ -498,6 +498,9 @@ class Pane(QFrame):
         self.vpn_ref = VpnRefreshButton(mv.ctl, lambda: mv.ctl.profile(self.dir), self.vpn, 14)
         h.addWidget(self.vpn_ref)
         # v1.0.37: no other VPN buttons here: the refresh icon runs the whole check + automatic fix (fixed-width badge)
+        # v1.0.38 the profile's own Refresh (master recovery), a fixed-size icon: the header never changes width
+        self.b_rec = RecoveryButton(mv.ctl, lambda: mv.ctl.profile(self.dir), compact=True)
+        h.addWidget(self.b_rec)
         self.b_exp = button("", "link", "expand", 20)
         self.b_exp.setFixedSize(38, 34)
         self.b_exp.setToolTip("Expand")

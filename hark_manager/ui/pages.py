@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, Q
 
 from . import icons
 from .widgets import card, label, button, StatusLabel, Toggle, SearchBox, Preview, IconLabel, Dot, VpnBadge, AlertPulse, clear_layout_widgets, UsageBadge, VpnRefreshButton
+from .widgets import RecoveryButton, RecoveryToast, open_recovery_log
 from .style import ORANGE, GREEN, GRAY
 from .. import config, notify, multiselect
 from ..project_notes import last_used_text
@@ -461,7 +462,13 @@ class ProfileCard(Selectable, AlertPulse, QFrame):
         self.action = button("Focus window", "outline", "window")
         self.action.setMinimumHeight(40)
         self.action.clicked.connect(self.act)
-        v.addWidget(self.action)
+        # v1.0.38 the profile's own Refresh (master recovery: bridge, Hark, VPN, status - in front of the user)
+        self.rec = RecoveryButton(page.ctl, lambda: self.p)
+        ah = QHBoxLayout()
+        ah.setSpacing(8)
+        ah.addWidget(self.action, 1)
+        ah.addWidget(self.rec)
+        v.addLayout(ah)
 
     def refresh(self):
         c = self.page.ctl
@@ -532,6 +539,9 @@ class ProfileCard(Selectable, AlertPulse, QFrame):
     def menu(self):
         c = self.page.ctl
         m = QMenu(self)
+        m.addAction("Refresh profile (check + fix all)", self.rec.start)
+        m.addAction("Open recovery log", lambda: open_recovery_log(c, self.p))
+        m.addSeparator()
         m.addAction("Launch new window", lambda: c.launch(self.p))
         m.addAction("Open in Manager", lambda: self.page.open_view.emit(self.p.directory))
         m.addAction("Focus window", lambda: c.focus_profile(self.p))
@@ -593,6 +603,8 @@ class ProfileRow(Selectable, AlertPulse, QFrame):
         h.addLayout(col, 2)
         self.status = StatusLabel("Idle")
         h.addWidget(self.status, 1)
+        self.rec = RecoveryButton(page.ctl, lambda: self.p)      # v1.0.38 the profile's own Refresh (master)
+        h.addWidget(self.rec)
         self.action = button("Focus window", "outline", "window")
         self.action.setMinimumWidth(160)
         self.action.clicked.connect(lambda: ProfileCard.act(self))
@@ -1044,6 +1056,9 @@ class ProfilesPage(QWidget):
         ctl.refresh_progress.connect(self.on_refresh_progress)
         ctl.refresh_done.connect(self.on_refresh_done)
         ctl.stop_done.connect(self.on_stop_done)
+        if hasattr(ctl, "recovery_changed"):
+            ctl.recovery_changed.connect(self.on_recovery)       # v1.0.38 a Refresh recovery step changed
+        self._all = None
         ctl.delete_done.connect(self.on_delete_done)
         v = QVBoxLayout(self)
         v.setContentsMargins(24, 22, 24, 10)
@@ -1055,7 +1070,8 @@ class ProfilesPage(QWidget):
         self.refresh_btn = button("  Refresh", "outline", "refresh", 18)
         self.refresh_btn.setMinimumHeight(40)
         self.refresh_btn.setStyleSheet("font-size:15px; padding: 6px 16px;")
-        self.refresh_btn.setToolTip("Har open Cent profile ka fresh VPN, Hark activity aur Check Limit (read-only)")
+        self.refresh_btn.setToolTip("Refresh all open profiles: check + fix each one in front of you (bridge, Hark, VPN, status), "
+                                    "one at a time, then fresh VPN, Hark activity and Check Limit; a summary at the end")
         self.refresh_btn.setAccessibleName("Refresh profile statuses")
         self.refresh_btn.clicked.connect(self.recheck_status)
         head.addWidget(self.refresh_btn, 0, Qt.AlignRight | Qt.AlignVCenter)
@@ -1212,9 +1228,21 @@ class ProfilesPage(QWidget):
             return
         if self.ctl.fr.get("running"):
             return
-        # recovery first, only here (the user's Refresh click): an open managed profile whose bridge is installed
-        # but not live because Developer mode is OFF gets the toggle switched ON on its own Extensions page
         self.recovery_note = {}
+        rec = getattr(self.ctl, "recovery", None)
+        if rec is not None:
+            # v1.0.38: the master recovery for EVERY open managed profile, one at a time and in front of the user
+            # (bridge, Hark, VPN, usage + status), then the existing fresh refresh of all of them; summary at the end
+            ps = [p for p in self.ctl.profiles if getattr(p, "managed", False)
+                  and (self.ctl.windows.get(p.directory) or p.directory in self.ctl.embedded)]
+            if ps:
+                b.setEnabled(False)
+                b.setText(f"  Recovering 1/{len(ps)}…")
+                for p in ps:
+                    self.set_result(p.directory, "info", "Waiting…", "Refresh all: one profile at a time")
+                self._all = rec.start_all(ps, visible=True, after=self._after_all)
+                RecoveryToast.show_for(self.ctl, None, all_run=True)
+                return
         need = []
         for p in self.ctl.profiles:
             k = p.directory
@@ -1240,6 +1268,46 @@ class ProfilesPage(QWidget):
             threading.Thread(target=self._recover, args=(need,), daemon=True).start()
             return
         self._start_fresh()
+
+    def _after_all(self):
+        """The header Refresh's recovery of every profile is over: failed / fixed steps stay on the cards, then the
+        existing fresh refresh (VPN, activity, limit) of all open profiles."""
+        ar = self._all
+        if ar is not None:
+            for d, r in ar.runs.items():
+                o = r.overall()
+                if o == "FAILED":
+                    self.recovery_note[d] = ("fail", "Refresh: " + r.status_text().split(" (")[0], r.status_text())
+                elif o == "WARN":
+                    self.recovery_note[d] = ("info", "Refresh: needs you", r.status_text())
+                elif o == "FIXED":
+                    self.recovery_note[d] = ("ok", "Refresh: fixed", r.status_text())
+        self._start_fresh()
+
+    def on_recovery(self, d):
+        """v1.0.38: a Refresh recovery step changed: the profile's card says where it stands."""
+        rec = getattr(self.ctl, "recovery", None)
+        if rec is None:
+            return
+        ar = self._all
+        if ar is not None and not ar.done and not self.refresh_btn.isEnabled():
+            i = (ar.dirs.index(ar.cur) + 1) if ar.cur in ar.dirs else len(ar.runs)
+            self.refresh_btn.setText(f"  Recovering {max(1, i)}/{len(ar.dirs)}…")
+        r = rec.run_for(d) if d else None
+        if r is None:
+            return
+        if not r.done:
+            row = r.rows[max(r.cur, 0)]
+            self.set_result(d, "run", f"Refresh {max(r.cur, 0) + 1}/{len(r.rows)}…", f"{row['title']}" + (f": {row['detail']}" if row["detail"] else ""))
+            return
+        o = r.overall()
+        kind = {"FAILED": "fail", "WARN": "info", "FIXED": "ok", "OK": "ok"}.get(o, "info")
+        text = {"FAILED": "Refresh failed", "WARN": "Refresh: needs you", "FIXED": "Refresh: fixed", "OK": "Refresh: all OK"}.get(o, o)
+        if o == "FAILED":
+            i = r.steps.index(r.failed) if r.failed in r.steps else 0
+            text = f"Step {i + 1} failed"
+        if r.kind != "all":          # the header run puts its notes on the cards after its own refresh
+            self.set_result(d, kind, text, r.status_text())
 
     def _start_fresh(self):
         b = self.refresh_btn
@@ -1305,6 +1373,13 @@ class ProfilesPage(QWidget):
 
     def on_refresh_done(self, out):
         b = self.refresh_btn
+        if self.ctl.fr.get("only") is not None:
+            # v1.0.38: one profile's own Refresh (master recovery step 5): only its card, the header stays as it is
+            for k, r in out.items():
+                if r["limit"] == "unknown":
+                    self.set_result(k, "info", "Limit: Unknown", "No answer in this Refresh")
+            self.rebuild()
+            return
         b.setText("  Refresh")
         b.setEnabled(True)
         unk = 0
@@ -1319,7 +1394,11 @@ class ProfilesPage(QWidget):
         for k, r in out.items():
             counts[r["activity"]] = counts.get(r["activity"], 0) + 1
         summary = ", ".join(f"{a} {n}" for a, n in counts.items()) or "no open profiles"
-        b.setToolTip(f"Last refresh {time.strftime('%H:%M:%S')}: {summary}" + (f" · {unk} with Unknown" if unk else ""))
+        rec_sum = ""
+        ar = self._all
+        if ar is not None and ar.done and not (self.ctl.fr.get("only")):
+            rec_sum = "\n" + "\n".join(f"{n}: {st}" + (f" — {t}" if t else "") for n, st, t in ar.summary())
+        b.setToolTip(f"Last refresh {time.strftime('%H:%M:%S')}: {summary}" + (f" · {unk} with Unknown" if unk else "") + rec_sum)
         for k, v in self.recovery_note.items():
             self.set_result(k, *v)
         self.rebuild()

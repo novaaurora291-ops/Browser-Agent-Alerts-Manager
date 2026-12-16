@@ -24,7 +24,12 @@ The steps for one profile (auto: Settings > VPN > Auto fallback VPN, default ON)
 v1.0.37: no VPN buttons in the header any more. The badge's refresh icon runs the SAME steps now (start_check), without
 the 10-minute wait: fresh look + internet test; no internet -> Browsec reconnect once -> hide.me (only when Auto
 fallback VPN is ON; OFF = test + Browsec reconnect only). On hide.me a click first tries Browsec again (hide.me off,
-Browsec on, internet test): Browsec works -> it stays on Browsec; else back to hide.me."""
+Browsec on, internet test): Browsec works -> it stays on Browsec; else back to hide.me.
+
+v1.0.38: the Refresh recovery (master Refresh / the refresh icon) runs these steps VISIBLY (start_check(visible=True):
+each bridge step opens its page as the active tab of that profile) and with need_vpn=True: a VPN that is OFF / not
+holding the proxy (internet works without it) is fixed too (Browsec reconnect, then hide.me) instead of "internet works".
+Every step is also written to the profile's recovery log (Controller.rec_log)."""
 import base64
 import hashlib
 import io
@@ -232,6 +237,13 @@ class Fallback:
 
     def log(self, p, msg):
         log(f"vpn fallback {p.tag}: {msg}")
+        w = getattr(self.ctl, "rec_log", None)        # v1.0.38: the profile's recovery log file too
+        if w is not None:
+            try:
+                r = self.fb.get(p.directory) or {}
+                w(p, ("[visible] " if r.get("visible") else "[auto] " if not r.get("manual") else "") + "VPN: " + msg)
+            except Exception:
+                pass
 
     def run(self, p):
         return self.fb.get(p.directory) or {}
@@ -255,7 +267,7 @@ class Fallback:
         return "fbrun", r.get("msg") or "Switching VPN…"
 
     # ----- entry points -----
-    def start_check(self, p):
+    def start_check(self, p, visible=False, need_vpn=False):
         """v1.0.37 the VPN badge's refresh icon (the user clicked it): the same steps as the automatic watcher, now,
         without the 10-minute wait. Returns 'busy' (a run is already going: the icon follows it), 'look' (browser or
         bridge not reachable: the caller asks one read-only look), 'browsec' (on hide.me: tries Browsec first) or
@@ -267,11 +279,13 @@ class Fallback:
             return "look"
         now = self.now()
         r = self.fb.setdefault(p.directory, {"phase": "idle"})
-        r.update({"manual": True, "t": now, "bad_since": 0, "ok_at": 0, "end_t": 0, "relaunched": False, "job": ""})
+        r.update({"manual": True, "t": now, "bad_since": 0, "ok_at": 0, "end_t": 0, "relaunched": False, "job": "",
+                  "visible": bool(visible), "need_vpn": bool(need_vpn), "fixes": 0, "why": ""})
         holder = self.ctl.vpn_holder(p)
         if holder == HIDEME_NAME or (not holder and self.rec(p).get("active") and r.get("phase") == "on"):
             self.log(p, "manual check (refresh icon): on hide.me -> trying Browsec first (hide.me off, Browsec on, internet test)")
             r.update({"phase": "try_browsec", "msg": "Trying Browsec…"})
+            r["fixes"] = r.get("fixes", 0) + 1
             self._job(p, "vpn_back")
             self.ctl.changed_soon()
             return "browsec"
@@ -364,7 +378,7 @@ class Fallback:
                 self.log(p, f"VPN still bad ({st} {info}) but the last attempt was {int(now - last)} s ago: waiting (max one per 10 min)")
             return
         self.log(p, f"VPN badge {st} ({info}) for {int(now - r['bad_since'])} s: real internet test")
-        r.update({"phase": "test", "t": now, "manual": False, "msg": "Testing internet…"})
+        r.update({"phase": "test", "t": now, "manual": False, "msg": "Testing internet…", "visible": False, "need_vpn": False, "fixes": 0})
         self._job(p, "vpn_nettest", tries=2)
         self.ctl.changed_soon()
 
@@ -386,6 +400,10 @@ class Fallback:
         if typ == "vpn_nettest":
             tries = "; ".join(f"{x.get('via', '')}:{'ok' if x.get('net') else (x.get('why') or 'fail')}" for x in (res.get("tries") or []))
             self.log(p, f"internet test ({ph}): {'OK' if ok else 'FAILED'} [{tries or res.get('err', '')}]")
+            if ph == "test" and ok and r.get("need_vpn") and self.ctl.vpn_base(p)[0] != "on":
+                # v1.0.38 Refresh recovery: the internet works but the VPN is not connected -> fix the VPN
+                ok = False
+                self.log(p, f"internet works but the VPN is not connected ({' '.join(x for x in self.ctl.vpn_base(p) if x)}): fixing the VPN")
             if ph == "test":
                 if ok:
                     r.update({"phase": "idle", "ok_at": now, "bad_since": 0})
@@ -397,14 +415,19 @@ class Fallback:
                         self.log(p, "the profile already uses hide.me: reconnecting it")
                         self._fallback(p)
                     else:
-                        r.update({"phase": "reconnect", "rc_t": self.ctl.vpn_reconnect(p), "msg": "Reconnecting Browsec…"})
+                        rc_t = self.ctl.vpn_reconnect(p, visible=True) if r.get("visible") else self.ctl.vpn_reconnect(p)
+                        r.update({"phase": "reconnect", "rc_t": rc_t, "msg": "Reconnecting Browsec…"})
+                        r["fixes"] = r.get("fixes", 0) + 1
                         self.log(p, "step 1: reconnect Browsec (off/on)")
             elif ph == "reconnect_test":
+                if ok and r.get("need_vpn") and self.ctl.vpn_base(p)[0] != "on":
+                    ok = False
+                    self.log(p, "internet works after the Browsec reconnect but the VPN is still not connected")
                 if ok:
                     r.update({"phase": "idle", "ok_at": now, "bad_since": 0})
                     self.log(p, "Browsec reconnect fixed it: no fallback")
                 elif not self.auto_on():
-                    r.update({"phase": "idle", "msg": "", "bad_since": 0})
+                    r.update({"phase": "idle", "msg": "", "bad_since": 0, "why": "Browsec reconnect did not fix it; Auto fallback VPN (hide.me) is OFF"})
                     self.log(p, "still no internet after the Browsec reconnect; Auto fallback VPN is OFF: hide.me not used")
                 else:
                     self.log(p, "step 2: still no internet after the Browsec reconnect -> hide.me")
@@ -464,6 +487,8 @@ class Fallback:
         r = self.fb.setdefault(p.directory, {"phase": "idle"})
         r["job"], r["job_t"] = typ, self.now()
         cmd = {"type": typ, "id": f"{typ}-{int(self.now() * 1000)}"}
+        if r.get("visible"):
+            cmd["visible"] = True          # v1.0.38: the user's Refresh click: the step's page is the active tab
         cmd.update(kw)
         self.ctl.bridge.queue_command(self.ctl.bridge_key(p), cmd)
 
@@ -480,6 +505,7 @@ class Fallback:
         if (v.get("ext") or "") != HIDEME_NAME and len(cc) == 2:
             self.save_rec(p, country=cc)
         r.update({"phase": "fallback", "msg": "Connecting hide.me…", "relaunched": relaunched or r.get("relaunched", False)})
+        r["fixes"] = r.get("fixes", 0) + 1
         self.log(p, f"step 3: Browsec off, hide.me on + connect (country {cc or 'any'})")
         self._job(p, "vpn_fallback", country=cc if len(cc) == 2 else "")
         self.ctl.changed_soon()

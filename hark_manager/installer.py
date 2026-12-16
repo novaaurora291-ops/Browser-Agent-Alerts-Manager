@@ -61,7 +61,10 @@ def _find_ext_tab(p):
     return None, None
 
 
-def _open_extensions_page(p, exe):
+HOLD = 1.5        # v1.0.38 visible (the user's Refresh click): each action stays on screen at least this long
+
+
+def _open_extensions_page(p, exe, visible=False):
     import subprocess
     if not exe or not chrome.is_cent_exe(exe) or (chrome.CENT_EXE and chrome.norm_path(exe) != chrome.CENT_EXE):
         raise RuntimeError("Sirf configured Cent Browser mein bridge install hota hai")
@@ -72,11 +75,11 @@ def _open_extensions_page(p, exe):
     args = [exe, f"--user-data-dir={p.data_dir}", "--no-first-run", "--new-window", "about:blank"]
     si = subprocess.STARTUPINFO()
     si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
-    si.wShowWindow = 4          # SW_SHOWNOACTIVATE: do not take the user's foreground window
+    si.wShowWindow = 1 if visible else 4   # visible Refresh: SW_SHOWNORMAL in front; else SW_SHOWNOACTIVATE
     subprocess.Popen(args, creationflags=0x00000008 | 0x00000200, close_fds=True, startupinfo=si)
 
 
-def _go_extensions(h):
+def _go_extensions(h, url="chrome://extensions/"):
     """Type the direct chrome://extensions/ URL into window h's address bar (its active tab) and press Enter, posted
     to that window only. True once the window shows the Extensions page."""
     import win32gui
@@ -94,7 +97,7 @@ def _go_extensions(h):
             if win32gui.GetWindowText(h).lower().startswith("extensions"):
                 return True
         return False
-    ed[0].iface_value.SetValue("chrome://extensions/")
+    ed[0].iface_value.SetValue(url)
     time.sleep(0.3)
     win32gui.PostMessage(h, win32con.WM_KEYDOWN, win32con.VK_RETURN, 0x001C0001)
     win32gui.PostMessage(h, win32con.WM_CHAR, 13, 0x001C0001)
@@ -188,7 +191,7 @@ def _close_ext_tab(w):
     return False
 
 
-def install_bridge(p, ext_dir, exe=None):
+def install_bridge(p, ext_dir, exe=None, visible=False):
     """Load the bridge folder into profile p. Returns (ok, message). Caller verifies the bridge reports in."""
     import pythoncom
     import win32gui
@@ -202,22 +205,25 @@ def install_bridge(p, ext_dir, exe=None):
         return False, "Bridge sirf is profile ki apni _hbm_bridge copy se install hota hai"
     fg = win32gui.GetForegroundWindow()
     try:
-        return _install(p, ext_dir, exe)
+        return _install(p, ext_dir, exe, visible)
     finally:
-        try:      # give the user's window back if the browser took the front
-            if fg and win32gui.GetForegroundWindow() != fg:
+        try:      # give the user's window back if the browser took the front (not in a visible Refresh: they watch it)
+            if not visible and fg and win32gui.GetForegroundWindow() != fg:
                 win32gui.SetForegroundWindow(fg)
         except Exception:
             pass
 
 
-def _install(p, ext_dir, exe):
+def _install(p, ext_dir, exe, visible=False):
     import win32gui
     from pywinauto import Desktop
-    _open_extensions_page(p, exe)
+    _open_extensions_page(p, exe, visible)
     hwnd = _find_ext_window(p)
     if not hwnd:
-        return False, "Extensions page nahi khula"
+        return False, "Extensions page did not open"
+    if visible:
+        chrome.focus_hwnd(hwnd)
+        time.sleep(HOLD)
     w = Desktop(backend="uia").window(handle=hwnd)
     lu = []
     for _ in range(20):
@@ -262,6 +268,8 @@ def _install(p, ext_dir, exe):
     if err:
         return False, "Extension load fail hua"
     log(f"bridge loaded unpacked into {p.data_dir} from {ext_dir}")
+    if visible:
+        time.sleep(HOLD)         # the new Hark Bridge card on screen
     _close_ext_tab(w)
     return True, "Load unpacked ho gaya"
 
@@ -331,7 +339,7 @@ def set_developer_mode(w, tries=20, pause=0.6):
     return "fail", "Developer mode toggle nahi mila"
 
 
-def enable_developer_mode(p, exe=None):
+def enable_developer_mode(p, exe=None, visible=False):
     """Refresh recovery for a profile whose bridge is installed but off because Developer mode is OFF: open a
     temporary Extensions tab in that profile, switch the normal toggle ON, close that tab and go back to the tab
     that was in front before. Returns (result, message) as set_developer_mode."""
@@ -359,7 +367,7 @@ def enable_developer_mode(p, exe=None):
             blank0 = {h: 0 for h, _t in _windows(p)}
             for h, _t in _blank_tabs(p):
                 blank0[h] = blank0.get(h, 0) + 1
-            _open_extensions_page(p, exe)
+            _open_extensions_page(p, exe, visible)
             opened = True
             hwnd = _find_ext_window(p)
             if not hwnd:
@@ -367,8 +375,16 @@ def enable_developer_mode(p, exe=None):
                 return "fail", f"Extensions page nahi khula ({len(ws)} window(s) mili, koi Extensions tab nahi)"
             w_h = hwnd
             w = Desktop(backend="uia").window(handle=hwnd)
+        if visible:
+            try:
+                chrome.focus_hwnd(w.handle)
+            except Exception:
+                pass
+            time.sleep(HOLD)
         res = set_developer_mode(w)
         log(f"dev mode {p.data_dir}: {res[0]} ({res[1]})")
+        if visible:
+            time.sleep(HOLD)     # the switched toggle on screen
         return res
     finally:
         if opened:                    # the temporary window we opened (--new-window) is closed whole
@@ -409,7 +425,88 @@ def enable_developer_mode(p, exe=None):
         except Exception as e:        # a cleanup hiccup must never turn a done toggle into a failure
             log(f"dev mode: restore tabs {e}")
         try:
-            if fg and win32gui.GetForegroundWindow() != fg:
+            if not visible and fg and win32gui.GetForegroundWindow() != fg:
+                win32gui.SetForegroundWindow(fg)
+        except Exception:
+            pass
+
+
+# ---------- v1.0.38 Refresh recovery: the bridge is installed but switched OFF ----------
+def bridge_ext_id(p):
+    """The bridge's extension id in this profile (from its Preferences), '' when it has no record."""
+    recs = chrome._ext_records(os.path.join(p.data_dir, "Default"))
+    off = [r for r in recs if r["state"] != 1]
+    return (off or recs)[0]["id"] if recs else ""
+
+
+def _enable_toggle(w):
+    for b in w.descendants(control_type="Button"):
+        if (b.element_info.automation_id or "") == "enableToggle":
+            return b
+    return None
+
+
+def enable_bridge(p, exe=None, visible=False):
+    """Open the bridge's own details page (chrome://extensions/?id=<bridge>) in a window of this profile and switch it
+    On with the page's own toggle (UI Automation, no keystrokes to other windows). A switched-off extension stays off
+    after a restart, so this is the only fix for it. Returns (ok, message)."""
+    import pythoncom
+    import win32gui
+    import win32con
+    from pywinauto import Desktop
+    pythoncom.CoInitialize()
+    exe = exe or chrome.CENT_EXE
+    if not exe or not chrome.is_cent_exe(exe):
+        return False, "Cent Browser exe not set / wrong (Settings)"
+    bid = bridge_ext_id(p)
+    if not bid:
+        return False, "no bridge record in this profile"
+    before = {h for h, _t in _windows(p)}
+    fg = win32gui.GetForegroundWindow()
+    hwnd = 0
+    try:
+        _open_extensions_page(p, exe, visible)
+        hwnd = _find_ext_window(p)
+        if not hwnd:
+            return False, "Extensions page did not open"
+        if visible:
+            chrome.focus_hwnd(hwnd)
+        _go_extensions(hwnd, f"chrome://extensions/?id={bid}")
+        w = Desktop(backend="uia").window(handle=hwnd)
+        b = None
+        for _ in range(20):
+            time.sleep(0.6)
+            b = _enable_toggle(w)
+            if b is not None:
+                break
+        if b is None:
+            return False, "the bridge's On/Off switch was not found"
+        if visible:
+            time.sleep(HOLD)
+        if b.get_toggle_state() == 1:
+            return True, "bridge already On"
+        if not b.is_enabled():
+            return False, "the bridge's switch is locked (policy)"
+        b.toggle()
+        time.sleep(1.2)
+        b = _enable_toggle(w) or b
+        ok = b.get_toggle_state() == 1
+        log(f"enable bridge {p.data_dir}: {bid} {'ON' if ok else 'still OFF'}")
+        if visible:
+            time.sleep(HOLD)
+        return ok, "bridge switched On" if ok else "the switch did not turn On"
+    except Exception as e:
+        log(f"enable bridge {p.data_dir}: {e}")
+        return False, f"error: {str(e)[:80]}"
+    finally:
+        try:
+            for h, _t in _windows(p):
+                if h not in before:
+                    win32gui.PostMessage(h, win32con.WM_CLOSE, 0, 0)
+        except Exception as e:
+            log(f"enable bridge: close temp window {e}")
+        try:
+            if not visible and fg and win32gui.GetForegroundWindow() != fg:
                 win32gui.SetForegroundWindow(fg)
         except Exception:
             pass

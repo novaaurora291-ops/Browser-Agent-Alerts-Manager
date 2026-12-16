@@ -376,7 +376,8 @@ async function runCommands(cmds) {
                            tabs: [], windows: [], hark: null, vpn_only: true, vpn: await vpnState(true) });
       } else if (c.type === "vpn_reconnect") {
         // v1.0.35: ONLY when the user pressed "Reconnect VPN" (and confirmed) in the Manager for THIS profile
-        const rc = await vpnReconnect();
+        // v1.0.38: visible = the user's Refresh click: Browsec's own Extensions page is the active tab while it turns off/on
+        const rc = await vpnReconnect(!!c.visible);
         vpnCache.at = 0;
         await postReport({ email: await getEmail(), tag: await getTag(), ext_id: chrome.runtime.id, ver: chrome.runtime.getManifest().version, build: CODE_BUILD,
                            tabs: [], windows: [], hark: null, vpn_only: true, vpn_reconnect: rc, vpn: await vpnState(true) });
@@ -385,6 +386,9 @@ async function runCommands(cmds) {
         // "Use fallback VPN" / "Back to Browsec"). They take up to ~90 s: run in the background (one at a time) and
         // post their own answer, so other commands for this profile are not held up.
         vpnJob(c).catch(() => {});
+      } else if (c.type === "rec_begin" || c.type === "rec_end" || c.type === "rec_tab" || c.type === "hark_check") {
+        // v1.0.38 Refresh recovery (master Refresh / VPN refresh icon): visible steps in this profile + the Hark check
+        recCmd(c).catch(() => {});
       } else if (c.type === "rescan") {
         // Manager Refresh: every Hark tab re-sends its live state now, then a fresh tab/window report
         const tabs = await chrome.tabs.query({ url: "https://hark.com/*" });
@@ -610,7 +614,7 @@ async function vpnState(force) {
   // (Browsec). Its level reads "controllable_by_this_extension" (not "controlled_by_other_extensions") once the
   // bridge was (re)loaded after the VPN: Chrome ranks the newest-installed extension first.
   const held = lvl === "controlled_by_other_extensions" || lvl === "controllable_by_this_extension" || lvl === "controlled_by_this_extension";
-  if (!held || !(mode === "pac_script" || mode === "fixed_servers")) { vpnCache = { key: "", country: "", at: 0, page: null, via: "" }; vpnGood = { key: "", country: "", at: 0 }; return { state: "off", lvl, mode, at: Date.now() }; }
+  if (!held || !(mode === "pac_script" || mode === "fixed_servers")) { vpnCache = { key: "", country: "", at: 0, page: null, via: "" }; vpnGood = { key: "", country: "", at: 0 }; return { state: "off", lvl, mode, at: Date.now(), exts: await vpnExtList() }; }
   const key = lvl + "|" + mode + "|" + vpnSig(ps);
   await vpnGoodLoad(key);
   if (force || vpnCache.key !== key || Date.now() - vpnCache.at > 180000 || !vpnCache.country) {
@@ -631,6 +635,7 @@ async function vpnState(force) {
   const ext = await vpnHolder(mode);
   const r = vpnState2(force, ps, key, lvl, mode, pc);
   r.ext = ext.name || ""; r.ext_id = ext.id || "";
+  r.exts = await vpnExtList();
   return r;
 }
 function vpnState2(force, ps, key, lvl, mode, pc) {
@@ -660,11 +665,13 @@ async function vpnExtension() {
   if (all.length === 1) return { ext: all[0] };
   return { err: all.length ? "more than one VPN extension" : "no VPN extension found" };
 }
-async function vpnReconnect() {
+async function vpnReconnect(visible) {
   const t0 = Date.now();
   try {
     const { ext, err } = await vpnExtension();
     if (!ext) return { ok: false, err };
+    // v1.0.38 visible (the user's Refresh click): Browsec's Extensions page in front, so its switch is seen going off/on
+    if (visible) { await recTab("chrome://extensions/?id=" + ext.id, "ext"); await sleep(1500); }
     await chrome.management.setEnabled(ext.id, false);
     await sleep(2000);
     await chrome.management.setEnabled(ext.id, true);
@@ -675,7 +682,7 @@ async function vpnReconnect() {
       try { const ps = await chrome.proxy.settings.get({ incognito: false }); mode = (ps.value || {}).mode || ""; if (mode === "pac_script" || mode === "fixed_servers") break; } catch (e) {}
     }
     await sleep(1500);
-    return { ok: true, name: ext.name || "", proxy_back: mode === "pac_script" || mode === "fixed_servers", ms: Date.now() - t0 };
+    return { ok: true, name: ext.name || "", proxy_back: mode === "pac_script" || mode === "fixed_servers", ms: Date.now() - t0, visible: !!visible };
   } catch (e) { return { ok: false, err: String(e && e.message || e).slice(0, 200) }; }
 }
 // ---------- v1.0.36 VPN fallback (hide.me) ----------
@@ -718,10 +725,12 @@ async function pageNetLook() {
   return { net: false };
 }
 // a real page load in this profile (when no hark.com tab is open): a background tab to example.com
-async function tabNetLook() {
+async function tabNetLook(visible) {
   let t = null;
   try {
-    t = await chrome.tabs.create({ url: "https://example.com/?hbm_nettest=" + Date.now(), active: false });
+    // v1.0.38 visible (the user's Refresh click): the test page is the ACTIVE tab and stays open until the run ends
+    if (visible) t = await recTab("https://example.com/?hbm_nettest=" + Date.now(), "test");
+    else t = await chrome.tabs.create({ url: "https://example.com/?hbm_nettest=" + Date.now(), active: false });
     const end = Date.now() + 15000;
     while (Date.now() < end) {
       await sleep(700);
@@ -740,18 +749,19 @@ async function tabNetLook() {
     }
     return { net: false, why: "timeout" };
   } catch (e) { return { net: false, why: String(e && e.message || e).slice(0, 120) }; }
-  finally { if (t) chrome.tabs.remove(t.id).catch(() => {}); }
+  finally { if (t && !visible) chrome.tabs.remove(t.id).catch(() => {}); else if (t) await sleep(1200); }
 }
 // v1.0.36 the REAL internet test before any fallback: a page-context load inside the hark.com tab (Browsec answers
 // proxy auth for page traffic, not for this worker's own fetches), else a background test tab. Two tries ~10 s
 // apart: one blip never counts as "no internet".
-async function vpnNetTest(tries) {
+async function vpnNetTest(tries, visible) {
   const out = [];
   for (let i = 0; i < (tries || 2); i++) {
     if (i) await sleep(10000);
     let r = null;
     const t = await vpnPageTab();
     if (t) {
+      if (visible) { await chrome.tabs.update(t.id, { active: true }).catch(() => {}); await sleep(1000); }
       for (const world of ["ISOLATED", "MAIN"]) {
         try {
           const [x] = await chrome.scripting.executeScript({ target: { tabId: t.id }, world, func: pageNetLook });
@@ -760,7 +770,7 @@ async function vpnNetTest(tries) {
       }
     }
     if (!r || !r.net) {
-      const y = await tabNetLook();
+      const y = await tabNetLook(visible);
       r = Object.assign({ via: "test tab" }, y, r && !r.net ? { hark_tab: false } : {});
     }
     out.push(r);
@@ -820,6 +830,7 @@ async function vpnFallback(c) {
       if (m && (m[1] === "connected" || m[1] === "fail")) { state = m[1]; detail = m[2]; break; }
     }
     if (!state) { state = "fail"; detail = "timeout (" + (last || "no answer from the hide.me page") + ")"; }
+    if (c.visible) await sleep(1500);         // v1.0.38: the user sees hide.me's page with the result
     const ps = await waitProxy(p => (p.value || {}).mode === "fixed_servers", state === "connected" ? 8000 : 1000);
     const held = !!ps;
     step("proxy " + (held ? "fixed_servers (hide.me)" : "not set by hide.me"));
@@ -831,7 +842,8 @@ async function vpnFallback(c) {
   } finally {
     if (tab) await chrome.tabs.remove(tab.id).catch(() => {});
     await closeHidemeTabs(-1);
-    if (prevTab != null) await chrome.tabs.update(prevTab, { active: true }).catch(() => {});
+    // v1.0.38 visible run: the tab the user was on comes back when the whole Refresh is over (rec_end)
+    if (prevTab != null && !c.visible) await chrome.tabs.update(prevTab, { active: true }).catch(() => {});
   }
 }
 // "Back to Browsec": hide.me off, the VPN it replaced (Browsec) on again
@@ -850,6 +862,122 @@ async function vpnBack() {
     return { ok: back.length > 0, names: back.map(x => x.name), proxy_back: !!ps, err: back.length ? "" : "no Browsec to turn on", ms: Date.now() - t0 };
   } catch (e) { return { ok: false, err: String(e && e.message || e).slice(0, 200), ms: Date.now() - t0 }; }
 }
+// v1.0.38: the VPN extensions this profile has (name, id, enabled): the Manager sees "Browsec not installed"
+async function vpnExtList() {
+  try { return (await vpnExts()).map(x => ({ name: x.name || "", id: x.id, en: !!x.enabled })); } catch (e) { return null; }
+}
+// ---------- v1.0.38 Refresh recovery: visible steps ----------
+// The user's Refresh click (master Refresh / VPN refresh icon) runs every step IN FRONT of the user in this profile:
+// rec_begin brings this window up and remembers the tab the user was on; each step's page opens as the ACTIVE tab
+// (recTab: one tab per kind, reused) and stays open; rec_end closes those tabs and gives the user's tab back - or, when
+// a step failed, leaves the failing step's tab on screen. Automatic recovery never sends these (it stays quiet).
+async function recGet() { try { return ((await chrome.storage.local.get("hbm_rec")) || {}).hbm_rec || null; } catch (e) { return null; } }
+async function recSet(r) { try { if (r) await chrome.storage.local.set({ hbm_rec: r }); else await chrome.storage.local.remove("hbm_rec"); } catch (e) {} }
+async function recTab(url, kind) {
+  const r = (await recGet()) || { opened: {}, prev: null };
+  r.opened = r.opened || {};
+  let t = null;
+  const id = r.opened[kind];
+  if (id != null) {
+    t = await chrome.tabs.get(id).catch(() => null);
+    if (t) t = await chrome.tabs.update(id, { url, active: true }).catch(() => null);
+  }
+  if (!t) {
+    let w = null;
+    if (r.win != null) w = await chrome.windows.get(r.win).catch(() => null);
+    t = await chrome.tabs.create({ url, active: true, windowId: w ? w.id : undefined });
+  }
+  r.opened[kind] = t.id;
+  await recSet(r);
+  try { await chrome.windows.update(t.windowId, { focused: true }); } catch (e) {}
+  return t;
+}
+async function harkProbe(tabId, ms) {
+  const end = Date.now() + (ms || 25000);
+  let x = null;
+  while (Date.now() < end) {
+    x = await chrome.tabs.get(tabId).catch(() => null);
+    if (!x) return { ok: false, why: "tab closed" };
+    if (x.status === "complete") break;
+    await sleep(500);
+  }
+  if (!x || x.status !== "complete") return { ok: false, why: "page did not finish loading", url: (x && x.url) || "" };
+  for (const world of ["ISOLATED", "MAIN"]) {
+    try {
+      const [r] = await chrome.scripting.executeScript({ target: { tabId }, world, func: () => {
+        const p = location.pathname, txt = (document.body && document.body.innerText) || "";
+        return { host: location.hostname, url: location.href.split("#")[0], title: document.title || "", len: txt.length,
+                 signin: /sign-?in|login|verify-age/i.test(p) || !!document.querySelector("iframe[src*=framed-sign-in]"),
+                 chat: p.startsWith("/chat") || p.startsWith("/project") };
+      } });
+      const v = r && r.result;
+      if (v) {
+        const ok = /(^|\.)hark\.com$/.test(v.host) && (v.len > 0 || !!v.title);
+        return Object.assign({ ok, why: ok ? "" : "blank page" }, v);
+      }
+    } catch (e) {
+      if (/error page/i.test(String(e && e.message))) return { ok: false, why: "error page (site can't be reached)", url: x.url || "" };
+    }
+  }
+  return { ok: false, why: "no script access", url: x.url || "" };
+}
+async function harkCheck(c) {
+  const vis = !!c.visible;
+  let ts = [];
+  try { ts = (await chrome.tabs.query({ url: "https://hark.com/*" })).filter(t => !t.discarded); } catch (e) {}
+  ts.sort((a, b) => (b.active === true) - (a.active === true));
+  let t = ts[0] || null, opened = false;
+  if (!t) {
+    if (vis) t = await recTab("https://hark.com/chat", "hark");
+    else t = await chrome.tabs.create({ url: "https://hark.com/chat", active: false });
+    opened = true;
+  } else if (vis) {
+    await chrome.tabs.update(t.id, { active: true }).catch(() => {});
+    try { await chrome.windows.update(t.windowId, { focused: true }); } catch (e) {}
+  }
+  let r = await harkProbe(t.id, 30000), reloaded = false;
+  if (!r.ok && !/tab closed/.test(r.why || "")) {
+    await chrome.tabs.reload(t.id).catch(() => {});
+    reloaded = true;
+    await sleep(1500);
+    r = await harkProbe(t.id, 30000);
+  }
+  if (vis) await sleep(1500);
+  else if (opened && r.ok) chrome.tabs.remove(t.id).catch(() => {});
+  return Object.assign({ id: c.id || "", opened, reloaded, tab: t.id, at: Date.now() }, r);
+}
+async function recCmd(c) {
+  let out = { id: c.id || "", type: c.type, at: Date.now() };
+  try {
+    if (c.type === "rec_begin") {
+      const w = await chrome.windows.getLastFocused({ populate: true }).catch(() => null);
+      const a = w && (w.tabs || []).find(t => t.active);
+      await recSet({ id: c.id || "", prev: a ? a.id : null, win: w ? w.id : null, opened: {}, visible: !!c.visible });
+      if (c.visible && w) {
+        const upd = { focused: true, drawAttention: true };
+        if (w.state === "minimized") upd.state = "normal";
+        await chrome.windows.update(w.id, upd).catch(() => {});
+      }
+      out.ok = true; out.prev_url = a ? (a.url || "") : "";
+    } else if (c.type === "rec_tab") {
+      const t = await recTab(c.url, c.kind || "step");
+      out.ok = !!t; out.tab = t && t.id;
+    } else if (c.type === "hark_check") {
+      out = Object.assign(out, await harkCheck(c));
+    } else if (c.type === "rec_end") {
+      const r = await recGet();
+      if (r && c.restore !== false) {
+        for (const k of Object.keys(r.opened || {})) await chrome.tabs.remove(r.opened[k]).catch(() => {});
+        if (r.prev != null) await chrome.tabs.update(r.prev, { active: true }).catch(() => {});
+      }
+      await recSet(null);
+      out.ok = true; out.kept = c.restore === false;
+    }
+  } catch (e) { out.ok = false; out.err = String(e && e.message || e).slice(0, 200); }
+  const body = Object.assign(await baseBody(), { build: CODE_BUILD, vpn_only: false, rec_ack: out });
+  if (c.type === "hark_check") body.hark_check = out;
+  await postReport(body);
+}
 let vpnJobBusy = false;
 async function vpnJob(c) {
   if (vpnJobBusy) {
@@ -859,7 +987,7 @@ async function vpnJob(c) {
   vpnJobBusy = true;
   let res;
   try {
-    if (c.type === "vpn_nettest") res = await vpnNetTest(c.tries || 2);
+    if (c.type === "vpn_nettest") res = await vpnNetTest(c.tries || 2, !!c.visible);
     else if (c.type === "vpn_fallback") res = await vpnFallback(c);
     else res = await vpnBack();
   } catch (e) { res = { ok: false, err: String(e && e.message || e).slice(0, 200) }; }
