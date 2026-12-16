@@ -373,7 +373,7 @@ class Recovery:
             fixed.append("browser opened")
             if ok and self._ver_ok(p):
                 return FIXED, ", ".join(fixed) + f" · bridge live v{ctl.bridge_ver(p)}"
-        if not ctl.bridge_live(p):
+        if not ctl.bridge_live(p) and ctl.bridge_seen(p, 120):
             # an idle bridge (no Hark tab) only reports every ~30 s: ask it for a report before calling it dead
             self._progress(p, run, "bridge", "waiting for the bridge's report")
             t0 = time.time()
@@ -400,6 +400,11 @@ class Recovery:
             self._progress(p, run, "bridge", "bridge not installed: installing it (Extensions > Load unpacked)")
             t0 = time.time()
             ok, msg = ctl.rec_install_bridge(p, run.visible)
+            if not ok and not ctl.bridge_disk_state(p).get("installed"):
+                self._progress(p, run, "bridge", f"install: {msg}; trying once more")
+                self.sleep(2)
+                t0 = time.time()
+                ok, msg = ctl.rec_install_bridge(p, run.visible)
             if not ok:
                 raise Stop(f"bridge install failed: {msg}")
             if not self._fresh_beat(p, t0, BEAT_WAIT, pair_after=6):

@@ -253,8 +253,17 @@ def _install(p, ext_dir, exe, visible=False):
             break
     if not dlg:
         return False, "Folder dialog nahi khula"
-    ed = [e for e in dlg.descendants(control_type="Edit") if (e.element_info.name or "").startswith("Folder")]
+    ed = []
+    for _ in range(16):            # v1.0.38: the dialog's controls can appear a moment after its window (seen in the e2e)
+        ed = [e for e in dlg.descendants(control_type="Edit") if (e.element_info.name or "").startswith("Folder")]
+        if ed:
+            break
+        time.sleep(0.5)
     if not ed:
+        try:
+            dlg.close()
+        except Exception:
+            pass
         return False, "Folder box nahi mila"
     ed[0].iface_value.SetValue(ext_dir)
     time.sleep(0.4)

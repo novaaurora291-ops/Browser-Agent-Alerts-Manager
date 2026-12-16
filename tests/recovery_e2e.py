@@ -265,6 +265,10 @@ try:
         win32gui.ShowWindow(h, win32con.SW_MINIMIZE)
     pump(2)
     mgr.activateWindow(); mgr.raise_(); pump(1)
+    ctl.bridge.queue_command(ctl.bridge_key(A), {"type": "rescan"})      # a fresh tab report: which tab the user is on
+    end = time.time() + 40
+    while time.time() < end and "user_tab=1" not in active_url(A):
+        pump(0.5)
     user0 = active_url(A)
     SAMPLES.clear()
     card_button(A).click()

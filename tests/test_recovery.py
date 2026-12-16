@@ -375,6 +375,24 @@ check("T3 bridge not installed -> installed in that profile (visible) + connecte
       ("install", "a", True) in c.calls and rows(run)[0] == ("bridge", "FIXED") and "installed" in run.rows[0]["detail"]
       and all(s == "OK" for _n, s in rows(run)[1:]), [rows(run), c.calls])
 
+# ---- T3b the Load unpacked dialog was slow the first time -> one more try ----
+c = make(a=World(installed=False))
+_inst = c.rec_install_bridge
+_n = [0]
+
+
+def flaky(p, visible=True):
+    _n[0] += 1
+    if _n[0] == 1:
+        c.calls.append(("install_fail", p.tag))
+        return False, "Folder box nahi mila"
+    return _inst(p, visible)
+
+
+c.rec_install_bridge = flaky
+run = c.recover(c.p("a"), "master", True)
+check("T3b install fails once (folder dialog slow) -> tried once more -> FIXED", _n[0] == 2 and rows(run)[0] == ("bridge", "FIXED"), [rows(run), c.calls])
+
 # ---- T4 Developer mode OFF ----
 c = make(a=World(dev_mode=False))
 run = c.recover(c.p("a"), "master", True)
