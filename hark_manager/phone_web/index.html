@@ -160,6 +160,19 @@ body.viewonly #hintS,body.viewonly #draftRow,body.viewonly #lockHint,body.viewon
 .agent .an b{display:block;font-size:17px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .agent .an small{color:var(--dim);font-size:13px}
 .agent .btn{min-height:40px;font-size:14px;padding:4px 10px}
+/* v1.0.42 Agents: Running | Offline switch, fixed just above the bottom nav (thumb reach) */
+#tab-agents{padding-bottom:78px}
+.aseg{position:fixed;left:50%;transform:translateX(-50%);width:min(calc(100% - 24px),640px);bottom:calc(76px + env(safe-area-inset-bottom));z-index:19;margin:0}
+.aseg button .n{display:inline-block;min-width:24px;padding:1px 7px;border-radius:10px;background:var(--card2);font-size:14px;font-weight:700}
+.aseg button.on .n{background:#fff}
+.agent .btn{flex:0 0 auto}
+.agent.run{flex-wrap:wrap;row-gap:8px}
+.agent.run .an{flex:1 1 100%}
+.agent.run .pill{margin-right:auto}
+.agent.off .an small{color:var(--dim)}
+.agent.off .btn.go:disabled{background:var(--card2);border-color:var(--line)}
+.anote{font-size:14px;color:var(--dim);background:var(--card2);border-radius:12px;padding:8px 10px;margin-bottom:8px}
+.empty .btn{display:inline-flex;margin:12px auto 0;padding:6px 16px}
 .set{background:#fff;border:1px solid var(--line);border-radius:16px;padding:4px 14px;margin-bottom:12px;box-shadow:var(--shadow)}
 .set label,.set .li{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:13px 0;border-bottom:1px solid var(--line);font-size:16px}
 .set label:last-child,.set .li:last-child{border-bottom:0}
@@ -259,7 +272,7 @@ footer button{background:#fff;border:1px solid var(--line);color:var(--text);bor
   <section id="tab-grid" class="tab">
     <div class="sechead"><svg class="i"><use href="#i-mon"/></svg><h2>Live grid</h2><span id="nTiles" class="count"></span></div>
     <div id="tiles" class="grid" role="list" aria-label="Running profiles"></div>
-    <div id="empty" class="empty" hidden>Start a profile (or Live Multi-View) on your PC to see it here.</div>
+    <div id="empty" class="empty" hidden>No running profiles. Open one from Agents.<br><button id="goAgents" class="btn" type="button">Go to Agents</button></div>
   </section>
 
   <!-- one tile: Live / Control -->
@@ -339,8 +352,12 @@ footer button{background:#fff;border:1px solid var(--line);color:var(--text);bor
   <!-- Agents (usage) -->
   <section id="tab-agents" class="tab" hidden>
     <div class="sechead"><svg class="i"><use href="#i-bars"/></svg><h2>Agents</h2><span id="nAgents" class="count"></span></div>
-    <div id="agents"></div>
     <div id="amsg" class="msg" role="status" aria-live="polite"></div>
+    <div id="agents"></div>
+    <div id="aseg" class="seg aseg" role="tablist" aria-label="Running or offline profiles">
+      <button id="segRun" type="button" role="tab" data-seg="running" class="on">Running <span id="segRunN" class="n">0</span></button>
+      <button id="segOff" type="button" role="tab" data-seg="offline">Offline <span id="segOffN" class="n">0</span></button>
+    </div>
   </section>
 
   <!-- Settings -->
@@ -473,6 +490,7 @@ function showTab(tab) {
   window.scrollTo(0, 0);
 }
 for (const b of document.querySelectorAll("#tabs button, #bnav button")) b.onclick = () => showTab(b.dataset.tab);
+$("#goAgents").onclick = () => { S.aseg = "offline"; localStorage.setItem("hbm_aseg", "offline"); showTab("agents"); };
 $("#back").onclick = () => showTab("grid");
 $("#menuB").onclick = e => { e.stopPropagation(); $("#menu").hidden = !$("#menu").hidden; };
 document.addEventListener("click", () => { $("#menu").hidden = true; });
@@ -488,7 +506,7 @@ const THUMBS = {};
 function renderTiles() {
   const box = $("#tiles");
   $("#empty").hidden = S.tiles.length > 0;
-  $("#nTiles").textContent = S.tiles.length ? S.tiles.length + (S.tiles.length === 1 ? " session" : " sessions") : "";
+  $("#nTiles").textContent = S.tiles.length ? S.tiles.length + " running" : "";
   const ids = S.tiles.map(t => t.id).join("|");
   if (box.dataset.ids !== ids) {           // rebuild only when the set changes (thumbnails stay in place)
     box.innerHTML = ""; box.dataset.ids = ids;
@@ -523,16 +541,61 @@ function renderTiles() {
   if (S.tab === "tile" && !cur) showTab("grid");
   if (S.tab === "agents") renderAgents();
 }
+// v1.0.42 Agents: a Running | Offline switch (fixed at the bottom, above the nav). Running = the profiles of the Live
+// grid (browser open); Offline = every closed profile with an Open button that starts it on the PC (the Manager's Play
+// path, /api/profile/start; needs Allow phone control). The chosen side is remembered (localStorage hbm_aseg).
+S.offline = []; S.starting = {};
+S.aseg = localStorage.getItem("hbm_aseg") === "offline" ? "offline" : "running";
+function setAseg(seg) {
+  S.aseg = seg === "offline" ? "offline" : "running"; localStorage.setItem("hbm_aseg", S.aseg); renderAgents();
+}
+for (const b of document.querySelectorAll("#aseg button")) b.onclick = () => setAseg(b.dataset.seg);
+function isStarting(o) { const t = S.starting[o.id]; return !!o.starting || (t && Date.now() - t < 60000); }
 function renderAgents() {
   const box = $("#agents"); box.innerHTML = "";
-  $("#nAgents").textContent = S.tiles.length ? S.tiles.length + " running" : "";
-  if (!S.tiles.length) { box.append(el("div", "empty", "No profiles running")); return; }
-  for (const t of S.tiles) {
-    const r = el("div", "agent"); r.dataset.id = t.id;
-    const an = el("div", "an"); an.append(el("b", "", t.name), el("small", "", t.bridge ? "Bridge connected" : "Bridge not connected"));
-    const u = el("button", "btn", "🔄 Check usage"); u.type = "button"; u.onclick = () => checkUsage(t.id);
-    const o = el("button", "btn", "Open"); o.type = "button"; o.onclick = () => openTile(t.id);
-    r.append(an, pillOf(t), u, o); box.append(r);
+  const run = S.tiles, off = S.offline || [];
+  $("#segRunN").textContent = run.length; $("#segOffN").textContent = off.length;
+  for (const b of document.querySelectorAll("#aseg button")) { const on = b.dataset.seg === S.aseg; b.classList.toggle("on", on); b.setAttribute("aria-selected", on ? "true" : "false"); }
+  $("#nAgents").textContent = run.length + " running · " + off.length + " offline";
+  if (S.aseg === "running") {
+    if (!run.length) { box.append(el("div", "empty", "No running profiles. Open one from Offline.")); return; }
+    for (const t of run) {
+      const r = el("div", "agent run"); r.dataset.id = t.id;
+      const an = el("div", "an"); an.append(el("b", "", t.name), el("small", "", (t.mv ? "Multi-View · " : "") + (t.bridge ? "Bridge connected" : "Bridge not connected")));
+      const u = el("button", "btn", "🔄 Check usage"); u.type = "button"; u.onclick = () => checkUsage(t.id);
+      const o = el("button", "btn", "View"); o.type = "button"; o.onclick = () => openTile(t.id);
+      r.append(an, pillOf(t), u, o); box.append(r);
+    }
+    return;
+  }
+  if (!S.control) box.append(el("div", "anote", "Phone control is off · turn on Allow phone control on the PC to open profiles from here"));
+  if (!off.length) { box.append(el("div", "empty", "Every profile is running")); return; }
+  for (const o of off) {
+    const st = isStarting(o);
+    const r = el("div", "agent off"); r.dataset.id = o.id;
+    const an = el("div", "an"); an.append(el("b", "", o.name), el("small", "", st ? "Starting…" : o.state === "background" ? "Closed · Cent in background" : "Closed"));
+    const b = el("button", "btn go", st ? "Starting…" : "▶ Open"); b.type = "button"; b.dataset.act = "start";
+    b.disabled = st || !S.control; if (!S.control) { b.title = "Phone control is off"; b.hidden = true; }
+    b.onclick = () => startProfile(o.id);
+    r.append(an, pillOf(o), b); box.append(r);
+  }
+}
+async function startProfile(id) {
+  if (!ctlOk("#amsg")) return;
+  const o = (S.offline || []).find(x => x.id === id); const nm = o ? o.name : id;
+  S.starting[id] = Date.now(); renderAgents(); sayIn("#amsg", "Starting " + nm + "…", "info");
+  try {
+    const j = await post("/api/profile/start", { tile: id });
+    if (j && j.ok) sayIn("#amsg", j.msg || ("Starting " + nm + "…"), "ok");
+    else { delete S.starting[id]; sayIn("#amsg", (j && j.error === "control_off") ? "Phone control is off" : ((j && j.err) || "Couldn't start " + nm), "err"); }
+  } catch (e) { delete S.starting[id]; if (e.message !== "auth") sayIn("#amsg", "Can't reach your PC", "err"); }
+  renderAgents(); setTimeout(loadTiles, 1200);
+}
+function startedNow() {           // a profile opened from the phone is up: say so once (it is now in the Live grid)
+  for (const id of Object.keys(S.starting)) {
+    const t = tileById(id);
+    if (t) { delete S.starting[id]; sayIn("#amsg", t.name + " is running ✓ · now in the Live grid", "ok"); }
+    else if (Date.now() - S.starting[id] > 60000) delete S.starting[id];
   }
 }
 // v1.0.33 cache-bust: the PC stamps its app version into this page when it serves it. When the PC answers with
@@ -551,7 +614,9 @@ async function loadTiles() {
   try {
     const j = await api("/api/tiles").then(r => r.json());
     checkPageVersion(j.version);
-    S.tiles = j.tiles || []; $("#ver").textContent = j.version ? "v" + j.version : "";
+    S.tiles = (j.tiles || []).filter(t => t.online !== false);       // v1.0.42: the Live grid shows running profiles only
+    S.offline = j.offline || []; startedNow();
+    $("#ver").textContent = j.version ? "v" + j.version : "";
     if ("control" in j) setControl(j.control);
     renderTiles();
     if (j.update) updRender(j.update);

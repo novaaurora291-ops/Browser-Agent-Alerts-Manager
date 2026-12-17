@@ -193,6 +193,7 @@ check("v1.0.33 cache-bust: page + service worker carry the app version (no place
       and b"__HBM_PAGE_VERSION__" not in swb and b"checkPageVersion(j.version)" in pg and b'updateViaCache: "none"' in pg, _AV)
 routes = [("GET", "/api/tiles", None), ("GET", "/api/frame?tile=umb001", None), ("GET", "/api/voice/status?vid=abcdef0123456789", None),
           ("POST", "/api/focus", {"tile": "umb001"}), ("POST", "/api/usage", {"tile": "umb001"}), ("POST", "/api/voice/begin", {"tile": "umb001"}),
+          ("POST", "/api/profile/start", {"tile": "umb001"}),
           ("POST", "/api/voice/upload?vid=abcdef0123456789", b"\x1a\x45\xdf\xa3" + b"0" * 64), ("POST", "/api/logout", {})]
 fb.calls.clear()
 den = []
