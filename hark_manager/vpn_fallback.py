@@ -181,7 +181,10 @@ def package_ready(d=None):
     try:
         with open(os.path.join(d, ".hbm_patch")) as f:
             ok = f.read().strip() == PATCH_VER
-        return ok and os.path.isfile(os.path.join(d, "manifest.json")) and os.path.isfile(os.path.join(d, "hbm_auto.js"))
+        if ok:      # v1.0.40: the script itself must be this version's (a same-numbered older copy is re-patched too)
+            with open(os.path.join(d, "hbm_auto.js"), encoding="utf-8") as f:
+                ok = f.read() == HBM_AUTO_JS
+        return ok and os.path.isfile(os.path.join(d, "manifest.json"))
     except OSError:
         return False
 
@@ -732,6 +735,13 @@ HBM_AUTO_JS = r"""// Hark Browser Manager (v1.0.36, v1.0.39 USA only + kill-swit
       if (q.get("rel") !== "1") { say("reload", "proxy released by the bridge"); location.replace(location.pathname + location.search + "&rel=1"); return; }
     } else if (/controlled_by_other_extensions|not_controllable/.test(p0.levelOfControl || ""))
       return say("fail", "another extension still holds the proxy (" + p0.levelOfControl + ")");
+    // v1.0.40: hide.me remembers "another extension controls the proxy" from an earlier moment (e.g. the 1.0.39 bridge's
+    // blackhole) and its popup keeps showing that view although the proxy is free now = "Try again": the stale error is
+    // cleared and this page reloaded once (hide.me's own Try again restarts the whole extension)
+    if (/another extension/.test(popupError()) && /controllable_by_this_extension|controlled_by_this_extension/.test((await proxy()).levelOfControl || "")) {
+      await del("_error_state"); await del("_error_message");
+      if (q.get("rel") !== "1") { say("reload", "stale hide.me error view cleared (Try again)"); location.replace(location.pathname + location.search + "&rel=1"); return; }
+    }
     if (await get("_enable_socks")) await set({ _enable_socks: false });   // the paid "hide.me SOCKS" mode: off
     say("servers", "refresh");
     const rf = await msg({ type: "refresh_servers" });
@@ -765,8 +775,10 @@ HBM_AUTO_JS = r"""// Hark Browser Manager (v1.0.36, v1.0.39 USA only + kill-swit
       say("testing", id + " " + c.host);
       let n = await netLook();
       if (!n.net) { await sleep(3000); n = await netLook(); }
-      const pe = popupError(), es = await get("_error_state");
-      if (n.net && !pe && !es && (await held()).ok) {
+      const es = await get("_error_state"), hh = await held();
+      // a "not controllable" view left from before the connect is stale when hide.me now holds the proxy with no error
+      const pe = (popupError() && !(hh.ok && !es && /another extension/.test(popupError()))) ? popupError() : "";
+      if (n.net && !pe && !es && hh.ok) {
         if (n.country && n.country !== "US") { lastErr = "USA server exits in " + n.country + ", not US"; say("retry", lastErr); continue; }
         const cc = n.country || "US";
         return say("connected", cc + "|" + ((list[id] && list[id].name) || id) + " via " + n.page + (asked && asked !== cc ? " (asked " + asked + ")" : ""));

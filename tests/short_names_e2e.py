@@ -150,8 +150,5 @@ check("S6 restart: the same names", [short_names.display_name(s2, m) for m in s2
 check("S6 the live %APPDATA% was never used", config.SETTINGS_PATH.lower().startswith(OUT.lower()), config.SETTINGS_PATH)
 
 print(f"SUMMARY {sum(R)}/{len(R)} PASS, {len(R) - sum(R)} FAIL", flush=True)
-try:
-    mv.close(); win.close(); ctl.bridge.stop() if hasattr(ctl.bridge, "stop") else None
-except Exception:
-    pass
-os._exit(0 if all(R) else 1)
+sys.stdout.flush()
+os._exit(0 if all(R) else 1)          # no Qt teardown (it can crash at exit on Windows: 0xC0000005, a known harness quirk)

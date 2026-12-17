@@ -160,7 +160,7 @@ def answer(ctl, typ, **res):
 def ready_package():
     d = vf.ext_dir()
     os.makedirs(d, exist_ok=True)
-    for f, c in (("manifest.json", "{}"), ("hbm_auto.js", "x"), (".hbm_patch", vf.PATCH_VER)):
+    for f, c in (("manifest.json", "{}"), ("hbm_auto.js", vf.HBM_AUTO_JS), (".hbm_patch", vf.PATCH_VER)):
         with open(os.path.join(d, f), "w") as fh:
             fh.write(c)
 
