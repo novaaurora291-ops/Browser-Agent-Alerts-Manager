@@ -28,7 +28,9 @@ ROOT = sys.argv[1] if len(sys.argv) > 1 else os.path.dirname(os.path.dirname(os.
 TMP = tempfile.mkdtemp(prefix="hbm_phone_agents_ut_")
 SHOTS = sys.argv[2] if len(sys.argv) > 2 else (os.environ.get("HBM_AGENTS_SHOTS") or os.path.join(TMP, "shots"))
 os.makedirs(SHOTS, exist_ok=True)
-os.environ.setdefault("PLAYWRIGHT_BROWSERS_PATH", os.path.join(os.environ.get("LOCALAPPDATA", ""), "ms-playwright"))
+# Playwright's browsers live under the REAL user's LocalAppData (the suite points LOCALAPPDATA at a test folder)
+_pw = [os.path.join(os.environ.get("LOCALAPPDATA", ""), "ms-playwright"), os.path.join(os.path.expanduser("~"), "AppData", "Local", "ms-playwright")]
+os.environ.setdefault("PLAYWRIGHT_BROWSERS_PATH", next((x for x in _pw if os.path.isdir(x)), _pw[-1]))
 os.environ["APPDATA"] = os.path.join(TMP, "Roaming")
 os.environ["LOCALAPPDATA"] = os.path.join(TMP, "Local")
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
