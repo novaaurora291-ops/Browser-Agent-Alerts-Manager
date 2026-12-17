@@ -540,6 +540,7 @@ class Pane(QFrame):
         if not p:
             return
         self.name.setText(p.name)
+        self.name.setToolTip(p.name_tip() if hasattr(p, "name_tip") else p.name)   # v1.0.40: old name / email
         busy = ctl.getnote.active_for(p.tag)
         reply = ctl.notes.latest_reply(p.tag)          # only Hark's saved Get Note reply, no project title / prefix
         status = ctl.getnote.status_text(p.tag)
@@ -559,8 +560,9 @@ class Pane(QFrame):
             ver = ctl.bridge_ver(p)
         except Exception:          # a controller without bridge state (tests / not started)
             ver = ""
-        tip = (f"{p.name} · Bridge v{ver}" + ("" if ver == EXT_VERSION else f" → v{EXT_VERSION} update ho raha hai")) if ver else \
-              f"{p.name} · Bridge abhi connect nahi"
+        who = p.name_tip() if hasattr(p, "name_tip") else p.name      # v1.0.40: 'C3 · was <old name> · email'
+        tip = (f"{who} · Bridge v{ver}" + ("" if ver == EXT_VERSION else f" → v{EXT_VERSION} update ho raha hai")) if ver else \
+              f"{who} · Bridge abhi connect nahi"
         if self.head.toolTip() != tip:
             self.head.setToolTip(tip)
         self.set_expanded(self.mv.expanded is self)

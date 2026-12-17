@@ -40,6 +40,8 @@ class Profile:
         self.data_dir = ""
         self.exe = ""
         self.tag = ""
+        self.old_name = ""      # v1.0.40 short names: the name it showed before it became C<N> (tooltips / details)
+        self.num = 0            # v1.0.40 short names: its number N
 
     @property
     def managed(self):
@@ -52,6 +54,23 @@ class Profile:
     @property
     def name(self):
         return self.alias or self.chrome_name or self.directory
+
+    @property
+    def was(self):
+        """v1.0.40: the old name when it differs from the shown one ('' otherwise)."""
+        o = (self.old_name or "").strip()
+        return o if o and o.lower() != self.name.lower() else ""
+
+    def name_tip(self, extra=""):
+        """v1.0.40: tooltip for a profile name: 'C3 · was abigail.ramoselli · email'."""
+        parts = [self.name]
+        if self.was:
+            parts.append("was " + self.was)
+        if self.email and self.email.lower() != self.was.lower():
+            parts.append(self.email)
+        if extra:
+            parts.append(extra)
+        return " \u00b7 ".join(parts)
 
 
 # ---------------- managed profiles (own --user-data-dir, Cent Browser only) ----------------

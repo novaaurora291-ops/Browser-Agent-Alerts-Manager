@@ -292,3 +292,4 @@ class BrowserView(QWidget):
         if p:
             self.status.set_status(self.ctl.status(p))
             self.name.setText(p.name)
+            self.name.setToolTip(p.name_tip() if hasattr(p, "name_tip") else p.name)

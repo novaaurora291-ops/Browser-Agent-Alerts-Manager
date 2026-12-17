@@ -10,7 +10,7 @@ ALERT_GRACE = 15  # an alert Hark no longer shows as waiting (live DOM) is clear
 
 from PySide6.QtCore import QObject, QTimer, Signal
 
-from . import chrome, notify, config, repo_team, multiselect
+from . import chrome, notify, config, repo_team, multiselect, short_names
 from .alerts import AlertStore
 from .bridge import Bridge
 from .get_note import NoteRequests
@@ -238,20 +238,36 @@ class Controller(QObject):
     def reload_profiles(self):
         """Only Cent Browser profiles made by this tool, linked to the configured Cent install. Google Chrome's
         own profiles (and Edge / Brave) are not scanned at all."""
+        # v1.0.40 short names C1, C2, C3: the one-time migration on the first start of 1.0.40, later only numbering
+        # of profiles without a number (never a re-rename); ids / folders never change
+        try:
+            if short_names.migrate(self.settings, log):
+                self.settings.save()
+        except Exception as e:
+            log(f"short names migrate: {e}")
         aliases = self.settings["aliases"] or {}
         cent = self.cent_exe()
         chrome.set_cent_exe(cent)
         self.cent_error = self.cent_status()[1]
         cdir = os.path.dirname(chrome.norm_path(cent)) if cent else ""
         managed = []
+        # v1.0.40: the same Profile object per directory across reloads, so every card / row / tile / window that
+        # holds one shows a renamed profile (C1, a new prefix, Undo) at its next refresh: no Stop + Play needed
+        known = {p.directory: p for p in (getattr(self, "profiles", None) or [])}
         for m in self.settings["managed_profiles"] or []:
             rexe = chrome.norm_path((m.get("exe") or "").strip('"'))
             if m.get("legacy") or not cent or (rexe and os.path.dirname(rexe) != cdir):
                 continue      # made with another browser / another Cent install: kept in settings, not linked
-            p = chrome.Profile("hbm:" + m["id"], m.get("name") or m["id"])
+            d = "hbm:" + m["id"]
+            p = known.get(d) or chrome.Profile(d, m.get("name") or m["id"])
+            p.chrome_name = short_names.display_name(self.settings, m) or m["id"]
             p.kind, p.tag, p.data_dir, p.exe = "managed", m["id"], m["data_dir"], m.get("exe", "")
             p.email = chrome.managed_email(p.data_dir) or m.get("email", "")
-            p.alias = aliases.get(p.directory, "")
+            al = aliases.get(p.directory, "")
+            # short names locked: an old alias never shows; unlocked: a Rename alias shows instead of C<N>
+            p.alias = "" if (al and short_names.enabled(self.settings) and short_names.locked(self.settings)) else al
+            p.old_name = short_names.old_name(m)
+            p.num = int(m.get("num") or 0)
             managed.append(p)
         self.profiles = managed
         self.alerts.only = {p.directory for p in managed}
@@ -1084,23 +1100,83 @@ class Controller(QObject):
         recs = list(self.settings["managed_profiles"] or [])
         n = len(recs) + 1
         name = name or f"Cent {n}"
+        # v1.0.40 short names: the new profile gets the smallest free number (C<N>); the requested name is kept as
+        # its record name + old_name (Undo / tooltip). The folder is still named after the requested name, as before.
+        try:
+            short_names.migrate(self.settings, log)
+        except Exception as e:
+            log(f"short names migrate: {e}")
+        recs = list(self.settings["managed_profiles"] or [])
+        sn = short_names.new_record_fields(self.settings, recs, name)
         pid = uuid.uuid4().hex[:6]
         slug = re.sub(r"[^A-Za-z0-9]+", "-", name).strip("-")[:32] or "Profile"
         root = config.browser_profiles_dir()
         data_dir = os.path.join(root, f"{slug}_{pid}")
         os.makedirs(data_dir, exist_ok=False)
         rec = {"id": pid, "name": name, "exe": exe, "data_dir": data_dir, "created": time.time()}
+        rec.update(sn)
         recs.append(rec)
         self.settings["managed_profiles"] = recs
         self.settings.save()
-        log(f"managed profile created {pid} '{name}' -> {data_dir}")
+        shown = short_names.display_name(self.settings, rec)
+        log(f"managed profile created {pid} '{shown}' (requested '{name}') -> {data_dir}")
         self.reload_profiles()
         if launch:
             self.open_in(self.profile("hbm:" + pid))
             QTimer.singleShot(2500, self.refresh_windows)
-        return {"kind": "managed", "tag": pid, "dir": data_dir, "browser": "Cent Browser", "name": name}
+        return {"kind": "managed", "tag": pid, "dir": data_dir, "browser": "Cent Browser", "name": shown}
+
+    def rename_blocked(self, p, name=None):
+        """v1.0.40: '' when Rename may run, else the reason (short names locked / name used by another profile)."""
+        if short_names.enabled(self.settings) and short_names.locked(self.settings):
+            return ("Names are locked to short names (" + short_names.prefix(self.settings) + "1, "
+                    + short_names.prefix(self.settings) + "2, ...). Turn off 'Lock short names' in Settings > Profiles to rename.")
+        if name and short_names.name_taken(self.settings, list(self.settings["managed_profiles"] or []),
+                                           dict(self.settings["aliases"] or {}), name, skip_dir=p.directory):
+            return f"'{name}' is already the name of another profile."
+        return ""
+
+    # ---------- v1.0.40 short names (Settings > Profiles) ----------
+    def next_short_name(self):
+        """v1.0.40: the name the next new profile gets ('' when short names are off)."""
+        if not short_names.enabled(self.settings):
+            return ""
+        return short_names.short(short_names.prefix(self.settings),
+                                 short_names.next_free(list(self.settings["managed_profiles"] or [])))
+
+    def short_names_info(self):
+        s = self.settings
+        return {"enabled": short_names.enabled(s), "prefix": short_names.prefix(s), "lock": short_names.locked(s),
+                "count": sum(1 for p in self.profiles if p.num)}
+
+    def _short_names_changed(self):
+        self.settings.save()
+        self.reload_profiles()             # same Profile objects -> every open card / tile / window shows it now
+
+    def set_short_prefix(self, text):
+        ok, msg = short_names.set_prefix(self.settings, text, log)
+        if ok:
+            self._short_names_changed()
+        return ok, msg
+
+    def set_short_lock(self, on):
+        short_names.set_lock(self.settings, on, log)
+        self._short_names_changed()
+
+    def restore_old_names(self):
+        n = short_names.restore(self.settings, log)
+        self._short_names_changed()
+        return n
+
+    def use_short_names(self):
+        short_names.reapply(self.settings, log)
+        self._short_names_changed()
 
     def rename(self, p, name):
+        why = self.rename_blocked(p, name)
+        if why:
+            log(f"rename {p.directory} refused: {why}")
+            return False
         al = dict(self.settings["aliases"] or {})
         if name:
             al[p.directory] = name
@@ -1115,6 +1191,7 @@ class Controller(QObject):
                 chrome.set_profile_name(q.data_dir, q.name)
             except Exception as e:
                 log(f"profile name {q.directory}: {e}")
+        return True
 
     # ---------- v1.0.16: Stop one profile / Delete profiles ----------
     def profile_state(self, p, snap=None):

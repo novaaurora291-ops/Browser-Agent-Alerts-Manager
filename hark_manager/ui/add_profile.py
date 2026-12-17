@@ -493,6 +493,12 @@ class AddProfileDialog(QDialog):
         multi, auto = self.multi(), self.auto()
         for w in (self.l_name, self.name):
             w.setVisible(not multi)
+        # v1.0.40 short names: a new profile gets the next free number; the field shows it (not editable)
+        nxt = self.ctl.next_short_name() if hasattr(self.ctl, "next_short_name") else ""
+        if nxt:
+            self.name.setText(nxt)
+            self.name.setReadOnly(True)
+            self.name.setToolTip(f"New profiles get the next free short name ({nxt}). Prefix / lock: Settings > Profiles.")
         self.cnt_box.setVisible(multi)
         self.par_box.setVisible(multi)
         for w in (self.l_email, self.email, self.l_pw, self.pw):
@@ -893,6 +899,13 @@ class AddProfileDialog(QDialog):
                 return QTimer.singleShot(100, self.next_profile)
             self.page.rebuild()
             p = self.ctl.profile("hbm:" + r["tag"])
+            if r.get("name") and r["name"] != job["name"]:     # v1.0.40: the short name it really got (C<N>)
+                job["name"] = r["name"]
+                try:
+                    row.name.setText(r["name"])
+                    row.name.setToolTip(r["name"] + (f" \u00b7 {job['email']}" if job.get("email") else ""))
+                except Exception:
+                    pass
             job["p"] = p
             row.p = p
             self.ctl.setup_state.begin(p.tag, name=job["name"], email=job["email"], mode=self.mode_str,
