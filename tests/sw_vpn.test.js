@@ -10,7 +10,7 @@
 // v1.0.36 VPN fallback (hide.me): which VPN holds the proxy (badge name), the real internet test (page + test tab,
 //   2 tries), vpnFallback (Browsec off, hide.me on, its popup tab with ?hbm_auto=1, state read from the tab title,
 //   tab closed, needs-install / failure answers) and vpnBack (hide.me off, Browsec on).
-// v1.0.39 FAST switch + kill switch: vpnSwitch against a model of Chrome's proxy precedence (KS1-KS9): no direct moment,
+// v1.0.40 switch (block rules only, Hark tabs closed, hide.me USA) + v1.0.39 kill switch: vpnSwitch against a model of Chrome's proxy precedence (KS1-KS9): no direct moment,
 //   rules + blackhole before Browsec off, need_release handshake, released only after a US exit is proven, blocked on fail.
 // v1.0.38 Refresh recovery: visible steps (Browsec's page in front for the reconnect, the test page active and kept,
 //   one tab per kind, rec_end closes them or keeps the failing one), Browsec switched OFF -> switched ON, exts listed.
@@ -339,7 +339,7 @@ const fresh = (o) => Object.assign({ proxy: PAC("us1.browsec.net"), store: {}, c
   const t3 = await W.recTab("https://hark.com/chat", "hark");
   try { await W.recCmd({ type: "rec_end", id: "r2", restore: false }); } catch (e) {}
   ok("v1.0.38 rec_end after a FAILED step keeps the failing step's tab on screen", !(r8.removed || []).includes(t3.id) && !r8.store.hbm_rec, [r8.removed]);
-  // ---------- v1.0.39 FAST switch + kill switch (vpnSwitch) against a model of Chrome's proxy precedence ----------
+  // ---------- v1.0.40 switch (vpnSwitch): block rules only, Hark tabs closed, hide.me USA ----------
   // Model (measured on Chromium 156, tests/killswitch_e2e.py): every extension's proxy set() is STORED; the effective one
   // is the newest-installed ENABLED extension that has a value; a disabled extension's value is dropped. The page/network
   // block rules (declarativeNetRequest) block page traffic; an allow rule lets ONE tab through. Every state change is put
@@ -348,11 +348,12 @@ const fresh = (o) => Object.assign({ proxy: PAC("us1.browsec.net"), store: {}, c
     const res = [];
     const BPACV = { mode: "pac_script", pacScript: { data: "const globalReturn=\"us\";function FindProxyForURL(){return 'HTTPS us1.browsec.net:443';}" } };
     const HMV = { mode: "fixed_servers", rules: { singleProxy: { scheme: "socks5", host: "107.150.41.226", port: 1080 } } };
+    const OLDBH = { mode: "pac_script", pacScript: { data: "function FindProxyForURL(url, host) { return 'PROXY 127.0.0.1:9'; }", mandatory: true } };
     function ksWorker(o) {
       const env = Object.assign({ rank: { bridge: 3, browsec: 1, hideme: 2 }, val: { bridge: null, browsec: BPACV, hideme: null },
-        en: { browsec: true, hideme: true }, hidemeInstalled: true, browsecNet: false, browsecCC: "US", hidemeWorks: true, hidemeCC: "US",
-        dnr: [], allow: [], tl: [], store: {}, tabs: [{ id: 7, url: "https://hark.com/chat/abc", status: "complete", active: true }], nextTab: 900,
-        webrtc: "default", injectsAllowed: [] }, o || {});
+        en: { browsec: true, hideme: true }, hidemeInstalled: true, hidemeType: "development", browsecNet: false, browsecCC: "US", hidemeWorks: true, hidemeCC: "US",
+        browsecStuck: 0, dnr: [], allow: [], tl: [], store: {}, tabs: [{ id: 7, windowId: 1, url: "https://hark.com/chat/abc", status: "complete", active: true }], nextTab: 900,
+        webrtc: "default", injectsAllowed: [], bridgeSets: 0 }, o || {});
       const ID = { browsec: "omghfjlpggmjjaagoclmmobgdodcjboh", hideme: "ohjocgmpmlfahafbipehkhbaacoemojp" };
       const owner = () => {
         let best = null;
@@ -374,21 +375,23 @@ const fresh = (o) => Object.assign({ proxy: PAC("us1.browsec.net"), store: {}, c
         if (k === "proxy") return { settings: {
           get: async () => { const w = owner(); const lvl = w === "bridge" ? "controlled_by_this_extension" : (w && env.rank[w] > env.rank.bridge) ? "controlled_by_other_extensions" : "controllable_by_this_extension";
                              return JSON.parse(JSON.stringify({ levelOfControl: lvl, value: w ? env.val[w] : { mode: "system" } })); },
-          set: async ({ value }) => { env.val.bridge = JSON.parse(JSON.stringify(value)); mark("bridge set " + (value.pacScript ? "blackhole" : value.mode)); },
+          set: async ({ value }) => { env.bridgeSets++; env.val.bridge = JSON.parse(JSON.stringify(value)); mark("bridge set " + (value.pacScript ? "blackhole" : value.mode)); },
           clear: async () => { env.val.bridge = null; mark("bridge clear"); }, onChange: { addListener() {} } } };
         if (k === "privacy") return { network: { webRTCIPHandlingPolicy: { set: async ({ value }) => { env.webrtc = value; }, get: async () => ({ value: env.webrtc, levelOfControl: "controlled_by_this_extension" }) } } };
         if (k === "declarativeNetRequest") return {
-          updateDynamicRules: async ({ removeRuleIds, addRules }) => { env.dnr = env.dnr.filter(r => !(removeRuleIds || []).includes(r.id)).concat(addRules || []); mark("dnr " + (env.dnr.length ? "on" : "off")); },
+          updateDynamicRules: async ({ removeRuleIds, addRules }) => { if (env.dnrRefuse && (addRules || []).length) throw new Error("refused");
+            env.dnr = env.dnr.filter(r => !(removeRuleIds || []).includes(r.id)).concat(addRules || []); mark("dnr " + (env.dnr.length ? "on" : "off")); },
           getDynamicRules: async () => JSON.parse(JSON.stringify(env.dnr)),
           updateSessionRules: async ({ removeRuleIds, addRules }) => { env.allow = env.allow.filter(r => !(removeRuleIds || []).includes(r.id)).concat(addRules || []); } };
         if (k === "storage") return { local: { get: async k2 => { const r = {}; [].concat(k2).forEach(x => { if (x in env.store) r[x] = JSON.parse(JSON.stringify(env.store[x])); }); return r; },
                                              set: async v => { Object.assign(env.store, JSON.parse(JSON.stringify(v))); }, remove: async k2 => { [].concat(k2).forEach(x => { delete env.store[x]; }); } } };
-        if (k === "runtime") return { id: "hbmbridge", getManifest: () => ({ version: "1.0.39" }), onMessage: { addListener() {} }, onStartup: { addListener() {} }, onInstalled: { addListener() {} }, reload() {} };
+        if (k === "runtime") return { id: "hbmbridge", getManifest: () => ({ version: "1.0.40" }), onMessage: { addListener() {} }, onStartup: { addListener() {} }, onInstalled: { addListener() {} }, reload() {} };
         if (k === "management") return {
-          getAll: async () => [{ id: ID.browsec, name: "Browsec VPN - Free VPN for Chrome", type: "extension", enabled: env.en.browsec, permissions: ["proxy"] }]
-            .concat(env.hidemeInstalled ? [{ id: ID.hideme, name: "hide.me Proxy", type: "extension", enabled: env.en.hideme, permissions: ["proxy"] }] : []),
+          getAll: async () => [{ id: ID.browsec, name: "Browsec VPN - Free VPN for Chrome", type: "extension", installType: "normal", enabled: env.en.browsec, permissions: ["proxy"] }]
+            .concat(env.hidemeInstalled ? [{ id: ID.hideme, name: "hide.me Proxy", type: "extension", installType: env.hidemeType, enabled: env.en.hideme, permissions: ["proxy"] }] : []),
           setEnabled: async (id, on) => {
             const k2 = id === ID.browsec ? "browsec" : "hideme";
+            if (k2 === "browsec" && !on && env.browsecStuck > 0) { env.browsecStuck--; mark("off browsec REFUSED"); return; }
             env.en[k2] = on;
             if (!on) env.val[k2] = null;                                   // a disabled extension's setting is dropped
             if (on && k2 === "browsec") env.val.browsec = JSON.parse(JSON.stringify(BPACV));   // Browsec restores its connection
@@ -396,19 +399,21 @@ const fresh = (o) => Object.assign({ proxy: PAC("us1.browsec.net"), store: {}, c
           } };
         if (k === "tabs") return {
           query: async q => JSON.parse(JSON.stringify(env.tabs.filter(t => !q || !q.url || /hark\.com/.test(t.url) || q.active))),
-          create: async p => { const tb = { id: env.nextTab++, url: p.url, status: "complete", title: "", active: !!p.active, step: 0 }; env.tabs.push(tb); return JSON.parse(JSON.stringify(tb)); },
+          create: async p => { const tb = { id: env.nextTab++, windowId: p.windowId || 1, url: p.url, status: "complete", title: "", active: !!p.active, step: 0 }; env.tabs.push(tb);
+                               if (/hark\.com\/chat/.test(p.url)) mark("hark tab open " + p.url); return JSON.parse(JSON.stringify(tb)); },
+          reload: async id => { mark("reload " + id); },
           get: async id => {
             const tb = env.tabs.find(x => x.id === id); if (!tb) throw new Error("no tab");
-            if (/hbm_auto=1/.test(tb.url)) {                                // hbm_auto.js in hide.me's popup (kill-switch mode)
+            if (/hbm_auto=1/.test(tb.url) && env.hidemeType === "development") {     // hbm_auto.js in OUR hide.me copy
               const w = owner();
-              if (w === "bridge" && env.rank.bridge > env.rank.hideme) { tb.title = "HBM:need_release:controlled_by_other_extensions"; env.sawRelease = true; }
+              if (w && w !== "hideme" && env.rank[w] > env.rank.hideme) { tb.title = "HBM:need_release:hide.me: another extension controls the proxy"; env.sawRelease = (env.sawRelease || 0) + 1; }
               else if (!env.hidemeWorks) tb.title = "HBM:fail:US unavailable: hide.me USA did not give internet";
               else { env.val.hideme = JSON.parse(JSON.stringify(HMV)); if (!env.hmMarked) { env.hmMarked = true; mark("hideme connect"); } tb.title = "HBM:connected:" + env.hidemeCC + "|USA via hark.com"; }
             }
             return JSON.parse(JSON.stringify(tb));
           },
-          update: async (id, p) => { const tb = env.tabs.find(x => x.id === id); if (tb && p.url) { tb.url = p.url; if (id === 7) mark("hark tab -> " + p.url); } return tb ? JSON.parse(JSON.stringify(tb)) : null; },
-          remove: async id => { env.tabs = env.tabs.filter(x => x.id !== id); } };
+          update: async (id, p) => { const tb = env.tabs.find(x => x.id === id); if (tb && p.url) { tb.url = p.url; } return tb ? JSON.parse(JSON.stringify(tb)) : null; },
+          remove: async id => { const tb = env.tabs.find(x => x.id === id); if (tb && /hark\.com\/chat/.test(tb.url)) mark("hark tab closed"); env.tabs = env.tabs.filter(x => x.id !== id); } };
         if (k === "windows") return { getLastFocused: async () => ({ id: 1, tabs: env.tabs }), update: async () => ({}) };
         if (k === "scripting") return { executeScript: async ({ target }) => {
           // the test page (ksTestTab): what a page load in that tab would do right now
@@ -418,7 +423,7 @@ const fresh = (o) => Object.assign({ proxy: PAC("us1.browsec.net"), store: {}, c
           if (env.dnr.length && !allowed) return [{ result: { net: false, country: "" } }];
           if (w === null) { env.directTest = true; return [{ result: { net: true, country: "PK" } }]; }   // DIRECT = real IP
           if (w === "bridge") return [{ result: { net: false, country: "" } }];
-          if (w === "browsec") return [{ result: env.browsecNet ? { net: true, country: env.browsecCC } : { net: false, country: "" } }];
+          if (w === "browsec") { env.pacTest = true; return [{ result: env.browsecNet ? { net: true, country: env.browsecCC } : { net: true, country: "PK" } }]; }  // a PAC can go DIRECT
           return [{ result: env.hidemeWorks ? { net: true, country: env.hidemeCC } : { net: false, country: "" } }];
         } };
         return {};
@@ -429,81 +434,73 @@ const fresh = (o) => Object.assign({ proxy: PAC("us1.browsec.net"), store: {}, c
       ctx.self = ctx; ctx.globalThis = ctx;
       vm.createContext(ctx);
       vm.runInContext(src, ctx);
+      // the real Date.now() runs on: shorten the 20 s "page did not answer" wait for the store-copy cases
       return { W: ctx, env, mark };
     }
     const idx = (tl, rx) => tl.findIndex(x => rx.test(x.what));
     const leak = tl => tl.filter(x => x.pages === "direct");
-    // S1 Browsec no internet, the bridge outranks BOTH VPNs (it is reloaded/loaded last): hide.me needs the release
-    let k = ksWorker({});
+    const harkOpen = env => env.tabs.some(x => /hark\.com\/chat\/abc/.test(x.url));
+    // S1 the user's case after the update: a 1.0.39 blackhole of the bridge is still set and the bridge outranks hide.me
+    let k = ksWorker({ val: { bridge: JSON.parse(JSON.stringify(OLDBH)), browsec: BPACV, hideme: null } });
     await new Promise(r => setTimeout(r, 20));            // ksBoot
+    res.push(["KS0 bridge start (1.0.40): the old 1.0.39 blackhole of the bridge is CLEARED (it outranked hide.me)", k.env.val.bridge === null, k.env.val]);
     k.env.tl = [];
-    let r = await k.W.vpnSwitch({ order: ["hideme", "browsec"], why: "no internet" });
-    const tl = k.env.tl;
-    res.push(["KS1 fast path: ONE job, hide.me USA proven -> ok, holder hide.me, exit US (no Browsec off/on retry loop)",
+    let r = await k.W.vpnSwitch({ order: ["hideme"], why: "no internet" });
+    let tl = k.env.tl;
+    res.push(["KS1 user's flow: ONE job -> hide.me USA proven -> ok, holder hide.me, exit US; Browsec never tried",
               r.ok && r.holder === "hide.me" && r.country === "US" && r.via === "hideme" && !tl.some(x => /on browsec/.test(x.what)), [r.err, tl.map(x => x.what)]]);
-    res.push(["KS1 no-leak: block rules ON and blackhole set BEFORE Browsec is switched off",
-              idx(tl, /^dnr on/) >= 0 && idx(tl, /bridge set blackhole/) >= 0 && idx(tl, /^dnr on/) < idx(tl, /off browsec/) && idx(tl, /bridge set blackhole/) < idx(tl, /off browsec/), tl.map(x => x.what)]);
-    res.push(["KS1 no-leak: the profile's pages are NEVER direct at any moment of the switch (timeline)", leak(tl).length === 0, tl]);
-    res.push(["KS1 bridge outranks hide.me -> HBM:need_release -> ONLY the proxy layer released while the block rules stay on",
-              k.env.sawRelease && r.steps.some(s => /released for hide\.me/.test(s)) && tl[idx(tl, /bridge clear/)].pages === "blocked", r.steps]);
-    res.push(["KS1 block rules removed only AFTER hide.me holds the proxy and the test page showed exit US",
-              idx(tl, /dnr off/) > idx(tl, /hideme connect/) && r.steps.findIndex(s => /test page through hide\.me: loads, exit US/.test(s)) < r.steps.findIndex(s => /kill switch OFF/.test(s)), r.steps]);
-    res.push(["KS1 the test page was the ONLY tab let through (allow rule for its tab id), never a direct load", k.env.injectsAllowed.length >= 1 && k.env.injectsAllowed.every(Boolean) && !k.env.directTest, k.env.injectsAllowed]);
-    res.push(["KS1 Hark tab paused (about:blank) during the switch and reopened at its URL after",
-              idx(tl, /hark tab -> about:blank/) < idx(tl, /off browsec/) && /hark\.com\/chat\/abc/.test((tl[tl.length - 1] && k.env.tabs.find(x => x.id === 7).url) || "") && idx(tl, /hark tab -> https/) > idx(tl, /dnr off/), tl.map(x => x.what)]);
-    res.push(["KS1 WebRTC locked to disable_non_proxied_udp; every step time-stamped (UTC + seconds)", k.env.webrtc === "disable_non_proxied_udp" && r.steps.every(s => /^\d\d:\d\d:\d\d\.\d{3}Z \+\d+\.\ds /.test(s)), r.steps.slice(0, 3)]);
-    res.push(["KS1 kill switch state cleared (storage), effective proxy = hide.me", !k.env.store.hbm_ks && k.env.val.bridge === null && k.env.en.browsec === false, [k.env.store, k.env.val]]);
-    // S2 hide.me outranks the bridge: no release needed, the blackhole stays UNDER hide.me until cleared
-    k = ksWorker({ rank: { bridge: 2, browsec: 1, hideme: 3 } });
-    r = await k.W.vpnSwitch({ order: ["hideme", "browsec"] });
-    res.push(["KS2 hide.me newer than the bridge: no need_release, ok, never direct", r.ok && !k.env.sawRelease && leak(k.env.tl).length === 0, [r.err, k.env.tl.map(x => x.what + ":" + x.pages)]]);
-    // S3 Browsec newer than the bridge: the blackhole is stored under Browsec and takes over the moment Browsec goes off
-    k = ksWorker({ rank: { bridge: 2, browsec: 3, hideme: 1 } });
-    r = await k.W.vpnSwitch({ order: ["hideme", "browsec"] });
-    const t3 = k.env.tl, off3 = idx(t3, /off browsec/);
-    res.push(["KS3 Browsec newer than the bridge: blackhole STORED before Browsec off and effective right after it (owner bridge), never direct",
-              r.ok && off3 >= 0 && t3[off3].owner === "bridge" && leak(t3).length === 0, t3.map(x => x.what + ":" + x.owner)]);
-    // S4 hide.me USA fails and Browsec still has no internet -> traffic stays BLOCKED
-    k = ksWorker({ hidemeWorks: false, browsecNet: false });
-    r = await k.W.vpnSwitch({ order: ["hideme", "browsec"] });
+    res.push(["KS1 the bridge NEVER sets a proxy (no blackhole): hide.me is never told 'another extension controls'",
+              k.env.bridgeSets === 0 && !k.env.sawRelease, [k.env.bridgeSets, k.env.sawRelease]]);
+    res.push(["KS1 order: 1 block rules ON -> 2 Hark tab CLOSED -> 4 Browsec off -> 5 hide.me connect -> 6 test US -> rules off -> Hark tab reopened",
+              idx(tl, /^dnr on/) >= 0 && idx(tl, /^dnr on/) < idx(tl, /hark tab closed/) && idx(tl, /hark tab closed/) < idx(tl, /off browsec/)
+              && idx(tl, /off browsec/) < idx(tl, /hideme connect/) && idx(tl, /hideme connect/) < idx(tl, /dnr off/) && idx(tl, /dnr off/) < idx(tl, /hark tab open/), tl.map(x => x.what)]);
+    res.push(["KS1 no-leak: the profile's pages are NEVER direct at any moment (timeline)", leak(tl).length === 0, tl]);
+    res.push(["KS1 the test page was the ONLY tab let through (allow rule), through hide.me's fixed proxy, never direct", k.env.injectsAllowed.length >= 1 && k.env.injectsAllowed.every(Boolean) && !k.env.directTest, k.env.injectsAllowed]);
+    res.push(["KS1 Hark tab reopened at its URL; state cleared; effective proxy = hide.me; WebRTC locked; steps time-stamped",
+              harkOpen(k.env) && !k.env.store.hbm_ks && k.env.val.bridge === null && !k.env.en.browsec && k.env.webrtc === "disable_non_proxied_udp"
+              && r.steps.every(s => /^\d\d:\d\d:\d\d\.\d{3}Z \+\d+\.\ds /.test(s)), [k.env.tabs, k.env.store, r.steps.slice(0, 3)]]);
+    // S2 hide.me's popup says "another extension controls" (Browsec refused to switch off once): freed + Try again
+    k = ksWorker({ browsecStuck: 1, rank: { bridge: 3, browsec: 4, hideme: 2 } });
+    r = await k.W.vpnSwitch({ order: ["hideme"] });
+    res.push(["KS2 hide.me says 'another extension controls the proxy' -> bridge frees it (Browsec off again) -> Try again -> ok, never direct",
+              r.ok && k.env.sawRelease >= 1 && r.steps.some(s => /proxy freed for hide\.me/.test(s)) && r.steps.some(s => /popup need_release/.test(s)) && leak(k.env.tl).length === 0, [r.err, r.steps]]);
+    // S3 hide.me is the Chrome Web Store copy (the user's case): need_install with the block ON (tabs closed), Browsec untouched
+    k = ksWorker({ hidemeType: "normal" });
+    r = await k.W.vpnSwitch({ order: ["hideme"] });
+    res.push(["KS3 Web Store hide.me -> need_install (Manager loads its copy: restart); traffic already BLOCKED + Hark tab closed; never direct",
+              r.need_install && !r.ok && k.env.dnr.length === 2 && !harkOpen(k.env) && k.env.store.hbm_ks && k.env.store.hbm_ks.on && leak(k.env.tl).length === 0, [r, k.env.tl.map(x => x.what)]]);
+    k.env.hidemeType = "development";                     // after the restart the Manager's copy is loaded
+    r = await k.W.vpnSwitch({ order: ["hideme"], no_install: true });
+    res.push(["KS3 after the restart (Manager's copy): ok, Hark tab back once, never direct", r.ok && k.env.tabs.filter(x => /hark\.com\/chat\/abc/.test(x.url)).length === 1 && leak(k.env.tl).length === 0, [r.err]]);
+    // S4 hide.me fails -> blocked
+    k = ksWorker({ hidemeWorks: false });
+    r = await k.W.vpnSwitch({ order: ["hideme"] });
     let vs = await k.W.vpnState(false);
-    res.push(["KS4 hide.me fails + Browsec fails -> ok:false blocked:true; block rules still ON, blackhole effective, Browsec + hide.me off, Hark tab still blank",
-              !r.ok && r.blocked && k.env.dnr.length === 2 && k.env.val.bridge && k.env.val.bridge.pacScript && !k.env.en.browsec && !k.env.en.hideme
-              && k.env.tabs.find(x => x.id === 7).url === "about:blank", [r, k.env.en]]);
-    res.push(["KS4 ...never direct, Browsec was tried only behind the kill switch, then switched off again", leak(k.env.tl).length === 0 && idx(k.env.tl, /on browsec/) > 0 && idx(k.env.tl, /off browsec/) < idx(k.env.tl, /on browsec/), k.env.tl.map(x => x.what + ":" + x.pages)]);
-    res.push(["KS4 vpnState -> 'blocked' (badge 'VPN failed · traffic blocked'), no IP lookup", vs.state === "blocked" && vs.ks && vs.ks.dnr && /hide\.me USA/.test(vs.why), vs]);
-    k.env.dnr = []; k.env.val.bridge = null; k.env.webrtc = "default";   // as if lost
+    res.push(["KS4 hide.me fails -> ok:false blocked:true, short 'hide.me didn't connect'; rules ON, bridge holds NO proxy, Browsec + hide.me off, Hark tab closed",
+              !r.ok && r.blocked && r.short === "hide.me didn't connect" && k.env.dnr.length === 2 && k.env.val.bridge === null && !k.env.en.browsec && !k.env.en.hideme && !harkOpen(k.env), [r, k.env.en]]);
+    res.push(["KS4 ...never direct (block rules hold the pages while no VPN is on)", leak(k.env.tl).length === 0, k.env.tl.map(x => x.what + ":" + x.pages)]);
+    res.push(["KS4 vpnState -> 'blocked' with the short reason", vs.state === "blocked" && vs.ks && vs.ks.dnr && /hide\.me didn't connect/.test(vs.why), vs]);
+    k.env.dnr = []; k.env.webrtc = "default";             // as if lost
     await k.W.ksBoot();
-    res.push(["KS4 bridge restart while blocked -> kill switch re-asserted (rules + blackhole + WebRTC)",
-              k.env.dnr.length === 2 && !!(k.env.val.bridge && k.env.val.bridge.pacScript) && k.env.webrtc === "disable_non_proxied_udp", [k.env.dnr.length, k.env.val.bridge]]);
-    // S5 hide.me fails, Browsec works on US -> Browsec, released
-    k = ksWorker({ hidemeWorks: false, browsecNet: true, browsecCC: "US" });
-    r = await k.W.vpnSwitch({ order: ["hideme", "browsec"] });
-    res.push(["KS5 hide.me fails, Browsec passes US + internet behind the kill switch -> ok via Browsec, released, never direct",
-              r.ok && r.via === "browsec" && !k.env.dnr.length && k.env.en.browsec && !k.env.en.hideme && leak(k.env.tl).length === 0, [r.err, k.env.tl.map(x => x.what + ":" + x.pages)]]);
-    // S6 hide.me exits NL, Browsec works but NL too -> blocked (US lock), never accepted
-    k = ksWorker({ hidemeCC: "NL", browsecNet: true, browsecCC: "NL" });
-    r = await k.W.vpnSwitch({ order: ["hideme", "browsec"] });
-    res.push(["KS6 hide.me exit NL + Browsec exit NL -> NOT accepted: blocked (US lock), never direct", !r.ok && r.blocked && leak(k.env.tl).length === 0, [r.err]]);
-    // S7 hide.me not installed -> need_install BEFORE anything is touched
-    k = ksWorker({ hidemeInstalled: false });
-    r = await k.W.vpnSwitch({ order: ["hideme", "browsec"] });
-    res.push(["KS7 hide.me not loaded -> need_install, nothing touched (no rules, no blackhole, Browsec on, Hark tab kept)",
-              r.need_install && !k.env.dnr.length && !k.env.val.bridge && k.env.en.browsec && k.env.tabs.find(x => x.id === 7).url.startsWith("https://"), [r, k.env.tl]]);
-    // S8 Auto fallback OFF: order ["browsec"] -> hide.me never switched on
-    k = ksWorker({ browsecNet: true, en: { browsec: false, hideme: false }, val: { bridge: null, browsec: null, hideme: null } });
+    res.push(["KS4 bridge restart while blocked -> block rules + WebRTC re-asserted, still no proxy of the bridge",
+              k.env.dnr.length === 2 && k.env.val.bridge === null && k.env.webrtc === "disable_non_proxied_udp", [k.env.dnr.length, k.env.val.bridge]]);
+    // S5 hide.me exits NL -> blocked (US lock)
+    k = ksWorker({ hidemeCC: "NL" });
+    r = await k.W.vpnSwitch({ order: ["hideme"] });
+    res.push(["KS5 hide.me exit NL -> NOT accepted: blocked (US lock), never direct", !r.ok && r.blocked && leak(k.env.tl).length === 0 && /not US/.test(r.err), [r.err]]);
+    // S6 order ["browsec"] (Auto fallback OFF, Browsec switched off): Browsec on, NO test page through its PAC (could go direct)
+    k = ksWorker({ en: { browsec: false, hideme: false }, val: { bridge: null, browsec: null, hideme: null } });
     r = await k.W.vpnSwitch({ order: ["browsec"] });
-    res.push(["KS8 order ['browsec'] (Auto fallback OFF / Browsec switched off): Browsec on behind the kill switch, hide.me never on",
-              r.ok && r.via === "browsec" && !k.env.tl.some(x => /on hideme/.test(x.what)), [r.err, k.env.tl.map(x => x.what)]]);
-    // S9 the block rules cannot be set AND the blackhole is refused -> nothing switched
+    res.push(["KS6 order ['browsec']: Browsec on, hide.me never on, NO page test through Browsec's PAC (the v1.0.39 'exit PK' leak path)",
+              r.ok && r.via === "browsec" && !k.env.tl.some(x => /on hideme/.test(x.what)) && !k.env.pacTest && !k.env.directTest, [r.err, k.env.tl.map(x => x.what)]]);
+    // S7 the block rules cannot be set -> nothing switched, Hark tab back
+    k = ksWorker({ dnrRefuse: true });
+    r = await k.W.vpnSwitch({ order: ["hideme"] });
+    res.push(["KS7 block rules refused -> ks_failed, Browsec NOT switched off, Hark tab never closed", !r.ok && r.ks_failed && k.env.en.browsec && harkOpen(k.env) && !k.env.tl.some(x => /hark tab closed/.test(x.what)), [r, k.env.en]]);
+    // S8 a window with only Hark tabs keeps an empty tab (the window / Cent never closes)
     k = ksWorker({});
-    const savedDnr = k.W.ksDnrOn, savedPx = k.W.ksProxyOn;
-    k.W.ksDnrOn = async () => ({ ok: false, err: "refused" });
-    k.W.ksProxyOn = async () => ({ stored: false, effective: false, lvl: "not_controllable", err: "refused" });
-    r = await k.W.vpnSwitch({ order: ["hideme", "browsec"] });
-    res.push(["KS9 kill switch unavailable (rules + proxy refused) -> ks_failed, Browsec NOT switched off, Hark tab restored",
-              !r.ok && r.ks_failed && k.env.en.browsec && k.env.tabs.find(x => x.id === 7).url.startsWith("https://"), [r, k.env.en]]);
-    k.W.ksDnrOn = savedDnr; k.W.ksProxyOn = savedPx;
+    r = await k.W.vpnSwitch({ order: ["hideme"], timeout_ms: 2000 });
+    res.push(["KS8 closing the only (Hark) tab first opens an empty tab in that window", r.ok && k.env.tabs.some(x => x.url === "about:blank"), k.env.tabs.map(x => x.url)]);
     return res;
   })();
   for (const [n, c, e] of KS) ok(n, c, e);

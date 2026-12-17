@@ -1298,11 +1298,11 @@ class ProfilesPage(QWidget):
             for d, r in ar.runs.items():
                 o = r.overall()
                 if o == "FAILED":
-                    self.recovery_note[d] = ("fail", "Refresh: " + r.status_text().split(" (")[0], r.status_text())
+                    self.recovery_note[d] = ("fail", "Refresh: " + r.status_text(), r.status_full())
                 elif o == "WARN":
-                    self.recovery_note[d] = ("info", "Refresh: needs you", r.status_text())
+                    self.recovery_note[d] = ("info", "Refresh: needs you", r.status_full())
                 elif o == "FIXED":
-                    self.recovery_note[d] = ("ok", "Refresh: fixed", r.status_text())
+                    self.recovery_note[d] = ("ok", "Refresh: fixed", r.status_full())
         self._start_fresh()
 
     def on_recovery(self, d):

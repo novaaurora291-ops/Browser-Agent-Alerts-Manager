@@ -18,7 +18,7 @@ ROOT = sys.argv[1] if len(sys.argv) > 1 else os.path.dirname(os.path.dirname(os.
 CENT = os.environ.get("HBM_TEST_CENT") or r"C:\Users\PC LINK\AppData\Local\CentBrowser\Application\chrome.exe"
 BASE = os.environ.get("HBM_E2E_DIR") or r"D:\hbm39_test\e2e_auth"
 PX, CTRL, MGR, DBG = 48190, 48196, 48198, 48199     # v1.0.37 run: 4819x (1.0.36: 4816x, 1.0.35: 4815x)
-assert ("hbm36_test" in BASE or "hbm37_test" in BASE or "hbm38_test" in BASE or "hbm39_test" in BASE or "hbm40_test" in BASE) or os.environ.get("HBM_E2E_DIR"), "isolated test dir only"
+assert ("hbm36_test" in BASE or "hbm37_test" in BASE or "hbm38_test" in BASE or "hbm39_test" in BASE or "hbm40_test" in BASE or "hbm41_test" in BASE) or os.environ.get("HBM_E2E_DIR"), "isolated test dir only"
 R = []
 def check(name, ok, info=""):
     R.append(bool(ok)); print(("PASS " if ok else "FAIL ") + name + ("" if ok else f"  -> {info!r}"[:600]) + ("" if not ok or not info else f"  [{str(info)[:200]}]"), flush=True)

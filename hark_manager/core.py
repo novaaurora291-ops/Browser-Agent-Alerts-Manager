@@ -2,7 +2,7 @@
 import threading
 import os
 import time
-EXT_VERSION = "1.0.39"   # must equal extension/manifest.json "version"
+EXT_VERSION = "1.0.40"   # must equal extension/manifest.json "version"
 # v1.0.34: the bridge's reason for an unverified VPN look -> the short text on the badge
 VPN_WHY = {"ip check failed": "Proxy not answering", "proxy api": "Proxy API error", "error": "Check failed",
            "old bridge script": "Extension updating", "no page check": "No Hark tab to check"}

@@ -52,7 +52,7 @@ sys.path.insert(0, ROOT)
 CENT = os.environ.get("HBM_TEST_CENT") or r"C:\Users\PC LINK\AppData\Local\CentBrowser\Application\chrome.exe"
 BASE = os.environ.get("HBM_E2E_DIR") or r"D:\hbm38_test\e2e"
 PX, CTRL, MGR, DBG, PX2, CTRL2 = 48181, 48182, 48183, 48184, 48185, 48187
-assert "hbm38_test" in BASE or "hbm39_test" in BASE or "hbm40_test" in BASE or os.environ.get("HBM_E2E_DIR"), "isolated test dir only"
+assert "hbm38_test" in BASE or "hbm39_test" in BASE or "hbm40_test" in BASE or "hbm41_test" in BASE or os.environ.get("HBM_E2E_DIR"), "isolated test dir only"
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from hark_manager import config, vpn_fallback as vf   # noqa: E402
 R, NR = [], []
@@ -309,7 +309,7 @@ class LiveCtl:
                 # v1.0.39: the bridge's ONE fast job with the kill switch; the simulated exit country per VPN goes in
                 # through the test-only hook (the local test proxies exit through this PC's own line)
                 geo = {"browsec": "" if self.cc["geo_fail"] else self.cc["browsec"], "hideme": "US"}
-                arg = {"order": c.get("order") or ["hideme", "browsec"], "why": c.get("why") or "", "timeout_ms": 90000}
+                arg = {"order": c.get("order") or ["hideme"], "why": c.get("why") or "", "timeout_ms": 90000}
                 if c.get("no_install"):
                     arg["no_install"] = True
                 res = ev(self.bid, "(self.HBM_TEST_GEO = " + json.dumps(geo) + ", vpnSwitch(" + json.dumps(arg) + "))")
@@ -394,26 +394,28 @@ def live_refresh(run, bridge, browsec, key, lab=None):
         v = ctl.vpn(ctl.p); ex = exts(ctl.bid)
         print("   M2 ran:", ctl.ran, round(time.time() - t0, 1), "s", flush=True)
         st2 = " | ".join((ctl.sw_res[-1][1].get("steps") or []) if ctl.sw_res else [])
-        check("M2 click on hide.me, Browsec still no internet -> ONE vpn_switch: Browsec first (fails its US + internet test) -> hide.me USA proven",
-              ok and core_ran(ctl.ran) == [("vpn_switch", True)] and ctl.sw_res[-1][0] == ["browsec", "hideme"] and "Browsec failed" in st2 and "DONE: hide.me" in st2, [ctl.ran, st2])
+        check("M2 click on hide.me, Browsec still no internet -> ONE vpn_switch ['hideme'] (v1.0.40: Browsec not tried) -> hide.me USA proven",
+              ok and core_ran(ctl.ran) == [("vpn_switch", True)] and ctl.sw_res[-1][0] == ["hideme"] and "on Browsec" not in st2 and "DONE: hide.me" in st2, [ctl.ran, st2])
         lk = lab.leaks(t0, time.time()) if lab else []
-        check("M2 LEAK CHECK: zero direct requests while hide.me -> Browsec -> hide.me", not lk, lk[:5])
+        check("M2 LEAK CHECK: zero direct requests while hide.me reconnects", not lk, lk[:5])
         check("M2 ...badge on hide.me again; hide.me enabled, Browsec off; still in the launch list",
               v[0] == "on" and v[1].endswith("(hide.me)") and any(x["id"] == vf.HIDEME_ID and x["en"] for x in ex)
               and not any("Browsec" in x["name"] and x["en"] for x in ex) and ctl.vpnfb.rec(ctl.p).get("active"), [v, ex])
-        # M3: Browsec works again -> stays on Browsec
+        # M3 (v1.0.40): Browsec works again, but on hide.me a click connects hide.me USA again (Browsec is not tried)
         mode("normal")
         ctl.ran.clear(); t0 = time.time()
         btn.click()
         ok = drive(app, ctl, btn, 200)
         v = ctl.vpn(ctl.p); ex = exts(ctl.bid)
         print("   M3 ran:", ctl.ran, round(time.time() - t0, 1), "s", flush=True)
-        check("M3 click on hide.me while Browsec works -> ONE vpn_switch, Browsec proven first, NO hide.me again",
-              ok and core_ran(ctl.ran) == [("vpn_switch", True)] and (ctl.sw_res[-1][1] or {}).get("via") == "browsec", [ctl.ran, ctl.sw_res[-1][1] if ctl.sw_res else None])
-        check("M3 ...stays on Browsec: badge 'VPN on' (Browsec), Browsec enabled, hide.me off, launch list = bridge only",
-              v[0] == "on" and "hide.me" not in v[1] and "Browsec" in (ctl.vpn_raw(ctl.p).get("ext") or "")
-              and any("Browsec" in x["name"] and x["en"] for x in ex) and not any(x["id"] == vf.HIDEME_ID and x["en"] for x in ex)
-              and not ctl.vpnfb.rec(ctl.p).get("active") and ctl.vpnfb.launch_dirs(ctl.p, bridge) == bridge, [v, ex, ctl.vpnfb.rec(ctl.p)])
+        check("M3 click on hide.me (Browsec would work) -> ONE vpn_switch ['hideme'] -> stays on hide.me USA, Browsec off",
+              ok and core_ran(ctl.ran) == [("vpn_switch", True)] and (ctl.sw_res[-1][1] or {}).get("via") == "hideme" and v[1].endswith("(hide.me)")
+              and not any("Browsec" in x["name"] and x["en"] for x in ex), [ctl.ran, v, ex])
+        # back to Browsec by hand (the old 'Back to Browsec' bridge command) for M4 / M5
+        ev(ctl.bid, "vpnBack()")
+        ctl.vpnfb.save_rec(ctl.p, active=False)
+        ctl.vpnfb.fb[ctl.p.directory] = {"phase": "idle"}
+        ctl.look()
         # M4: Browsec works -> a click only checks
         ctl.ran.clear()
         btn.click()
@@ -448,7 +450,7 @@ def live_refresh(run, bridge, browsec, key, lab=None):
         print("   M6 switch steps:", st6, flush=True)
         check("M6 click -> ONE quick test (internet OK but not US) -> NO Browsec reconnect -> vpn_switch (hide.me USA first) -> proven",
               ok and [x[0] for x in core_ran(ctl.ran)] == ["vpn_check", "vpn_nettest", "vpn_switch"] and core_ran(ctl.ran)[-1] == ("vpn_switch", True)
-              and ctl.sw_res and ctl.sw_res[-1][0] == ["hideme", "browsec"], [ctl.ran, [a for a, _r in ctl.sw_res]])
+              and ctl.sw_res and ctl.sw_res[-1][0] == ["hideme"], [ctl.ran, [a for a, _r in ctl.sw_res]])
         check("M6 hbm_auto selected USA only (never Netherlands), badge 'VPN on · US (hide.me)'",
               "connect usa" in st6 and "netherlands" not in st6.lower().replace("asked nl", "") and v == ("on", "US (hide.me)") and badge.text() == "VPN on · US (hide.me)", [st6, v, badge.text()])
         check("M6 country decisions in the recovery log", any("NOT United States" in x for x in ctl.rlog) and any("United States (locked" in x for x in ctl.rlog), ctl.rlog[-8:])

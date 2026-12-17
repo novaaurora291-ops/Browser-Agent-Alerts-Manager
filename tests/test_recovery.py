@@ -458,8 +458,9 @@ run = c.recover(a, "master", True)
 check("T6 bridge dead, reload / re-pair / restart do not help -> FAILED at step 1, steps 2-5 never run",
       rows(run) == [("bridge", "FAILED"), ("hark", ""), ("vpn", ""), ("status", ""), ("refresh", "")] and run.failed == "bridge"
       and ("restart", "a") in c.calls and "hark_check" not in types(c), [rows(run), c.calls, types(c)])
-check("T6 the VPN badge names the failed step; the status text too",
-      c.vpn(a) == ("fbfail", "Step 1 failed: Bridge") and run.status_text().startswith("Step 1 failed: Checking bridge"), [c.vpn(a), run.status_text()])
+check("T6 the VPN badge names the failed step; the status text is ONE short line (v1.0.40), the full text in status_full / the log",
+      c.vpn(a) == ("fbfail", "Step 1 failed: Bridge") and run.status_text() == "Bridge failed" and run.status_full().startswith("Step 1 failed: Checking bridge")
+      and run.line(0) == "1/5 Bridge failed", [c.vpn(a), run.status_text(), run.status_full(), run.line(0)])
 check("T6 no rec_end (the bridge never came back to take it)", "rec_end" not in types(c), types(c))
 
 # ---- T7 old bridge script -> reloaded ----
@@ -483,7 +484,7 @@ check("T9 no internet: Hark WAIT -> VPN FIXED by the FAST switch (NO Browsec rec
       rows(run) == [("bridge", "OK"), ("hark", "FIXED"), ("vpn", "FIXED"), ("status", "OK"), ("refresh", "OK")]
       and t.count("hark_check") == 2 and "vpn_reconnect" not in t and t.count("vpn_switch") == 1 and t.count("vpn_nettest") == 1
       and t.index("vpn_switch") < len(t) - 1 - t[::-1].index("hark_check"), [rows(run), t])
-check("T9 the switch ran visibly, hide.me USA first", any(x[1] == "vpn_switch" and x[2] for x in c.ran) and c.sw_asked == [(["hideme", "browsec"], "US")], (c.ran, c.sw_asked))
+check("T9 the switch ran visibly, hide.me USA first", any(x[1] == "vpn_switch" and x[2] for x in c.ran) and c.sw_asked == [(["hideme"], "US")], (c.ran, c.sw_asked))
 
 # ---- T10 VPN no internet -> one quick test -> hide.me USA proven ----
 c = make(a=World(proxy_ok=False, reconnect_fixes=False))
@@ -501,8 +502,9 @@ check("T10 kill switch order: ON before Browsec off, blackhole before Browsec of
 c = make(a=World(connected=False))
 a = c.p("a")
 run = c.recover(a, "master", True)
-check("T11 VPN off / not connected (internet works) -> ONE switch, Browsec first (US + internet proven): VPN FIXED, on · US",
-      run.row("vpn")["state"] == "FIXED" and c.sw_asked and c.sw_asked[0][0] == ["browsec", "hideme"] and c.vpn(a) == ("on", "US"), [rows(run), types(c), c.vpn(a), c.sw_asked])
+check("T11 VPN off / not connected (internet works) -> ONE switch to hide.me USA (v1.0.40: no Browsec first): VPN FIXED, on · US (hide.me); short line 'VPN on · US (hide.me)'",
+      run.row("vpn")["state"] == "FIXED" and c.sw_asked and c.sw_asked[0][0] == ["hideme"] and c.vpn(a) == ("on", "US (hide.me)")
+      and run.short_of(2) == "VPN on · US (hide.me)", [rows(run), types(c), c.vpn(a), c.sw_asked, run.short_of(2)])
 
 # ---- T12 Browsec not installed, hide.me available -> store page + hide.me ----
 c = make(a=World(browsec=False, connected=False))
@@ -608,8 +610,8 @@ a = c.p("a")
 c.vpnfb.save_rec(a, active=True)
 run = c.recover(a, "vpn", True)
 t = types(c)
-check("T24 hide.me on NL (left by an older version) -> VPN icon: ONE switch, Browsec first (US) -> works -> stays on Browsec US: FIXED",
-      run.row("vpn")["state"] in ("FIXED", "OK") and c.sw_asked and c.sw_asked[0][0] == ["browsec", "hideme"] and c.vpn(a) == ("on", "US"), [rows(run), t, c.vpn(a)])
+check("T24 hide.me exits NL -> VPN icon: ONE switch, hide.me USA only (v1.0.40) -> still NL = never accepted: FAILED, traffic blocked",
+      run.failed == "vpn" and c.sw_asked and c.sw_asked[0][0] == ["hideme"] and c.vpn(a)[0] == "blocked", [rows(run), t, c.vpn(a)])
 
 c = make(a=World())
 a = c.p("a")
@@ -628,8 +630,12 @@ c = make(a=World(proxy_ok=False, hideme_ok=False, reconnect_fixes=True))
 a = c.p("a")
 run = c.recover(a, "master", True)
 w = c.w(a)
-check("T26 hide.me USA fails, Browsec passes the US + internet test after it (fresh session) -> Browsec kept: VPN FIXED, kill switch released after the proof",
-      run.row("vpn")["state"] == "FIXED" and c.vpn(a) == ("on", "US") and w.ks.index("fail hide.me USA") < w.ks.index("browsec_on") < w.ks.index("us_proven") < w.ks.index("ks_off"), [rows(run), w.ks, c.vpn(a)])
+check("T26 hide.me USA fails -> no Browsec fallback (v1.0.40, the user's simple flow) -> FAILED, blocked, never released; ONE short line 'VPN failed: hide.me didn't connect'",
+      run.failed == "vpn" and c.vpn(a)[0] == "blocked" and "browsec_on" not in w.ks and "ks_off" not in w.ks
+      and run.status_text() == "VPN failed: hide.me didn't connect" and run.line(2) == "3/5 VPN failed: hide.me didn't connect"
+      and "traffic blocked" in run.status_full(), [rows(run), w.ks, c.vpn(a), run.status_text(), run.line(2)])
+check("T26 every short step line is one short line (<= 48 chars), the details stay in the log",
+      all(len(x) <= 48 for x in run.lines()) and "[killswitch]" in logtext(a), run.lines())
 
 c = make(a=World(proxy_ok=False, hideme_ok=False, reconnect_fixes=False))
 a = c.p("a")

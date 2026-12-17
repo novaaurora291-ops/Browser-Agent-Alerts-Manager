@@ -30,7 +30,7 @@ import json, os, re, shutil, subprocess, sys, time, urllib.request, traceback
 
 ROOT = sys.argv[1] if len(sys.argv) > 1 else os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT = os.environ.get("HBM_REC_E2E") or r"D:\hbm40_test\e2e_rec"
-assert "hbm39_test" in OUT or "hbm40_test" in OUT, "isolated test dir only"
+assert "hbm39_test" in OUT or "hbm40_test" in OUT or "hbm41_test" in OUT, "isolated test dir only"
 RUN = os.path.join(OUT, time.strftime("run_%H%M%S"))
 os.makedirs(RUN)
 SHOTS = os.path.join(os.path.dirname(OUT), "shots")
@@ -372,7 +372,7 @@ try:
     # ("2/5 Checking Hark ... loading the Hark tab" written before the bridge's "hide.me popup tab open").
     lt_s2 = logtext(A)
     lt_s2 = lt_s2[lt_s2.rfind("=== Refresh (master)"):]
-    i_h, i_p = lt_s2.find("Checking Hark"), lt_s2.find("hide.me popup tab open")
+    i_h, i_p = lt_s2.find("Checking Hark"), lt_s2.find("5 hide.me: connecting USA")
     hark_first = seq[:1] == ["hark"] or (0 <= i_h < i_p and "loading the Hark tab" in lt_s2[:max(i_p, 0)])
     print("   S2 first samples:", [(x[0], x[2][:60]) for x in s2[:12]], "| log order hark < popup:", 0 <= i_h < i_p, flush=True)
     check("S2 v1.0.39 FAST: Hark tab first, then hide.me's page in front - NO Browsec Extensions-page reconnect step any more",
@@ -380,8 +380,12 @@ try:
     lk = LAB.leaks(t2, time.time())
     check("S2 LEAK CHECK: the probe page sent ZERO requests directly during the whole fix (kill switch, restart included)", not lk, lk[:5])
     lt2 = logtext(A)
-    check("S2 the recovery log has the bridge's time-stamped kill-switch steps (ON before Browsec off, OFF after the US proof)",
-          "kill switch ON" in lt2 and "kill switch OFF" in lt2 and lt2.index("kill switch ON") < lt2.index("off Browsec") < lt2.index("kill switch OFF"), lt2[-1500:])
+    check("S2 v1.0.40 the recovery log has the user's order, time-stamped: 1 block -> 2 Hark tabs closed -> 4 Browsec off -> 5 hide.me USA -> OFF after the US proof",
+          all(x in lt2 for x in ("1 traffic BLOCKED", "2 Hark tabs closed", "4 off: ", "5 hide.me: connecting USA", "kill switch OFF"))
+          and lt2.rindex("1 traffic BLOCKED") < lt2.rindex("2 Hark tabs closed") < lt2.rindex("4 off: ") < lt2.rindex("5 hide.me: connecting USA") < lt2.rindex("kill switch OFF")
+          and "blackhole" not in lt2[lt2.rfind("=== Refresh (master)"):], lt2[-1500:])
+    check("S2 v1.0.40 the step list shows ONE short line per step (details only in the log)",
+          all(len(x) <= 48 for x in run.lines()) and run.short_of(2).startswith("VPN on"), run.lines())
     check("S2 VPN on through hide.me afterwards", ctl.vpn(A)[0] == "on" and "hide.me" in ctl.vpn(A)[1], ctl.vpn(A))
     lt = logtext(A)
     check("S2 the log has the VPN sub-steps (reconnect, hide.me)", "Browsec" in lt and "hide.me" in lt and "WAIT" in lt, lt[-900:])
@@ -399,13 +403,14 @@ try:
     run = ctl.recovery.run_for(A.directory)
     done = drive(run, 240)
     print("   S3:", rows(run), ctl.vpn(A), flush=True)
-    check("S3 VPN refresh icon = steps 1-3 (bridge, Hark, VPN) visible; on hide.me with Browsec working -> back on Browsec",
+    check("S3 VPN refresh icon = steps 1-3 (bridge, Hark, VPN) visible; on hide.me -> hide.me USA again (v1.0.40: Browsec not tried)",
           done and [r["step"] for r in run.rows] == list(rc.VPN_STEPS) and run.row("vpn")["state"] in ("OK", "FIXED")
-          and ctl.vpn(A)[0] == "on" and "hide.me" not in ctl.vpn(A)[1], [rows(run), ctl.vpn(A)])
+          and ctl.vpn(A)[0] == "on" and "hide.me" in ctl.vpn(A)[1], [rows(run), ctl.vpn(A)])
     # ---------------- S4 VPN not connected ----------------
     bs_id = next((x["id"] for x in (ctl.vpn_raw(A).get("exts") or []) if "Browsec" in x["name"]), "")
     new_tab(A, f"chrome://extensions/?id={bs_id}"); pump(3)
     cdp(A, "chrome://extensions", f"chrome.management.setEnabled('{bs_id}', false).then(()=>'off')")     # Browsec switched off
+    cdp(A, "chrome://extensions", "chrome.management.setEnabled('ohjocgmpmlfahafbipehkhbaacoemojp', false).then(()=>'off').catch(e=>'ERR '+e)")   # hide.me off too: no VPN
     close_tabs(A, r"^chrome://extensions")
     pump(3); ctl.vpn_check(A); pump(15)
     off = ctl.vpn(A)
@@ -413,8 +418,8 @@ try:
     run = ctl.recovery.run_for(A.directory)
     done = drive(run, 240)
     print("   S4:", off, rows(run), ctl.vpn(A), flush=True)
-    check("S4 VPN not connected (Browsec switched off, plain internet works) -> VPN icon: Browsec switched on again -> VPN on through Browsec (FIXED)",
-          off[0] == "off" and done and run.row("vpn")["state"] == "FIXED" and ctl.vpn(A)[0] == "on" and "hide.me" not in ctl.vpn(A)[1], [off, rows(run), ctl.vpn(A)])
+    check("S4 VPN not connected (no VPN on, plain internet works) -> VPN icon: block -> hide.me USA (v1.0.40, Auto fallback ON) -> VPN on · US (hide.me) (FIXED)",
+          off[0] == "off" and done and run.row("vpn")["state"] == "FIXED" and ctl.vpn(A)[0] == "on" and "hide.me" in ctl.vpn(A)[1], [off, rows(run), ctl.vpn(A)])
     # ---------------- S5 bridge installed but dead (switched off) ----------------
     bid = installer.bridge_ext_id(A)
     if not bid:
