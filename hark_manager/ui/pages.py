@@ -43,6 +43,12 @@ BADGE = {   # result pill on a card: (background, text colour)
 
 RECOVERY_WAIT = 60       # Refresh recovery: seconds to wait for the fresh bridge heartbeat after the toggle
 
+def name_tip(p, extra=""):
+    """v1.0.40: a profile name's tooltip ('C3 · was <old name> · email'); plain name for objects without it."""
+    f = getattr(p, "name_tip", None)
+    return f(extra) if callable(f) else (getattr(p, "name", "") + (f" \u00b7 {extra}" if extra else ""))
+
+
 class Selectable:
     """Drag-select / click-select / right-click for a profile card or row (the page owns the selection)."""
 
@@ -474,6 +480,7 @@ class ProfileCard(Selectable, AlertPulse, QFrame):
         c = self.page.ctl
         s = c.status(self.p)
         self.name.setText(self.p.name)
+        self.name.setToolTip(name_tip(self.p, f"{getattr(self.p, 'browser_name', '')} \u00b7 {getattr(self.p, 'data_dir', '')}"))
         self.status.set_status(s)
         self.vpn.set_state(*c.vpn(self.p), who=self.p.name)
         self.usage.set_usage(c.usage, self.p.tag, self.p.name)
@@ -539,6 +546,9 @@ class ProfileCard(Selectable, AlertPulse, QFrame):
     def menu(self):
         c = self.page.ctl
         m = QMenu(self)
+        info = m.addAction(name_tip(self.p))          # v1.0.40 profile details: short name + old name + email
+        info.setEnabled(False)
+        m.addSeparator()
         m.addAction("Refresh profile (check + fix all)", self.rec.start)
         m.addAction("Open recovery log", lambda: open_recovery_log(c, self.p))
         m.addSeparator()
@@ -557,9 +567,18 @@ class ProfileCard(Selectable, AlertPulse, QFrame):
         m.exec(self.dots.mapToGlobal(self.dots.rect().bottomLeft()))
 
     def rename(self):
-        name, ok = QInputDialog.getText(self, "Rename profile", "Profile ka naam:", text=self.p.name)
+        c = self.page.ctl
+        why = c.rename_blocked(self.p)
+        if why:                 # v1.0.40: short names locked
+            QMessageBox.information(self, "Rename profile", why)
+            return
+        name, ok = QInputDialog.getText(self, "Rename profile", "Profile name:", text=self.p.name)
         if ok:
-            self.page.ctl.rename(self.p, name.strip())
+            why = c.rename_blocked(self.p, name.strip())
+            if why:
+                QMessageBox.information(self, "Rename profile", why)
+                return
+            c.rename(self.p, name.strip())
 
     def hide_profile(self):
         c = self.page.ctl
@@ -617,6 +636,7 @@ class ProfileRow(Selectable, AlertPulse, QFrame):
         c = self.page.ctl
         s = c.status(self.p)
         self.name.setText(self.p.name)
+        self.name.setToolTip(name_tip(self.p))
         self.status.set_status(s)
         self.vpn.set_state(*c.vpn(self.p), who=self.p.name)
         self.setObjectName("cardSel" if self.selected() else ("cardAlert" if s == "Needs reply" else "card"))
@@ -815,6 +835,7 @@ class ClosedRow(Selectable, QFrame):
 
     def refresh(self):
         self.name.setText(self.p.name)
+        self.name.setToolTip(name_tip(self.p))
         self.refresh_note()
         self.refresh_used()
         self.refresh_usage()
@@ -1277,11 +1298,11 @@ class ProfilesPage(QWidget):
             for d, r in ar.runs.items():
                 o = r.overall()
                 if o == "FAILED":
-                    self.recovery_note[d] = ("fail", "Refresh: " + r.status_text().split(" (")[0], r.status_text())
+                    self.recovery_note[d] = ("fail", "Refresh: " + r.status_text(), r.status_full())
                 elif o == "WARN":
-                    self.recovery_note[d] = ("info", "Refresh: needs you", r.status_text())
+                    self.recovery_note[d] = ("info", "Refresh: needs you", r.status_full())
                 elif o == "FIXED":
-                    self.recovery_note[d] = ("ok", "Refresh: fixed", r.status_text())
+                    self.recovery_note[d] = ("ok", "Refresh: fixed", r.status_full())
         self._start_fresh()
 
     def on_recovery(self, d):
@@ -1454,7 +1475,7 @@ class ProfilesPage(QWidget):
         for p in self.ctl.profiles:
             if p.directory in hid:
                 continue
-            if q and q not in (p.name + " " + p.email + " " + p.chrome_name + " " + p.gaia).lower():
+            if q and q not in (p.name + " " + p.email + " " + p.chrome_name + " " + p.gaia + " " + getattr(p, "old_name", "")).lower():
                 continue
             if (self.tab == "open") != self.is_open(p):
                 continue
@@ -2592,8 +2613,53 @@ class SettingsPage(QWidget):
         v8.addWidget(row("Auto fallback VPN (hide.me)", self.t_vpnfb))
         self.t_vpnfb.toggled.connect(self._vpnfb_toggled)
         g.addWidget(c8, 5, 0, 1, 2)
+        # v1.0.40 short profile names (C1, C2, C3): prefix, lock, Restore old names (Undo); applied at once
+        c9, v9 = section("Profiles", "Short sequential names (C1, C2, C3 ...). Only the shown name changes: profile IDs, "
+                         "folders and data stay the same; the old name stays in each profile's tooltip")
+        self.sn_prefix = QLineEdit()
+        self.sn_prefix.setMaxLength(8)
+        self.sn_prefix.setFixedWidth(110)
+        self.sn_prefix.setMinimumHeight(36)
+        self.sn_prefix.setAccessibleName("Profile name prefix")
+        self.sn_prefix.setToolTip("Profiles are named <prefix><number>: C1, C2, C3 ... (no spaces, max 8 characters,\n"
+                                  "must not end with a digit). Applied to every profile at once, open ones included.")
+        self.sn_apply = button("Apply", "outline")
+        self.sn_apply.setMinimumHeight(36)
+        self.sn_apply.setAccessibleName("Apply profile name prefix")
+        self.sn_apply.clicked.connect(self._sn_apply_prefix)
+        self.sn_prefix.returnPressed.connect(self._sn_apply_prefix)
+        pw = QWidget()
+        pwh = QHBoxLayout(pw)
+        pwh.setContentsMargins(0, 0, 0, 0)
+        pwh.setSpacing(8)
+        pwh.addWidget(self.sn_prefix)
+        pwh.addWidget(self.sn_apply)
+        v9.addSpacing(8)
+        v9.addWidget(row("Name prefix", pw)); v9.addWidget(hline())
+        self.t_snlock = Toggle()
+        self.t_snlock.setAccessibleName("Lock short names")
+        self.t_snlock.setToolTip("ON: every profile is always shown as <prefix><number>; Rename is off.\n"
+                                 "OFF: Rename can give a profile its own name (it must not equal another profile's name).\n"
+                                 "New profiles always get the next free number (the smallest one not in use).")
+        self.t_snlock.toggled.connect(self._sn_lock_toggled)
+        v9.addWidget(row("Lock short names", self.t_snlock)); v9.addWidget(hline())
+        self.sn_undo = button("Restore old names", "outline")
+        self.sn_undo.setMinimumHeight(36)
+        self.sn_undo.setAccessibleName("Restore old names")
+        self.sn_undo.clicked.connect(self._sn_undo)
+        self.sn_state = label("", size=14, color="#5B616B")
+        self.sn_state.setWordWrap(True)
+        uw = QWidget()
+        uwh = QHBoxLayout(uw)
+        uwh.setContentsMargins(0, 0, 0, 0)
+        uwh.setSpacing(10)
+        uwh.addWidget(self.sn_state, 1)
+        uwh.addWidget(self.sn_undo)
+        uw.setProperty("expand", True)
+        v9.addWidget(row("Short names", uw))
+        g.addWidget(c9, 6, 0, 1, 2)
         ctl.team_changed.connect(self._team_summary)
-        for c in (c1, c2, c3, c4, c5, c6, c7, c8):
+        for c in (c1, c2, c3, c4, c5, c6, c7, c8, c9):
             c.setMinimumWidth(0)
             c.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Preferred)
         g.setColumnStretch(0, 1)
@@ -2615,6 +2681,47 @@ class SettingsPage(QWidget):
         outer.addLayout(btns)
         ctl.telegram_status.connect(self.on_tg)
         self.load()
+
+    # ---------- v1.0.40 short names ----------
+    def _sn_load(self):
+        info = self.ctl.short_names_info() if hasattr(self.ctl, "short_names_info") else None
+        if not info:
+            return
+        self._loading_sn = True
+        self.sn_prefix.setText(info["prefix"])
+        self.t_snlock.setChecked(bool(info["lock"]))
+        self._loading_sn = False
+        on = info["enabled"]
+        pfx = info["prefix"]
+        self.sn_undo.setText("Restore old names" if on else "Use short names")
+        self.sn_undo.setAccessibleName(self.sn_undo.text())
+        self.sn_undo.setToolTip("Every profile shows its old name again (IDs and folders were never changed).\n"
+                                "'Use short names' gives each profile the same number again." if on else
+                                f"Name every profile {pfx}1, {pfx}2, {pfx}3 ... again (the same numbers as before).")
+        for w in (self.sn_prefix, self.sn_apply, self.t_snlock):
+            w.setEnabled(on)
+        self.sn_state.setText(f"On: {pfx}1, {pfx}2, {pfx}3 ... ({info['count']} profiles)" if on else
+                              "Off: profiles show their old names")
+
+    def _sn_apply_prefix(self):
+        ok, msg = self.ctl.set_short_prefix(self.sn_prefix.text())
+        self._sn_load()
+        if not ok:
+            self.sn_state.setText(msg)
+        config.log(f"settings: short names prefix '{self.sn_prefix.text()}' -> {ok} {msg}")
+
+    def _sn_lock_toggled(self, on):
+        if getattr(self, "_loading_sn", False):
+            return
+        self.ctl.set_short_lock(on)
+        self._sn_load()
+
+    def _sn_undo(self):
+        if self.ctl.short_names_info()["enabled"]:
+            self.ctl.restore_old_names()
+        else:
+            self.ctl.use_short_names()
+        self._sn_load()
 
     def _vpnfb_toggled(self, on):
         """v1.0.36: saved at once (like Live Usage Monitor)."""
@@ -2689,6 +2796,7 @@ class SettingsPage(QWidget):
             self.banner.setAccessibleName("Cent Browser error")
             self.banner.show()
         self._team_summary()
+        self._sn_load()
 
     def _team_summary(self):
         from .. import repo_team

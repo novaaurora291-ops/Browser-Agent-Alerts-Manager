@@ -155,7 +155,7 @@ def answer(ctl, typ, **res):
 def ready_package():
     d = vf.ext_dir()
     os.makedirs(d, exist_ok=True)
-    for f, c in (("manifest.json", "{}"), ("hbm_auto.js", "x"), (".hbm_patch", vf.PATCH_VER), ("popup.html", "<body></body>")):
+    for f, c in (("manifest.json", "{}"), ("hbm_auto.js", vf.HBM_AUTO_JS), (".hbm_patch", vf.PATCH_VER), ("popup.html", "<body></body>")):
         with open(os.path.join(d, f), "w") as fh:
             fh.write(c)
 
@@ -195,8 +195,8 @@ check("U3 exit NL for 10 s -> the watcher starts ONE quick internet test (1 try;
       len(c.cmds("vpn_nettest")) == 1 and c.cmds("vpn_nettest")[0]["tries"] == 1, c.bridge.cmds)
 answer(c, "vpn_nettest", ok=True, tries=[{"via": "hark tab", "net": True}])
 sw = c.cmds("vpn_switch")
-check("U3 internet works but exit NL -> failing -> FAST: NO Browsec reconnect, ONE vpn_switch (hide.me USA, then Browsec)",
-      not c.rc_asked and len(sw) == 1 and sw[0]["order"] == ["hideme", "browsec"] and c.vpnfb.run(c.p)["phase"] == "switch", (c.rc_asked, c.bridge.cmds))
+check("U3 internet works but exit NL -> failing -> FAST: NO Browsec reconnect, ONE vpn_switch (v1.0.40: hide.me USA only)",
+      not c.rc_asked and len(sw) == 1 and sw[0]["order"] == ["hideme"] and c.vpnfb.run(c.p)["phase"] == "switch", (c.rc_asked, c.bridge.cmds))
 check("U2 the switch asks for US ONLY (not Browsec's NL, not the old record)", sw and sw[0]["country"] == "US" and sw[0].get("only") == "US", sw)
 answer(c, "vpn_switch", ok=True, holder="hide.me", via="hideme", country="US", steps=["12:00:00.000Z +0.0s kill switch ON", "+9.1s DONE"])
 c.set_vpn("on", country="US", ext="hide.me")
@@ -253,10 +253,10 @@ c.vpnfb.fb[c.p.directory] = {"phase": "on"}
 c.set_vpn("on", country="US", ext="hide.me")
 mode = c.vpnfb.start_check(c.p)
 sw = c.cmds("vpn_switch")
-check("U7 on hide.me: click = ONE switch job, Browsec first then hide.me USA (kill switch on), no internet test first",
-      mode == "browsec" and len(sw) == 1 and sw[0]["order"] == ["browsec", "hideme"] and sw[0]["country"] == "US" and not c.cmds("vpn_nettest"), (mode, c.bridge.cmds))
+check("U7 on hide.me: click = ONE switch job, hide.me USA again (v1.0.40: Browsec not tried), no internet test first",
+      mode == "switch" and len(sw) == 1 and sw[0]["order"] == ["hideme"] and sw[0]["country"] == "US" and not c.cmds("vpn_nettest"), (mode, c.bridge.cmds))
 answer(c, "vpn_switch", ok=True, holder="hide.me", via="hideme", country="US", steps=["Browsec failed (Browsec exit NL is not US)", "DONE"])
-check("U7 ...Browsec exited NL -> hide.me USA again: phase on, still loaded", c.vpnfb.run(c.p)["phase"] == "on" and c.vpnfb.rec(c.p).get("active"), c.vpnfb.run(c.p))
+check("U7 ...hide.me USA proven: phase on, still loaded", c.vpnfb.run(c.p)["phase"] == "on" and c.vpnfb.rec(c.p).get("active"), c.vpnfb.run(c.p))
 
 # ---- U8 auto fallback OFF ----
 c = new()
@@ -290,7 +290,7 @@ check("U9 core logs each exit-country change ([country] NOT US / OK / unknown)",
 js = vf.HBM_AUTO_JS
 check("U10 hbm_auto.js: USA only (no Netherlands / Switzerland ids, no Browsec-country order), 'US unavailable' failure",
       "USA only" in js and "US unavailable" in js and '"netherlands"' not in js and '"switzerland"' not in js and "ID_OF" not in js, "")
-check("U10 patch version bumped (older copies are re-patched): 5 = kill-switch handshake", vf.PATCH_VER == "5")
+check("U10 patch version bumped (older copies are re-patched): 6 = v1.0.40 'another extension controls' -> free + Try again", vf.PATCH_VER == "6")
 d = vf.ext_dir()
 open(os.path.join(d, ".hbm_patch"), "w").write("3")
 open(os.path.join(d, "hbm_auto.js"), "w").write("// old: netherlands first")

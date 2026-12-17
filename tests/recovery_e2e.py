@@ -30,7 +30,7 @@ import json, os, re, shutil, subprocess, sys, time, urllib.request, traceback
 
 ROOT = sys.argv[1] if len(sys.argv) > 1 else os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT = os.environ.get("HBM_REC_E2E") or r"D:\hbm40_test\e2e_rec"
-assert "hbm39_test" in OUT or "hbm40_test" in OUT, "isolated test dir only"
+assert "hbm39_test" in OUT or "hbm40_test" in OUT or "hbm41_test" in OUT, "isolated test dir only"
 RUN = os.path.join(OUT, time.strftime("run_%H%M%S"))
 os.makedirs(RUN)
 SHOTS = os.path.join(os.path.dirname(OUT), "shots")
@@ -77,6 +77,8 @@ for t in TAGS:
 st = dict(config.DEFAULTS)
 st.update(browser_exe=CENT, telegram_enabled=False, desktop_alerts=False, show_previews=False, usage_monitor=False, low_usage_sound=False,
           auto_handoff=False, restore_last_view=False, phone_link=False, update_check=False, keep_docked=False, vpn_auto_fallback=True,
+          # v1.0.40 short names off here: this test names its profiles 'Rec A / B / C' in its checks (short names: tests/short_names_e2e.py)
+          short_names={"enabled": False, "migrated": "1.0.40", "prefix": "C", "lock": True},
           managed_profiles=[{"id": t, "name": n, "exe": CENT, "data_dir": os.path.join(PROF, t), "created": time.time(), "tagged": True} for t, n in TAGS.items()])
 json.dump(st, open(config.SETTINGS_PATH, "w", encoding="utf-8"))
 
@@ -372,7 +374,7 @@ try:
     # ("2/5 Checking Hark ... loading the Hark tab" written before the bridge's "hide.me popup tab open").
     lt_s2 = logtext(A)
     lt_s2 = lt_s2[lt_s2.rfind("=== Refresh (master)"):]
-    i_h, i_p = lt_s2.find("Checking Hark"), lt_s2.find("hide.me popup tab open")
+    i_h, i_p = lt_s2.find("Checking Hark"), lt_s2.find("5 hide.me: connecting USA")
     hark_first = seq[:1] == ["hark"] or (0 <= i_h < i_p and "loading the Hark tab" in lt_s2[:max(i_p, 0)])
     print("   S2 first samples:", [(x[0], x[2][:60]) for x in s2[:12]], "| log order hark < popup:", 0 <= i_h < i_p, flush=True)
     check("S2 v1.0.39 FAST: Hark tab first, then hide.me's page in front - NO Browsec Extensions-page reconnect step any more",
@@ -380,8 +382,12 @@ try:
     lk = LAB.leaks(t2, time.time())
     check("S2 LEAK CHECK: the probe page sent ZERO requests directly during the whole fix (kill switch, restart included)", not lk, lk[:5])
     lt2 = logtext(A)
-    check("S2 the recovery log has the bridge's time-stamped kill-switch steps (ON before Browsec off, OFF after the US proof)",
-          "kill switch ON" in lt2 and "kill switch OFF" in lt2 and lt2.index("kill switch ON") < lt2.index("off Browsec") < lt2.index("kill switch OFF"), lt2[-1500:])
+    check("S2 v1.0.40 the recovery log has the user's order, time-stamped: 1 block -> 2 Hark tabs closed -> 4 Browsec off -> 5 hide.me USA -> OFF after the US proof",
+          all(x in lt2 for x in ("1 traffic BLOCKED", "2 Hark tabs closed", "4 off: ", "5 hide.me: connecting USA", "kill switch OFF"))
+          and lt2.rindex("1 traffic BLOCKED") < lt2.rindex("2 Hark tabs closed") < lt2.rindex("4 off: ") < lt2.rindex("5 hide.me: connecting USA") < lt2.rindex("kill switch OFF")
+          and "blackhole" not in lt2[lt2.rfind("=== Refresh (master)"):], lt2[-1500:])
+    check("S2 v1.0.40 the step list shows ONE short line per step (details only in the log)",
+          all(len(x) <= 48 for x in run.lines()) and run.short_of(2).startswith("VPN on"), run.lines())
     check("S2 VPN on through hide.me afterwards", ctl.vpn(A)[0] == "on" and "hide.me" in ctl.vpn(A)[1], ctl.vpn(A))
     lt = logtext(A)
     check("S2 the log has the VPN sub-steps (reconnect, hide.me)", "Browsec" in lt and "hide.me" in lt and "WAIT" in lt, lt[-900:])
@@ -390,7 +396,8 @@ try:
         toast.show_for(ctl, A.directory); pump(1)
         tp = os.path.join(SHOTS, "v38_step_list.png")
         toast.grab().save(tp)
-        check("S2 step list (toast) shows the steps with their outcome", any("FIXED" in t for t in toast.texts), toast.texts)
+        check("S2 step list (toast) shows the steps with their outcome, one short line each (v1.0.40: '3/5 VPN on · US (hide.me)')",
+              any(t.startswith("3/5 VPN on") for t in toast.texts) and all(len(t) <= 48 for t in toast.texts[1:]), toast.texts)
         print("   SHOT", tp, shots, flush=True)
     # ---------------- S3 VPN icon on hide.me, Browsec works again ----------------
     mode("normal")
@@ -399,13 +406,14 @@ try:
     run = ctl.recovery.run_for(A.directory)
     done = drive(run, 240)
     print("   S3:", rows(run), ctl.vpn(A), flush=True)
-    check("S3 VPN refresh icon = steps 1-3 (bridge, Hark, VPN) visible; on hide.me with Browsec working -> back on Browsec",
+    check("S3 VPN refresh icon = steps 1-3 (bridge, Hark, VPN) visible; on hide.me -> hide.me USA again (v1.0.40: Browsec not tried)",
           done and [r["step"] for r in run.rows] == list(rc.VPN_STEPS) and run.row("vpn")["state"] in ("OK", "FIXED")
-          and ctl.vpn(A)[0] == "on" and "hide.me" not in ctl.vpn(A)[1], [rows(run), ctl.vpn(A)])
+          and ctl.vpn(A)[0] == "on" and "hide.me" in ctl.vpn(A)[1], [rows(run), ctl.vpn(A)])
     # ---------------- S4 VPN not connected ----------------
     bs_id = next((x["id"] for x in (ctl.vpn_raw(A).get("exts") or []) if "Browsec" in x["name"]), "")
     new_tab(A, f"chrome://extensions/?id={bs_id}"); pump(3)
     cdp(A, "chrome://extensions", f"chrome.management.setEnabled('{bs_id}', false).then(()=>'off')")     # Browsec switched off
+    cdp(A, "chrome://extensions", "chrome.management.setEnabled('ohjocgmpmlfahafbipehkhbaacoemojp', false).then(()=>'off').catch(e=>'ERR '+e)")   # hide.me off too: no VPN
     close_tabs(A, r"^chrome://extensions")
     pump(3); ctl.vpn_check(A); pump(15)
     off = ctl.vpn(A)
@@ -413,8 +421,8 @@ try:
     run = ctl.recovery.run_for(A.directory)
     done = drive(run, 240)
     print("   S4:", off, rows(run), ctl.vpn(A), flush=True)
-    check("S4 VPN not connected (Browsec switched off, plain internet works) -> VPN icon: Browsec switched on again -> VPN on through Browsec (FIXED)",
-          off[0] == "off" and done and run.row("vpn")["state"] == "FIXED" and ctl.vpn(A)[0] == "on" and "hide.me" not in ctl.vpn(A)[1], [off, rows(run), ctl.vpn(A)])
+    check("S4 VPN not connected (no VPN on, plain internet works) -> VPN icon: block -> hide.me USA (v1.0.40, Auto fallback ON) -> VPN on · US (hide.me) (FIXED)",
+          off[0] == "off" and done and run.row("vpn")["state"] == "FIXED" and ctl.vpn(A)[0] == "on" and "hide.me" in ctl.vpn(A)[1], [off, rows(run), ctl.vpn(A)])
     # ---------------- S5 bridge installed but dead (switched off) ----------------
     bid = installer.bridge_ext_id(A)
     if not bid:
@@ -495,6 +503,11 @@ try:
           and all(s != "FAILED" for n, s, _t in summ if n != TAGS["recc01"]), summ)
     check("S8 the summary is on the header Refresh tooltip", TAGS["recc01"] + ": FAILED" in page.refresh_btn.toolTip(), page.refresh_btn.toolTip())
     # ---------------- S9 v1.0.39 US lock ----------------
+    # v1.0.40: since S3 / S4 the profile stays on hide.me (a click no longer tries Browsec first): back to Browsec by hand
+    ctl.bridge.queue_command(ctl.bridge_key(A), {"type": "vpn_back", "id": f"back{int(time.time())}"})
+    pump(15)
+    ctl.vpnfb.save_rec(A, active=False)
+    ctl.vpnfb.fb[A.directory] = {"phase": "idle"}
     GEO["browsec"] = "NL"
     set_geo(A)
     ctl.vpn_check(A); pump(20)

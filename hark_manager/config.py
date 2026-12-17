@@ -57,6 +57,7 @@ DEFAULTS = {
     "last_view": 0,
     "view_mode": "grid",
     "aliases": {},
+    "short_names": {},            # v1.0.40 short names C1, C2 ... (short_names.py): {enabled, prefix, lock, migrated}
     "hidden_profiles": [],
     "repo_team": None,            # Shared Repo Team (see repo_team.py): repo, base commit, planner + workers
     "settings_version": 2,

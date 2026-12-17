@@ -30,7 +30,7 @@ from hark_manager.ui.widgets import VpnBadge, VpnRefreshButton   # noqa: E402
 config.TOOL_DIR = tempfile.mkdtemp(prefix="hbm_vpnref_")
 _d = os.path.join(config.TOOL_DIR, "vpn_fallback", "hideme")
 os.makedirs(_d, exist_ok=True)
-for _f, _c in (("manifest.json", "{}"), ("hbm_auto.js", "x"), (".hbm_patch", "5")):
+for _f, _c in (("manifest.json", "{}"), ("hbm_auto.js", vf.HBM_AUTO_JS), (".hbm_patch", vf.PATCH_VER)):
     open(os.path.join(_d, _f), "w").write(_c)
 
 R = []

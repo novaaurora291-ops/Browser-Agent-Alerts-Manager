@@ -83,12 +83,28 @@ def write_log(p, line):
         config.log(f"recovery log {getattr(p, 'tag', '?')}: {e}")
 
 
-class Stop(Exception):
-    """A step failed: the run stops here (its page stays on screen)."""
+NAME = {"bridge": "Bridge", "hark": "Hark", "vpn": "VPN", "status": "Status", "refresh": "Refresh"}
+SHORT_MAX = 44
 
-    def __init__(self, detail):
+
+def shorten(detail):
+    """v1.0.40: one short line for the UI (the full detail goes to the log): the text before the first '(' / ';' /
+    ' - ' / ' · ', at most SHORT_MAX characters."""
+    d = (detail or "").strip()
+    for sep in (" (", ";", " - ", " \u00b7 ", ": "):
+        if sep in d:
+            d = d.split(sep)[0]
+    d = d.strip().rstrip("\u2026.").strip()
+    return d if len(d) <= SHORT_MAX else d[:SHORT_MAX - 1].rstrip() + "\u2026"
+
+
+class Stop(Exception):
+    """A step failed: the run stops here (its page stays on screen). short = the one line the UI shows."""
+
+    def __init__(self, detail, short=""):
         super().__init__(detail)
         self.detail = detail
+        self.short = short
 
 
 class Run:
@@ -96,7 +112,7 @@ class Run:
         self.dir, self.tag, self.name = p.directory, p.tag, p.name
         self.steps, self.visible, self.kind = tuple(steps), bool(visible), kind
         self.t0 = time.time()
-        self.rows = [{"step": s, "title": TITLE[s], "state": "", "detail": ""} for s in self.steps]
+        self.rows = [{"step": s, "title": TITLE[s], "state": "", "detail": "", "short": ""} for s in self.steps]
         self.cur = -1
         self.done = False
         self.end_t = 0.0
@@ -119,26 +135,53 @@ class Run:
             return FIXED
         return OK
 
-    def line(self, i):
+    def line_full(self, i):
+        """The full line (recovery log)."""
         r = self.rows[i]
         n = f"{i + 1}/{len(self.rows)} {r['title']}"
         if r["state"] in ("", RUN):
             return n + "\u2026" + (f" {r['detail']}" if r["detail"] else "")
         return n + f"\u2026 {r['state']}" + (f": {r['detail']}" if r["detail"] else "")
 
+    def short_of(self, i):
+        """v1.0.40: the one short line of a step for the UI ('Bridge OK', 'Hark not reachable', 'VPN: switching to
+        hide.me…', 'VPN failed: hide.me didn't connect'); the details are only in the log."""
+        r = self.rows[i]
+        nm, st, sh = NAME.get(r["step"], r["title"]), r["state"], r.get("short") or ""
+        if st in ("", RUN):
+            d = sh or shorten(r["detail"])
+            return f"{nm}: {d[:1].lower() + d[1:]}\u2026" if d else f"{nm}\u2026"
+        if sh:
+            return sh
+        return {OK: f"{nm} OK", FIXED: f"{nm} fixed", WARN: f"{nm}: needs you", FAILED: f"{nm} failed",
+                WAIT: f"{nm}: waiting", SKIP: f"{nm} skipped"}.get(st, f"{nm} {st}")
+
+    def line(self, i):
+        return f"{i + 1}/{len(self.rows)} {self.short_of(i)}"
+
     def lines(self):
         return [self.line(i) for i in range(len(self.rows)) if self.rows[i]["state"] or i == self.cur]
 
+    def status_full(self):
+        """The long text (tooltips that may show details, the log)."""
+        if not self.done:
+            return self.line_full(max(self.cur, 0))
+        o = self.overall()
+        if o == FAILED:
+            i = next(i for i, r in enumerate(self.rows) if r["state"] == FAILED)
+            return f"Step {i + 1} failed: {self.rows[i]['title']}" + (f" ({self.rows[i]['detail']})" if self.rows[i]["detail"] else "")
+        return self.status_text()
+
     def status_text(self):
-        """Short text for the card badge / tooltip."""
+        """Short text for the card badge / tooltip (v1.0.40: one short line)."""
         if not self.done:
             return self.line(max(self.cur, 0))
         o = self.overall()
         if o == FAILED:
             i = next(i for i, r in enumerate(self.rows) if r["state"] == FAILED)
-            return f"Step {i + 1} failed: {self.rows[i]['title']}" + (f" ({self.rows[i]['detail']})" if self.rows[i]["detail"] else "")
-        fixed = [r["title"] for r in self.rows if r["state"] == FIXED]
-        warn = [r["detail"] or r["title"] for r in self.rows if r["state"] == WARN]
+            return self.short_of(i)
+        fixed = [NAME.get(r["step"], r["title"]) for r in self.rows if r["state"] == FIXED]
+        warn = [self.short_of(i) for i, r in enumerate(self.rows) if r["state"] == WARN]
         if warn:
             return "Needs you: " + "; ".join(warn)
         if fixed:
@@ -255,12 +298,12 @@ class Recovery:
         write_log(p, f"[{mode}] {msg}")
         config.log(f"recovery {p.tag}: {msg}")
 
-    def _set(self, p, run, step, state, detail=""):
+    def _set(self, p, run, step, state, detail="", short=""):
         r = run.row(step)
-        r["state"], r["detail"] = state, detail
+        r["state"], r["detail"], r["short"] = state, detail, short
         i = run.steps.index(step)
         if state not in ("", RUN, WAIT):
-            self._log(p, run, run.line(i))
+            self._log(p, run, run.line_full(i))
         elif state == WAIT:
             self._log(p, run, f"{i + 1}/{len(run.rows)} {r['title']}\u2026 WAIT: {detail}")
         self._changed(p.directory)
@@ -269,6 +312,7 @@ class Recovery:
         r = run.row(step)
         if r["detail"] != detail:
             r["detail"] = detail
+            r["short"] = ""
             if detail:
                 self._log(p, run, f"{run.steps.index(step) + 1}/{len(run.rows)} {r['title']}\u2026 {detail}")
             self._changed(p.directory)
@@ -289,9 +333,11 @@ class Recovery:
                 self._set(p, run, step, RUN)
                 fn = getattr(self, "_step_" + step)
                 try:
-                    state, detail = fn(p, run)
+                    res = fn(p, run)
+                    state, detail = res[0], res[1]
+                    short = res[2] if len(res) > 2 else ""
                 except Stop as e:
-                    self._set(p, run, step, FAILED, e.detail)
+                    self._set(p, run, step, FAILED, e.detail, e.short)
                     run.failed = step
                     break
                 except Exception as e:          # a bug or an unexpected error is a failed step, never a hang
@@ -300,9 +346,9 @@ class Recovery:
                     run.failed = step
                     break
                 if state == WAIT:
-                    self._set(p, run, step, WAIT, detail)
+                    self._set(p, run, step, WAIT, detail, short)
                     continue
-                self._set(p, run, step, state, detail)
+                self._set(p, run, step, state, detail, short)
                 if step == "bridge" and run.visible and not began and ctl.bridge_seen(p, 30):
                     self.call_main(lambda: ctl.focus_profile(p))
                     self._cmd(p, {"type": "rec_begin", "visible": True})
@@ -317,7 +363,7 @@ class Recovery:
                 self._cmd(p, {"type": "rec_end", "restore": not run.failed})
             run.done = True
             run.end_t = time.time()
-            self._log(p, run, f"=== {p.name}: {run.overall()} \u2014 {run.status_text()} ({run.end_t - run.t0:.0f} s)")
+            self._log(p, run, f"=== {p.name}: {run.overall()} \u2014 {run.status_full()} ({run.end_t - run.t0:.0f} s)")
             self._changed(p.directory)
         return run
 
@@ -471,7 +517,7 @@ class Recovery:
         how = ("opened, " if r.get("opened") else "") + ("reloaded, " if r.get("reloaded") else "")
         if r.get("ok"):
             if r.get("signin"):
-                return WARN, f"{how}reachable but signed out: sign in to Hark in this profile"
+                return WARN, f"{how}reachable but signed out: sign in to Hark in this profile", "Hark: sign in needed"
             return (FIXED if (r.get("reloaded") or r.get("opened")) else OK), f"{how}hark.com loads".replace(", hark", " · hark")
         why = r.get("why") or "not reachable"
         st, info = self.ctl.vpn(p)
@@ -479,8 +525,8 @@ class Recovery:
             # most often the VPN (the badge can still show the last good look): the VPN step runs a REAL internet test
             # and fixes it, then Hark is checked again; a Hark that still does not load then fails step 2
             run.hark_again = True
-            return WAIT, f"not reachable ({why}); checking / fixing the VPN first (badge: {' '.join(x for x in (st, info) if x)}), Hark re-checked after"
-        raise Stop(f"hark.com not reachable ({why})" + ("" if first else " although the VPN check passed"))
+            return WAIT, f"not reachable ({why}); checking / fixing the VPN first (badge: {' '.join(x for x in (st, info) if x)}), Hark re-checked after", "Hark not reachable"
+        raise Stop(f"hark.com not reachable ({why})" + ("" if first else " although the VPN check passed"), "Hark not reachable")
 
     def _hark_again(self, p, run):
         run.hark_again = False
@@ -489,10 +535,12 @@ class Recovery:
         try:
             if r is None:
                 raise Stop("the bridge did not answer the Hark check")
-            state, detail = self._hark_result(p, run, r, first=False)
-            self._set(p, run, "hark", FIXED if state == OK else state, ("after the VPN fix: " + detail))
+            res = self._hark_result(p, run, r, first=False)
+            state, detail = res[0], res[1]
+            self._set(p, run, "hark", FIXED if state == OK else state, ("after the VPN fix: " + detail),
+                      res[2] if len(res) > 2 else ("Hark OK" if state in (OK, FIXED) else ""))
         except Stop as e:
-            self._set(p, run, "hark", FAILED, e.detail)
+            self._set(p, run, "hark", FAILED, e.detail, e.short)
             run.failed = "hark"
 
     # ---------------- step 3: VPN ----------------
@@ -524,7 +572,7 @@ class Recovery:
             self._progress(p, run, "vpn", fr.get("msg") or "")
             return fb.done_since(p, t0) if mode != "busy" else not fb.busy(p)
         if not self._wait(cond, VPN_WAIT, 1.0):
-            raise Stop("VPN check did not finish in time")
+            raise Stop("VPN check did not finish in time", "VPN: timed out")
         t1 = time.time()
         self.call_main(lambda: ctl.vpn_check(p))
         self._wait(lambda: self._st(p).get("vpn_fresh_t", 0) >= t1, 30)
@@ -534,20 +582,24 @@ class Recovery:
         now = " ".join(x for x in (st, info) if x)
         if st == "on":
             detail = f"VPN on · {info}" if info else "VPN on (country unknown: geo lookup failed, VPN kept)"
+            short = f"VPN on · {info}" if info else "VPN on"
             if notes:
-                return WARN, detail + " · " + "; ".join(notes)
-            return (FIXED if fixes else OK), detail + (f" (was {' '.join(x for x in before if x)})" if fixes else "")
+                return WARN, detail + " · " + "; ".join(notes), short + " · Browsec missing"
+            return (FIXED if fixes else OK), detail + (f" (was {' '.join(x for x in before if x)})" if fixes else ""), short
         why = fr.get("why") or fr.get("msg") or ""
         base = ctl.vpn_base(p) if hasattr(ctl, "vpn_base") else (st, info)
         if st == "blocked" or base[0] == "blocked":
             self._log(p, run, "[killswitch] VPN step FAILED: hide.me USA and Browsec both failed the US + internet test; "
                               "traffic stays BLOCKED (nothing goes direct from the real IP)")
-            raise Stop("VPN failed · traffic blocked" + (f": {why}" if why else "") + ("; " + "; ".join(notes) if notes else ""))
+            raise Stop("VPN failed · traffic blocked" + (f": {why}" if why else "") + ("; " + "; ".join(notes) if notes else ""),
+                       "VPN failed: " + (fr.get("short") or "hide.me didn't connect"))
         if st == "notus" or base[0] == "notus":
             cc = (info if st == "notus" else base[1]) or "?"
             self._log(p, run, f"[country] VPN step FAILED: exit country {cc} is not United States (location locked to US)")
-            raise Stop(f"VPN not in United States (exit {cc})" + (f": {why}" if why else "") + ("; " + "; ".join(notes) if notes else ""))
-        raise Stop(f"VPN still '{now}'" + (f": {why}" if why else "") + ("; " + "; ".join(notes) if notes else ""))
+            raise Stop(f"VPN not in United States (exit {cc})" + (f": {why}" if why else "") + ("; " + "; ".join(notes) if notes else ""),
+                       f"VPN not US (exit {cc})")
+        raise Stop(f"VPN still '{now}'" + (f": {why}" if why else "") + ("; " + "; ".join(notes) if notes else ""),
+                   "VPN failed" + (": " + fr["short"] if fr.get("short") else ""))
 
     # ---------------- step 4: usage + status ----------------
     def _step_status(self, p, run):

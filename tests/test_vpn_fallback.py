@@ -160,7 +160,7 @@ def answer(ctl, typ, **res):
 def ready_package():
     d = vf.ext_dir()
     os.makedirs(d, exist_ok=True)
-    for f, c in (("manifest.json", "{}"), ("hbm_auto.js", "x"), (".hbm_patch", vf.PATCH_VER)):
+    for f, c in (("manifest.json", "{}"), ("hbm_auto.js", vf.HBM_AUTO_JS), (".hbm_patch", vf.PATCH_VER)):
         with open(os.path.join(d, f), "w") as fh:
             fh.write(c)
 
@@ -205,18 +205,19 @@ check("F3 bad 10 s -> ONE quick internet test", len(c.cmds("vpn_nettest")) == 1)
 check("F3 badge shows the run (amber)", c.vpn(c.p)[0] == "fbrun", c.vpn(c.p))
 answer(c, "vpn_nettest", ok=False, tries=[{"via": "hark tab", "net": False}])
 sw = c.cmds("vpn_switch")
-check("F3 FAST: test failed -> NO Browsec reconnect, NO second test, ONE vpn_switch (hide.me USA first, Browsec only if it passes)",
+check("F3 FAST: test failed -> NO Browsec reconnect, NO second test, ONE vpn_switch (v1.0.40: hide.me USA only, no Browsec fallback)",
       not c.rc_asked and not c.cmds("vpn_reconnect") and len(c.cmds("vpn_nettest")) == 1 and len(sw) == 1
-      and sw[0]["order"] == ["hideme", "browsec"] and sw[0]["country"] == "US", c.bridge.cmds)
+      and sw[0]["order"] == ["hideme"] and sw[0]["country"] == "US", c.bridge.cmds)
 check("F3 amber step 'Switching to hide.me…'", c.vpn(c.p) == ("fbrun", "Switching to hide.me…"), c.vpn(c.p))
 answer(c, "vpn_switch", ok=False, need_install=True, err="hide.me not installed")
 check("F3 hide.me not loaded -> the profile is stopped for a restart (nothing switched yet)", c.stops == ["t1"] and c.vpnfb.rec(c.p).get("active"), (c.stops, c.vpnfb.rec(c.p)))
 c.vpnfb.on_stop_done(c.p.directory, True, "closed")
-check("F3 relaunched with the same tabs (chat first)", c.opens == [("https://hark.com/chat/abc", ["https://example.org/"])], c.opens)
+check("F3 relaunched with the non-Hark tabs only (v1.0.40: the bridge closed the Hark tabs; they come back after the VPN is proven)",
+      c.opens == [("https://example.org/", [])], c.opens)
 check("F3 launch list now = bridge + hide.me", c.vpnfb.launch_dirs(c.p, "B") == ["B", vf.ext_dir()], c.vpnfb.launch_dirs(c.p, "B"))
 run(c, 10)
 sw = c.cmds("vpn_switch")
-check("F3 bridge back -> the same switch again (no_install: never a second restart)", len(sw) == 2 and sw[1]["order"] == ["hideme", "browsec"] and sw[1].get("no_install"), sw)
+check("F3 bridge back -> the same switch again (no_install: never a second restart)", len(sw) == 2 and sw[1]["order"] == ["hideme"] and sw[1].get("no_install"), sw)
 answer(c, "vpn_switch", ok=True, holder="hide.me", via="hideme", country="US",
        steps=["10:00:00.100Z +0.0s kill switch ON (no internet)", "10:00:00.300Z +0.2s kill switch: proxy blackhole PAC ON (effective now)",
               "10:00:00.400Z +0.3s off Browsec VPN", "10:00:09.000Z +8.9s popup connected US|USA", "10:00:11.000Z +10.9s kill switch OFF", "DONE"])
@@ -341,14 +342,13 @@ t0 = c.clock[0] + 1
 c.clock[0] += 1
 mode = c.vpnfb.start_check(c.p)
 sw = c.cmds("vpn_switch")
-check("F8 click while on hide.me -> ONE switch job ['browsec', 'hideme'] (kill switch on), no internet test first",
-      mode == "browsec" and len(sw) == 2 and sw[1]["order"] == ["browsec", "hideme"] and c.vpn(c.p) == ("fbrun", "Trying Browsec…"), (mode, c.vpn(c.p), sw))
-check("F8 ...hide.me stays in the launch list until Browsec is proven", c.vpnfb.launch_dirs(c.p, "B") == ["B", vf.ext_dir()])
-answer(c, "vpn_switch", ok=True, holder="Browsec VPN", via="browsec", country="US")
-c.set_vpn("on", country="US")
-check("F8 ...Browsec passed -> stays on Browsec, hide.me not loaded next start, run over",
-      c.vpnfb.run(c.p)["phase"] == "idle" and not c.vpnfb.rec(c.p).get("active") and c.vpnfb.launch_dirs(c.p, "B") == "B"
-      and c.vpnfb.done_since(c.p, t0) and c.vpn(c.p) == ("on", "US"), (c.vpnfb.run(c.p), c.vpnfb.rec(c.p)))
+check("F8 click while on hide.me -> ONE switch job ['hideme'] (v1.0.40: hide.me USA again, Browsec not tried), no internet test first",
+      mode == "switch" and len(sw) == 2 and sw[1]["order"] == ["hideme"] and c.vpn(c.p) == ("fbrun", "Switching to hide.me…"), (mode, c.vpn(c.p), sw))
+check("F8 ...hide.me stays in the launch list", c.vpnfb.launch_dirs(c.p, "B") == ["B", vf.ext_dir()])
+answer(c, "vpn_switch", ok=True, holder="hide.me", via="hideme", country="US")
+c.set_vpn("on", country="US", ext="hide.me")
+check("F8 ...hide.me USA proven -> on, hide.me still loaded next start, run over",
+      c.vpnfb.run(c.p)["phase"] == "on" and c.vpnfb.rec(c.p).get("active") and c.vpnfb.done_since(c.p, t0), (c.vpnfb.run(c.p), c.vpnfb.rec(c.p)))
 
 # blocked -> a click switches again at once
 c = new()
