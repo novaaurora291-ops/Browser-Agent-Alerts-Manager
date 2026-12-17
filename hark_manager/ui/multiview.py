@@ -551,7 +551,7 @@ class Pane(QFrame):
                                "Get Note: is profile ki active Hark chat se project ka maqsad lo")
         self.b_note.setAccessibleName(f"Get Note {p.name}" + (" (busy)" if busy else ""))
         self.usage.set_usage(ctl.usage, p.tag, p.name)
-        self.vpn.set_state(*ctl.vpn(p), who=p.name)
+        self.vpn.set_state(*ctl.vpn(p), who=p.name, meta=ctl.vpn_meta(p) if hasattr(ctl, "vpn_meta") else None)
         self.setAccessibleName(f"Pane {p.name}")
         self.head.setAccessibleName(f"Pane header {p.name}")
         # the bridge (extension) version this profile really runs, on hover over the tile's title bar

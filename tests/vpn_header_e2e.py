@@ -13,7 +13,7 @@ usage: python tests/vpn_header_e2e.py <code_root> <out_dir>"""
 import json, os, re, shutil, sys, time
 sys.stdout.reconfigure(encoding="utf-8")
 ROOT, OUT = sys.argv[1], sys.argv[2]
-assert "hbm38_test" in OUT.lower() or "hbm39_test" in OUT.lower() or "hbm40_test" in OUT.lower() or "hbm41_test" in OUT.lower(), "isolated test dir only"
+assert "hbm38_test" in OUT.lower() or "hbm39_test" in OUT.lower() or "hbm40_test" in OUT.lower() or "hbm41_test" in OUT.lower() or "hbm42_test" in OUT.lower(), "isolated test dir only"
 PORT = 48188
 shutil.rmtree(OUT, ignore_errors=True)
 os.makedirs(OUT)
@@ -87,7 +87,7 @@ heads = {"card": card, "row": row, "tile": pane.head}
 STATES = [("on", "US (hide.me)"), ("on", "US"), ("on", ""), ("off", ""), ("noinet", "No internet"), ("unknown", "Extension not connected"),
           ("unknown", "No Hark tab to check"), ("unknown", "Proxy not answering"), ("fbrun", "Reconnecting Browsec…"), ("fbrun", "Loading hide.me…"),
           ("fbrun", "Trying Browsec…"), ("fbfail", "Fallback VPN failed"), ("checking", ""),
-          ("notus", "NL"), ("blocked", "")]   # v1.0.39 US lock + kill switch states ('Fallback VPN failed (US unavailable)'
+          ("notus", "NL"), ("blocked", ""), ("notus", "CH (hide.me)"), ("notus", "PK"), ("notus", "ZZ"), ("fbrun", "Testing internet…")]   # v1.0.39 US lock + kill switch states ('Fallback VPN failed (US unavailable)'
 #   is no longer shown by the v1.0.39 Manager: the fast switch ends in 'VPN failed · traffic blocked' instead)
 geo, shots, texts, bad_btn = {}, [], [], []
 from PIL import Image, ImageDraw   # noqa: E402
@@ -111,14 +111,14 @@ for stt, info in STATES:
     g["row_min"] = row.minimumSizeHint().width()
     g["card_min"] = card.minimumSizeHint().width()
     geo[f"{stt}:{info}"] = g
-    texts.append((stt, info, pane.vpn.text(), pane.vpn.tx.text()))
+    texts.append((stt, info, pane.vpn.text(), pane.vpn.tx.text(), pane.vpn.flag))
     for k, w in heads.items():
         for bt in buttons(w):
             if bt.text() in BANNED or bt.accessibleName() in BANNED:
                 bad_btn.append((stt, k, bt.text()))
     path = os.path.join(OUT, f"st_{len(shots):02d}.png")
     host.grab().save(path)
-    shots.append((f"{stt} {info}".strip() + f"  ->  badge '{pane.vpn.tx.text()}'", path))
+    shots.append((f"{stt} {info}".strip() + f"  ->  badge '{pane.vpn.tx.text()}' flag {pane.vpn.flag or '-'}", path))
 tile_btns = sorted(b.objectName() or b.toolTip()[:20] for b in buttons(pane.head))
 print("   tile header buttons:", tile_btns, flush=True)
 print("   texts:", texts, flush=True)
@@ -128,7 +128,7 @@ check("H1 tile header buttons = Get Note, usage, the VPN refresh icon, the profi
 row_btns = sorted(b.objectName() for b in buttons(row) if "vpn" in b.objectName().lower() or "VPN" in b.text())
 card_btns = sorted(b.objectName() for b in buttons(card) if "vpn" in b.objectName().lower() or "VPN" in b.text())
 check("H1 card + row: the refresh icon is their only VPN button", row_btns == ["vpnRefresh"] and card_btns == ["vpnRefresh"], (row_btns, card_btns))
-check("H1 no fix step or state is cut on the tile badge except the long 'VPN ? · <reason>' texts", all(t[2] == t[3] for t in texts if t[0] != "unknown"), texts)
+check("H1 v1.0.41 no state is cut on the tile badge (the short word is shown whole)", all(t[3] == pane.vpn.short_for(t[0] if t[0] != "checking" else "x", t[1]) or (t[0] == "checking" and t[3] == "Checking…") for t in texts), texts)
 vals = list(geo.values())
 diff = {k: sorted({json.dumps(v[k]) for v in vals}) for k in vals[0] if len({json.dumps(v[k]) for v in vals}) > 1}
 check(f"H2 badge width + positions of badge / refresh icon / ••• / expand and the header minimum widths are identical in all {len(STATES)} states",
@@ -138,8 +138,9 @@ sizes = {Image.open(pth).size for _n, pth in shots}
 check("H3 every grab has the same size", len(sizes) == 1, sizes)
 check("H4 refresh icon tooltip 'Check VPN (auto-fixes if needed)' on the card, row and tile",
       all(w.vpn_ref.toolTip() == "Check VPN (auto-fixes if needed)" for w in (card, row, pane)), [w.vpn_ref.toolTip() for w in (card, row, pane)])
-check("H4 a long state ends in '…' on the badge with the full text in its tooltip",
-      any(t[3].endswith("…") and t[2] != t[3] for t in texts), texts)
+check("H4 v1.0.41 the badge never shows 'VPN', 'hide.me' or a bare country code; the full text is the tooltip's first line",
+      all("VPN" not in t[3] and "hide.me" not in t[3] and t[3] not in ("US", "NL", "CH", "PK") for t in texts), texts)
+check("H6 v1.0.41 the badge is much narrower than v1.0.40 (<= 130 px; v1.0.40 was ~230 px)", all(v["tile"][0] <= 130 for v in geo.values()), vals[0]["tile"] if (vals := list(geo.values())) else "")
 phone_hits = []
 for dp, _dn, fns in os.walk(os.path.join(ROOT, "hark_manager")):
     for fn in fns:

@@ -377,21 +377,21 @@ check("F9 no button text 'Back to Browsec' / 'Use fallback VPN' / 'Reconnect VPN
       all(x not in src for x in ('"Back to Browsec"', '"Use fallback VPN"', '"Reconnect VPN"')), "")
 b = VpnBadge(13)
 b.set_state("on", "US (hide.me)")
-check("F9 badge 'VPN on · US (hide.me)'", b.tx.text() == "VPN on · US (hide.me)" and b.text() == "VPN on · US (hide.me)", b.tx.text())
+check("F9 v1.0.41 compact badge 'On' + US flag; full 'VPN on · US (hide.me)' in text() / tooltip", b.tx.text() == "On" and b.flag == "US" and b.text() == "VPN on · US (hide.me)" and b.toolTip().startswith("VPN on · US (hide.me)") and "VPN: hide.me" in b.toolTip(), (b.tx.text(), b.flag))
 check("F9 tooltip names the fallback and that ↻ tries Browsec again", "↻ to try Browsec again" in b.toolTip() and "Back to Browsec" not in b.toolTip(), b.toolTip())
 b.set_state("fbfail", "Fallback VPN failed")
-check("F9 'Fallback VPN failed' (red), tooltip says ↻ tries now", b.tx.text() == "Fallback VPN failed" and "press ↻ to try now" in b.toolTip(), b.toolTip())
+check("F9 'Fallback VPN failed' (red), tooltip says ↻ tries now", b.tx.text() == "Failed" and b.text() == "Fallback VPN failed" and "press ↻ to try now" in b.toolTip(), b.toolTip())
 b.set_state("blocked", "VPN failed: x")
-check("F9 v1.0.39 'VPN failed · traffic blocked' (red) uncut", b.tx.text() == "VPN failed · traffic blocked" and "#B42318" in b.styleSheet(), b.tx.text())
+check("F9 v1.0.41 'Blocked' (red) uncut, full text in tooltip", b.tx.text() == "Blocked" and b.toolTip().startswith("VPN failed · traffic blocked") and "#B42318" in b.styleSheet(), b.tx.text())
 b.set_state("fbrun", "Connecting hide.me…")
-check("F9 while it runs: amber 'Connecting hide.me…' (the step alone, v1.0.37)", b.tx.text() == "Connecting hide.me…" and "#8A5300" in b.styleSheet(), b.tx.text())
+check("F9 while it runs: amber 'Switching…' (v1.0.41; the step in the tooltip)", b.tx.text() == "Switching…" and "Connecting hide.me…" in b.toolTip() and "#8A5300" in b.styleSheet(), b.tx.text())
 _src = open(os.path.join(ROOT, "hark_manager", "vpn_fallback.py"), encoding="utf-8").read()
 steps = sorted(set(re.findall(r'"msg": "([^"]+…)"', _src) + re.findall(r'else "([^"]+…)"', _src)))
 cut = []
 for m in steps:
     b.set_state("fbrun", m)
-    if b.tx.text() != m:
-        cut.append(b.tx.text())
+    if b.tx.text() not in ("Switching…", "Testing…") or b.tx.text() != b.short_text or not b.toolTip().startswith(m):
+        cut.append((m, b.tx.text()))
 check(f"F9 every fix step fits the fixed-width badge uncut ({len(steps)} steps)", len(steps) >= 6 and not cut, (steps, cut))
 widths = set()
 for st, info in (("on", "US (hide.me)"), ("on", "US"), ("on", ""), ("off", ""), ("noinet", "No internet"), ("unknown", "Extension not connected"), ("blocked", "x"), ("notus", "NL"),
@@ -403,7 +403,7 @@ widths.add(b.sizeHint().width())
 b.set_checking(False)
 check("F9 the badge is ONE width in every state (header never jumps)", len(widths) == 1, widths)
 b.set_state("unknown", "Extension not connected")
-check("F9 a long state ends in '…' on the badge, the full text in the tooltip", b.tx.text().endswith("…") and b.text() == "VPN ? · Extension not connected"
+check("F9 v1.0.41 an unknown state shows 'Unknown' uncut, the full text in the tooltip", b.tx.text() == "Unknown" and b.text() == "VPN ? · Extension not connected"
       and b.toolTip().startswith("VPN ? · Extension not connected"), (b.tx.text(), b.toolTip()[:80]))
 
 # ---- F10 package ----
