@@ -485,6 +485,12 @@ class Controller(QObject):
         cc = str(v.get("country") or "").upper() if v.get("state") == "on" else ""
         return cc, str(v.get("pac_country") or "").upper()
 
+    def vpn_meta(self, p):
+        """v1.0.41: details for the VPN badge's tooltip: which VPN holds the proxy ('Browsec' / 'hide.me' / '') and the
+        time of the bridge's last VPN report (epoch seconds, 0 = none)."""
+        st = self.state.get(p.directory) or {}
+        return {"ext": self.vpn_holder(p), "t": st.get("vpn_t", 0) or 0}
+
     def vpn_raw(self, p):
         return (self.state.get(p.directory) or {}).get("vpn") or {}
 

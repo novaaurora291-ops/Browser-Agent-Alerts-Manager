@@ -297,11 +297,137 @@ class IconLabel(QLabel):
         self.setFixedSize(size + 4, size + 4)
 
 
+# v1.0.41: small country flags drawn with QPainter (Windows has no emoji flags; no image files needed, always renders).
+COUNTRY_NAMES = {"US": "United States", "NL": "Netherlands", "CH": "Switzerland", "PK": "Pakistan", "GB": "United Kingdom",
+                 "UK": "United Kingdom", "DE": "Germany", "FR": "France", "IT": "Italy", "ES": "Spain", "CA": "Canada",
+                 "JP": "Japan", "SE": "Sweden", "NO": "Norway", "DK": "Denmark", "FI": "Finland", "AT": "Austria",
+                 "BE": "Belgium", "PL": "Poland", "IE": "Ireland", "IN": "India", "SG": "Singapore", "AE": "United Arab Emirates",
+                 "RU": "Russia", "UA": "Ukraine", "RO": "Romania", "CZ": "Czechia", "LU": "Luxembourg", "HU": "Hungary"}
+# simple flags: list of stripes (direction, colors) - drawn exactly; complex ones have their own painter below
+_STRIPES = {"NL": ("h", ("#AE1C28", "#FFFFFF", "#21468B")), "DE": ("h", ("#000000", "#DD0000", "#FFCE00")),
+            "FR": ("v", ("#0055A4", "#FFFFFF", "#EF4135")), "IT": ("v", ("#009246", "#FFFFFF", "#CE2B37")),
+            "IE": ("v", ("#169B62", "#FFFFFF", "#FF883E")), "BE": ("v", ("#000000", "#FDDA24", "#EF3340")),
+            "AT": ("h", ("#ED2939", "#FFFFFF", "#ED2939")), "PL": ("h", ("#FFFFFF", "#DC143C")),
+            "RU": ("h", ("#FFFFFF", "#0039A6", "#D52B1E")), "UA": ("h", ("#0057B7", "#FFD700")),
+            "RO": ("v", ("#002B7F", "#FCD116", "#CE1126")), "LU": ("h", ("#EF3340", "#FFFFFF", "#00A3E0")),
+            "HU": ("h", ("#CE2939", "#FFFFFF", "#477050")), "ES": ("h3", ("#AA151B", "#F1BF00", "#AA151B")),
+            "IN": ("h", ("#FF9933", "#FFFFFF", "#138808")), "CA": ("ca", ("#D80621", "#FFFFFF", "#D80621"))}
+_NORDIC = {"SE": ("#006AA7", "#FECC00"), "NO": ("#BA0C2F", "#FFFFFF"), "DK": ("#C8102E", "#FFFFFF"), "FI": ("#FFFFFF", "#002F6C")}
+FLAG_CODES = tuple(sorted(set(_STRIPES) | set(_NORDIC) | {"US", "GB", "UK", "CH", "PK", "JP", "SG", "AE", "CZ"}))
+
+
+def flag_code(cc):
+    """The flag that is drawn for this country code: the code itself when it is in the set, else 'globe'."""
+    cc = (cc or "").strip().upper()
+    return cc if cc in FLAG_CODES else "globe"
+
+
+def flag_pixmap(cc, w=18, h=12, globe_color="#5B616B"):
+    """A small flag for a 2-letter country code (US, NL, CH, PK, GB, DE ...); unknown / other / '' -> a globe icon."""
+    from PySide6.QtCore import QRectF, QPointF
+    code = flag_code(cc)
+    pm = QPixmap(w * 2, h * 2)
+    pm.fill(Qt.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.Antialiasing)
+    p.scale(2, 2)
+    W, H = float(w), float(h)
+    if code == "globe":
+        r = min(W, H) / 2 - 0.8
+        c = QPointF(W / 2, H / 2)
+        pen = QPen(QColor(globe_color)); pen.setWidthF(1.1)
+        p.setPen(pen); p.setBrush(Qt.NoBrush)
+        p.drawEllipse(c, r, r)
+        p.drawEllipse(c, r * 0.45, r)
+        p.drawLine(QPointF(c.x() - r, c.y()), QPointF(c.x() + r, c.y()))
+        p.drawLine(QPointF(c.x(), c.y() - r), QPointF(c.x(), c.y() + r))
+        p.end(); pm.setDevicePixelRatio(2)
+        return pm
+    clip = QPainterPath(); clip.addRoundedRect(QRectF(0, 0, W, H), 1.6, 1.6)
+    p.setClipPath(clip)
+    p.setPen(Qt.NoPen)
+
+    def rect(x, y, ww, hh, col):
+        p.setBrush(QColor(col)); p.drawRect(QRectF(x, y, ww, hh))
+    if code in _STRIPES:
+        d, cols = _STRIPES[code]
+        n = len(cols)
+        if d == "h":
+            for i, col in enumerate(cols):
+                rect(0, H * i / n, W, H / n + 0.3, col)
+        elif d == "h3":            # Spain: 1:2:1
+            rect(0, 0, W, H, cols[0]); rect(0, H / 4, W, H / 2, cols[1])
+        elif d == "ca":            # Canada: 1:2:1 vertical, red maple leaf (a small diamond + stem)
+            rect(0, 0, W, H, "#FFFFFF"); rect(0, 0, W / 4, H, cols[0]); rect(W * 3 / 4, 0, W / 4 + 0.3, H, cols[0])
+            pa = QPainterPath(); cx, cy = W / 2, H / 2
+            pa.moveTo(cx, cy - H * 0.3); pa.lineTo(cx + W * 0.13, cy); pa.lineTo(cx, cy + H * 0.2); pa.lineTo(cx - W * 0.13, cy); pa.closeSubpath()
+            p.setBrush(QColor(cols[0])); p.drawPath(pa); rect(cx - 0.5, cy + H * 0.1, 1, H * 0.2, cols[0])
+        else:
+            for i, col in enumerate(cols):
+                rect(W * i / n, 0, W / n + 0.3, H, col)
+        if code == "IN":
+            pen = QPen(QColor("#000080")); pen.setWidthF(0.7); p.setPen(pen); p.setBrush(Qt.NoBrush)
+            p.drawEllipse(QPointF(W / 2, H / 2), H / 8, H / 8); p.setPen(Qt.NoPen)
+    elif code in _NORDIC:
+        bg, cr = _NORDIC[code]
+        rect(0, 0, W, H, bg); rect(W * 0.3, 0, H * 0.2, H, cr); rect(0, H * 0.4, W, H * 0.2, cr)
+        if code == "NO":
+            rect(W * 0.3 + H * 0.05, 0, H * 0.1, H, "#00205B"); rect(0, H * 0.45, W, H * 0.1, "#00205B")
+    elif code == "US":
+        for i in range(13):
+            rect(0, H * i / 13, W, H / 13 + 0.2, "#B22234" if i % 2 == 0 else "#FFFFFF")
+        rect(0, 0, W * 0.42, H * 7 / 13, "#3C3B6E")
+        p.setBrush(QColor("#FFFFFF"))
+        for row in range(3):
+            for col in range(4):
+                p.drawEllipse(QPointF(W * 0.42 * (col + 0.6) / 4.2, H * 7 / 13 * (row + 0.55) / 3.1), 0.45, 0.45)
+    elif code in ("GB", "UK"):
+        rect(0, 0, W, H, "#012169")
+        pen = QPen(QColor("#FFFFFF")); pen.setWidthF(H * 0.2); p.setPen(pen)
+        p.drawLine(QPointF(0, 0), QPointF(W, H)); p.drawLine(QPointF(W, 0), QPointF(0, H))
+        pen = QPen(QColor("#C8102E")); pen.setWidthF(H * 0.08); p.setPen(pen)
+        p.drawLine(QPointF(0, 0), QPointF(W, H)); p.drawLine(QPointF(W, 0), QPointF(0, H))
+        p.setPen(Qt.NoPen)
+        rect(W / 2 - H * 0.17, 0, H * 0.34, H, "#FFFFFF"); rect(0, H / 2 - H * 0.17, W, H * 0.34, "#FFFFFF")
+        rect(W / 2 - H * 0.1, 0, H * 0.2, H, "#C8102E"); rect(0, H / 2 - H * 0.1, W, H * 0.2, "#C8102E")
+    elif code == "CH":
+        rect(0, 0, W, H, "#DA291C")
+        s = H * 0.62; t = s / 3.2
+        rect(W / 2 - t / 2, H / 2 - s / 2, t, s, "#FFFFFF"); rect(W / 2 - s / 2, H / 2 - t / 2, s, t, "#FFFFFF")
+    elif code == "PK":
+        rect(0, 0, W, H, "#01411C"); rect(0, 0, W * 0.25, H, "#FFFFFF")
+        cx, cy, r = W * 0.62, H * 0.5, H * 0.32
+        p.setBrush(QColor("#FFFFFF")); p.drawEllipse(QPointF(cx, cy), r, r)
+        p.setBrush(QColor("#01411C")); p.drawEllipse(QPointF(cx + r * 0.3, cy - r * 0.18), r * 0.85, r * 0.85)
+        p.setBrush(QColor("#FFFFFF")); p.drawEllipse(QPointF(cx + r * 0.62, cy - r * 0.42), r * 0.22, r * 0.22)
+    elif code == "JP":
+        rect(0, 0, W, H, "#FFFFFF"); p.setBrush(QColor("#BC002D")); p.drawEllipse(QPointF(W / 2, H / 2), H * 0.3, H * 0.3)
+    elif code == "SG":
+        rect(0, 0, W, H / 2, "#EF3340"); rect(0, H / 2, W, H / 2, "#FFFFFF")
+        p.setBrush(QColor("#FFFFFF")); p.drawEllipse(QPointF(W * 0.2, H * 0.25), H * 0.15, H * 0.15)
+        p.setBrush(QColor("#EF3340")); p.drawEllipse(QPointF(W * 0.25, H * 0.25), H * 0.14, H * 0.14)
+    elif code == "AE":
+        rect(0, 0, W, H / 3, "#00732F"); rect(0, H / 3, W, H / 3, "#FFFFFF"); rect(0, H * 2 / 3, W, H / 3 + 0.3, "#000000")
+        rect(0, 0, W * 0.26, H, "#FF0000")
+    elif code == "CZ":
+        rect(0, 0, W, H / 2, "#FFFFFF"); rect(0, H / 2, W, H / 2, "#D7141A")
+        pa = QPainterPath(); pa.moveTo(0, 0); pa.lineTo(W / 2, H / 2); pa.lineTo(0, H); pa.closeSubpath()
+        p.setBrush(QColor("#11457E")); p.drawPath(pa)
+    p.setClipping(False)
+    pen = QPen(QColor(0, 0, 0, 60)); pen.setWidthF(0.6); p.setPen(pen); p.setBrush(Qt.NoBrush)
+    p.drawRoundedRect(QRectF(0.3, 0.3, W - 0.6, H - 0.6), 1.6, 1.6)
+    p.end()
+    pm.setDevicePixelRatio(2)
+    return pm
+
+
 class VpnBadge(QFrame):
-    """One badge for a profile's VPN, read by its own bridge: 'VPN on · US' (green) / 'VPN off' / 'VPN unknown'.
-    v1.0.37: the badge has ONE fixed width (the width of 'VPN on · US (hide.me)'); a longer text ends in '…' and the full
-    text is the first line of the tooltip. So the header (Open card, list row, Multi-View tile) never grows, shrinks
-    or shifts when the VPN state changes."""
+    """One badge for a profile's VPN, read by its own bridge.
+    v1.0.41 (compact): shield icon + ONE short word ('On', 'Off', 'No net', 'Not US', 'Blocked', 'Checking…',
+    'Switching…', 'Testing…', 'Failed', 'Closed', 'Unknown') + a small flag of the exit country (On / Not US; a globe
+    when the country is not known or has no drawn flag). Never 'VPN', 'hide.me' or a country code as text. The badge has
+    ONE fixed width in every state (every short word fits uncut); the full message (state, country name, which VPN:
+    Browsec / hide.me, last check) is the tooltip. text() keeps the full message (its first tooltip line)."""
     STYLES = {"on": ("#EAF8D2", "#1F7A1F", "#1F7A1F"), "off": ("#F0F2F4", "#2B3036", "#2B3036"),
               "unknown": ("#F0F2F4", "#2B3036", "#5B616B"), "noinet": ("#FDE8E8", "#B42318", "#B42318"),
               # v1.0.36 VPN fallback: running (amber) / failed (red)
@@ -316,8 +442,10 @@ class VpnBadge(QFrame):
                    "sent from your real IP. The Hark tabs are paused (blank) and come back as soon as a VPN works. WebRTC is "
                    "limited to the proxy. Press ↻ to try again now (hide.me USA, then Browsec); the automatic retry runs every 10 minutes.")
     NOINET_TIP = "Browsec says connected, but nothing loads through its server."
-    WIDTH_TEXT = "VPN on · US (hide.me)"        # v1.0.37: the badge text area is always exactly this wide
-    WIDTH_ALSO = ("Reconnecting Browsec…", "Fallback VPN failed", "VPN failed · traffic blocked")   # ...or the widest of these (each fits uncut)
+    # v1.0.41: every short word the badge can show; the badge is as wide as the widest one (+ the flag for On / Not US)
+    SHORT = {"on": "On", "off": "Off", "noinet": "No net", "notus": "Not US", "blocked": "Blocked", "fbfail": "Failed",
+             "fbrun": "Switching…", "checking": "Checking…", "testing": "Testing…", "closed": "Closed", "unknown": "Unknown"}
+    FLAG_STATES = ("on", "notus")
     REFRESH_HINT = "Press ↻ to check again (it fixes the VPN automatically if needed)."
 
     # v1.0.34: what each short reason means (tooltip)
@@ -335,38 +463,86 @@ class VpnBadge(QFrame):
         super().__init__()
         self.setObjectName("vpnBadge")
         h = QHBoxLayout(self)
-        h.setContentsMargins(9, 3, 11, 3)
-        h.setSpacing(5)
+        h.setContentsMargins(8, 3, 9, 3)
+        h.setSpacing(4)
         self.ic = QLabel()
         self.tx = QLabel()
         self.tx.setTextFormat(Qt.PlainText)
         self.tx.setWordWrap(False)
+        self.fl = QLabel()                    # v1.0.41: the exit country's flag (or a globe)
+        self.fl.setObjectName("vpnFlag")
         self.sz = size
         from PySide6.QtGui import QFont, QFontMetrics
         f = QFont(self.tx.font())
         f.setPixelSize(size)
         f.setWeight(QFont.DemiBold)
         self._fm = QFontMetrics(f)
-        self.text_w = max(self._fm.horizontalAdvance(t) for t in (self.WIDTH_TEXT,) + self.WIDTH_ALSO) + 4
-        self.tx.setFixedWidth(self.text_w)
+        self.flag_w, self.flag_h = size + 4, round((size + 4) * 2 / 3)
+        self.gap = 4
+        adv = self._fm.horizontalAdvance
+        # one content width for every state: the widest word alone, or the widest flag state's word + the flag
+        self.area_w = max(max(adv(t) for t in self.SHORT.values()),
+                          max(adv(self.SHORT[s]) for s in self.FLAG_STATES) + self.gap + self.flag_w) + 4
+        self.area = QWidget()
+        self.area.setFixedWidth(self.area_w)
+        a = QHBoxLayout(self.area)
+        a.setContentsMargins(0, 0, 0, 0)
+        a.setSpacing(self.gap)
+        a.addWidget(self.tx)
+        a.addWidget(self.fl)
+        a.addStretch(1)
+        self.fl.setFixedSize(self.flag_w, self.flag_h + 2)
         self.ic.setFixedSize(size + 4, size + 4)
         h.addWidget(self.ic)
-        h.addWidget(self.tx)
+        h.addWidget(self.area)
         self.state = None
         self.full_text = ""
+        self.short_text = ""
+        self.flag = ""                        # the flag shown: a country code, 'globe', or '' (none)
         self.listeners = []                   # called with (state, info) on every change
         self.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
         self.set_state("unknown", "")
 
     def text(self):
-        """The badge's full text (the label shows it elided to the fixed width)."""
+        """The badge's full message (the first tooltip line); the badge itself shows short_text + the flag."""
         return self.full_text
 
-    def _set_text(self, text):
-        self.full_text = text
-        shown = self._fm.elidedText(text, Qt.ElideRight, self.text_w - 2)
-        self.tx.setText(shown)
-        return shown != text
+    @staticmethod
+    def split_info(info):
+        """'US' / 'NL (hide.me)' / '(hide.me)' / '' -> (country code, 'hide.me' or '')."""
+        import re
+        s = (info or "").strip()
+        via = "hide.me" if "hide.me" in s else ""
+        m = re.match(r"^([A-Za-z]{2})\b", s.replace("(hide.me)", "").strip())
+        return (m.group(1).upper() if m else ""), via
+
+    def short_for(self, state, info=""):
+        """The one short word the badge shows for a state."""
+        if state == "fbrun":
+            return self.SHORT["testing"] if (info or "").lower().startswith("testing") else self.SHORT["fbrun"]
+        if state == "unknown" and info == "Browser closed":
+            return self.SHORT["closed"]
+        return self.SHORT.get(state, self.SHORT["unknown"])
+
+    def _show(self, short, flag, full):
+        self.full_text = full
+        self.short_text = short
+        self.flag = flag
+        w = self.area_w - ((self.flag_w + self.gap) if flag else 0)
+        self.tx.setFixedWidth(min(self._fm.horizontalAdvance(short) + 4, w))
+        self.tx.setText(self._fm.elidedText(short, Qt.ElideRight, w))
+        if flag:
+            from .style import is_dark, adapt_color
+            gc = "#5B616B"
+            self.fl.setPixmap(flag_pixmap(flag, self.flag_w, self.flag_h, adapt_color(gc, "text") if is_dark() else gc))
+            self.fl.show()
+        else:
+            self.fl.clear()
+            self.fl.hide()
+        return self.tx.text() != short
+
+    def _set_text(self, text):          # kept for callers of the old API: the full text, no flag
+        return self._show(self.short_for(self.state[0] if self.state else "unknown"), "", text)
 
     def set_checking(self, on, text="VPN checking…"):
         """v1.0.34: while its refresh icon checks the VPN the badge says so; the answer replaces it."""
@@ -375,30 +551,37 @@ class VpnBadge(QFrame):
             self.state = None
             self.setStyleSheet(f"QFrame#vpnBadge{{background:#F0F2F4;border-radius:12px;}}"
                                f"QLabel{{color:#2B3036;font-size:{self.sz}px;font-weight:600;background:transparent;}}")
-            self._set_text(text)
-            self.setToolTip("Checking this profile's VPN (a real page load; fixes it automatically if needed)")
+            self._show(self.SHORT["checking"], "", text)
+            self.setToolTip(text + "\nChecking this profile's VPN (a real page load; fixes it automatically if needed)")
         else:
-            self.set_state(*getattr(self, "_last", ("unknown", "", "")))
+            self.set_state(*getattr(self, "_last", ("unknown", "", "")), meta=getattr(self, "_meta", None))
 
-    def set_state(self, state, info, who=""):
+    def set_state(self, state, info, who="", meta=None):
+        """meta (optional, from Controller.vpn_meta): {'ext': 'Browsec' / 'hide.me', 't': last check (epoch s)}."""
         if getattr(self, "_checking", False):
             self._last = (state, info, who)           # shown when the check ends
+            self._meta = meta
             return
+        meta = meta or {}
         text = {"on": f"VPN on · {info}" if info else "VPN on", "off": "VPN off",
                 "noinet": "VPN · No internet",
                 "notus": "VPN · Not US",
                 "blocked": self.BLOCKED_TEXT,
                 "fbrun": info or "Switching VPN…",           # v1.0.37: the step alone (the shield says VPN)
                 "fbfail": info if (info or "").startswith("Fallback VPN failed (") else "Fallback VPN failed"}.get(state, f"VPN ? · {info}" if info else "VPN unknown")
+        cc, via = self.split_info(info) if state in self.FLAG_STATES else ("", "")
+        flag = flag_code(cc) if state in self.FLAG_STATES else ""
+        short = self.short_for(state, info)
         bg, fg, icol = self.STYLES.get(state, self.STYLES["unknown"])
-        if (state, text) != self.state:
-            self.state = (state, text)
+        if (state, text, flag) != self.state:
+            self.state = (state, text, flag)
             self.setStyleSheet(f"QFrame#vpnBadge{{background:{bg};border-radius:12px;}}"
                                f"QLabel{{color:{fg};font-size:{self.sz}px;font-weight:600;background:transparent;}}")
             from .style import is_dark, adapt_color
             self.ic.setPixmap(icons.pixmap("shield", self.sz + 2, adapt_color(icol, "text") if is_dark() else icol))
-            self._set_text(text)
+            self._show(short, flag, text)
         self._last = (state, info, who)
+        self._meta = meta
         fb1 = state == "on" and "hide.me" in (info or "")
         tip = {"on": (f"Fallback VPN hide.me connected · {info.replace('(hide.me)', '').strip() or 'country ?'} "
                       "(Browsec had no internet). Press ↻ to try Browsec again: if Browsec works it stays on Browsec, "
@@ -417,8 +600,21 @@ class VpnBadge(QFrame):
                          f"{info}: the VPN could not be fixed. See the profile's recovery log (••• > Open recovery log). "
                          "The next automatic try is after 10 minutes; press ↻ to try now."}.get(
             state, f"VPN status not verified: {info}. {self.WHY.get(info, '')} {self.REFRESH_HINT}".replace("  ", " "))
-        self.setToolTip(text + "\n" + tip)
-        self.setAccessibleName(f"VPN badge {who}: {text}".strip())
+        # v1.0.41: the details line (state, country name, which VPN, last check)
+        st_name = {"on": "On", "off": "Off", "noinet": "On, no internet", "notus": "On, not in United States",
+                   "blocked": "Blocked (kill switch)", "fbrun": "Switching", "fbfail": "Failed"}.get(state, "Unknown")
+        det = [f"State: {st_name}"]
+        if state in self.FLAG_STATES:
+            det.append("Country: " + (f"{COUNTRY_NAMES.get(cc, cc)} ({cc})" if cc else "unknown (geo lookup blocked)"))
+        vpn_name = via or meta.get("ext") or ("Browsec" if state in self.FLAG_STATES or state == "noinet" else "")
+        if vpn_name:
+            det.append(f"VPN: {vpn_name}")
+        t = meta.get("t") or 0
+        if t:
+            import time as _t
+            det.append("Last check: " + _t.strftime("%H:%M:%S", _t.localtime(t)))
+        self.setToolTip(text + "\n" + " · ".join(det) + "\n" + tip)
+        self.setAccessibleName(f"VPN badge {who}: {short}{(' ' + (cc or 'country unknown')) if flag else ''} - {text}".strip())
         for f in list(getattr(self, "listeners", [])):
             try:
                 f(state, info)
@@ -427,7 +623,7 @@ class VpnBadge(QFrame):
 
     def on_theme(self):
         self.state = None
-        self.set_state(*getattr(self, "_last", ("unknown", "", "")))
+        self.set_state(*getattr(self, "_last", ("unknown", "", "")), meta=getattr(self, "_meta", None))
 
 
 def clear_layout_widgets(lay):

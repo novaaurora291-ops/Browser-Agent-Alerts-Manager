@@ -310,8 +310,8 @@ try:
     b.set_state("on", "US")
     w0 = b.sizeHint().width()
     b.set_state("notus", "NL")
-    check("U11 badge 'VPN · Not US' red, tooltip names the actual country + 'locked to United States'",
-          b.text() == "VPN · Not US" and "#B42318" in b.styleSheet() and "Exit country is NL" in b.toolTip() and "locked to United States" in b.toolTip(), (b.text(), b.toolTip()))
+    check("U11 badge 'VPN · Not US' red (v1.0.41 shows 'Not US' + NL flag), tooltip names the actual country + 'locked to United States'",
+          b.text() == "VPN · Not US" and b.tx.text() == "Not US" and b.flag == "NL" and "#B42318" in b.styleSheet() and "Exit country is NL" in b.toolTip() and "locked to United States" in b.toolTip(), (b.text(), b.toolTip()))
     check("U11 same fixed badge width as 'VPN on · US' (header does not jump)", b.sizeHint().width() == w0, (w0, b.sizeHint().width()))
     b.set_state("notus", "CH (hide.me)")
     check("U11 hide.me non-US: tooltip 'Exit country is CH through hide.me'", "Exit country is CH through hide.me" in b.toolTip(), b.toolTip())
@@ -320,7 +320,7 @@ try:
           b.text() == vf.US_FAIL and b.toolTip().startswith(vf.US_FAIL) and "no other country" in b.toolTip() and b.sizeHint().width() == w0, (b.text(), b.toolTip()))
     b.set_state("blocked", "VPN failed: hide.me USA: nothing loads; Browsec has no internet")
     check("U11 v1.0.39 kill switch: badge 'VPN failed · traffic blocked' red, UNCUT on the fixed-width badge, same width",
-          b.text() == "VPN failed · traffic blocked" and b.tx.text() == b.text() and "#B42318" in b.styleSheet() and b.sizeHint().width() == w0,
+          b.text() == "VPN failed · traffic blocked" and b.tx.text() == "Blocked" and "#B42318" in b.styleSheet() and b.sizeHint().width() == w0,
           (b.text(), b.tx.text(), b.sizeHint().width(), w0))
     check("U11 ...tooltip explains the kill switch (blocked on purpose, real IP never used, ↻ retries) + the last attempt",
           "Kill switch ON" in b.toolTip() and "real IP" in b.toolTip() and "↻" in b.toolTip() and "Browsec has no internet" in b.toolTip(), b.toolTip())

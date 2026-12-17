@@ -137,7 +137,7 @@ btn.click()
 pump(0.15)
 check("click -> a fresh look + ONE real internet test, for profile A only (none for B)",
       types(ctl, "cent001") == ["vpn_check", "vpn_nettest"] and not ctl.bridge.commands.get("cent002"), dict(ctl.bridge.commands))
-check("while waiting: 'VPN checking…' on the badge, icon disabled + spinning", badge.tx.text() == "VPN checking…" and not btn.isEnabled() and btn.busy() and btn.angle != 0,
+check("while waiting: 'VPN checking…' on the badge, icon disabled + spinning", badge.tx.text() == "Checking…" and not btn.isEnabled() and btn.busy() and btn.angle != 0,
       (badge.tx.text(), btn.isEnabled(), btn.busy(), btn.angle))
 btn.click()
 pump(0.1)
@@ -145,12 +145,12 @@ check("a second click while waiting asks nothing more", len(ctl.bridge.commands.
 check("a click on the badge's own check while it runs (another icon / auto) joins it: 'busy', nothing sent",
       ctl.vpnfb.start_check(a) == "busy" and len(ctl.bridge.commands.get("cent001", [])) == 2)
 badge.set_state("unknown", "periodic refresh", who=a.name)       # a periodic UI refresh during the check does not flash
-check("a periodic refresh during the check keeps 'VPN checking…'", badge.tx.text() == "VPN checking…", badge.tx.text())
+check("a periodic refresh during the check keeps 'Checking…'", badge.tx.text() == "Checking…", badge.tx.text())
 answer(ctl, a, "US")
 ctl.vpnfb.on_job(a, {"type": "vpn_nettest", "ok": True, "tries": [{"via": "hark tab", "net": True}]})
 pump(0.3)
 check("fresh answer + internet test ok -> badge 'VPN on · US', spinner stopped, icon enabled again, nothing else sent",
-      badge.tx.text() == "VPN on · US" and btn.isEnabled() and not btn.busy() and types(ctl, "cent001") == ["vpn_check", "vpn_nettest"],
+      badge.tx.text() == "On" and badge.flag == "US" and badge.text() == "VPN on · US" and btn.isEnabled() and not btn.busy() and types(ctl, "cent001") == ["vpn_check", "vpn_nettest"],
       (badge.tx.text(), btn.isEnabled(), btn.busy(), types(ctl, "cent001")))
 check("profile B untouched (still unknown, no command)", ctl.vpn(b)[0] == "unknown" and not ctl.bridge.commands.get("cent002"), ctl.vpn(b))
 # B: its bridge is not reachable -> one read-only look; no answer -> what the Manager knows after the timeout
@@ -176,16 +176,16 @@ check("bridge 'noinet' -> red 'VPN · No internet' (v1.0.37 shorter text) + the 
 ctl.state[b.directory].update(vpn={"state": "on", "country": "", "why": "country check blocked"}, vpn_t=time.time())
 badge_b.set_state(*ctl.vpn(b), who=b.name)
 check("v1.0.35 pages load, IP-country services blocked -> green 'VPN on' (country ?) with 'Connected, country check blocked' tooltip, not 'Proxy not answering'",
-      ctl.vpn(b) == ("on", "") and badge_b.tx.text() == "VPN on" and "Connected, country check blocked" in badge_b.toolTip()
+      ctl.vpn(b) == ("on", "") and badge_b.tx.text() == "On" and badge_b.flag == "globe" and "Connected, country check blocked" in badge_b.toolTip()
       and "#1F7A1F" in badge_b.styleSheet(), (ctl.vpn(b), badge_b.tx.text(), badge_b.toolTip()))
 ctl.state[b.directory].update(vpn={"state": "on", "country": "NL", "via": "pac", "why": "country check blocked"}, vpn_t=time.time())
 badge_b.set_state(*ctl.vpn(b), who=b.name)
 check("v1.0.39 country NL from the VPN's proxy setup -> red 'VPN · Not US' (US lock), tooltip names NL",
-      ctl.vpn(b) == ("notus", "NL") and badge_b.tx.text() == "VPN · Not US" and "Exit country is NL" in badge_b.toolTip() and "#B42318" in badge_b.styleSheet(),
+      ctl.vpn(b) == ("notus", "NL") and badge_b.tx.text() == "Not US" and badge_b.flag == "NL" and "Exit country is NL" in badge_b.toolTip() and "#B42318" in badge_b.styleSheet(),
       (ctl.vpn(b), badge_b.tx.text(), badge_b.toolTip()))
 ctl.state[b.directory].update(vpn={"state": "on", "country": "US", "via": "pac", "why": "country check blocked"}, vpn_t=time.time())
 badge_b.set_state(*ctl.vpn(b), who=b.name)
-check("v1.0.35 country from the VPN's proxy setup -> 'VPN on · US'", badge_b.tx.text() == "VPN on · US", badge_b.tx.text())
+check("v1.0.35 country from the VPN's proxy setup -> 'VPN on · US' (v1.0.41: 'On' + US flag)", badge_b.tx.text() == "On" and badge_b.flag == "US" and badge_b.text() == "VPN on · US", badge_b.tx.text())
 ctl.state[b.directory].update(vpn={"state": "unknown", "why": "no page check"}, vpn_t=time.time())
 badge_b.set_state(*ctl.vpn(b), who=b.name)
 check("v1.0.35 no hark.com tab to test page traffic -> 'VPN ? · No Hark tab to check' with how to fix it",
