@@ -32,6 +32,7 @@ FRAME_EVERY = 1.0       # s between two captures of one tile (polling fallback)
 FPS_POLL = 1.0          # pictures / s for the polling fallback
 LEVELS = [(72, 960), (62, 820), (52, 700), (42, 560), (34, 440)]   # (JPEG quality, max width): the stream adapts per phone
 WANT_FOR = 5.0          # s a frame request keeps a tile's capture running
+START_FOR = 60.0        # s an Agents > Offline "Open" shows Starting… (v1.0.42) until the profile shows up as running
 PICK_WAIT = 60.0        # s for the profile's bridge to take the voice note
 DELIVER_WAIT = 420.0    # s for the bridge's page to confirm the send (long upload + Hark's 90 s confirm)
 URL_WAIT = 45.0         # s for cloudflared to name the trycloudflare URL
@@ -529,7 +530,11 @@ class PhoneLink(QObject):
     def _snapshot(self):
         """Every open Multi-View tile, then (v1.0.28) every other running profile of this Manager: each one gets a
         live picture on the phone, from its window (PrintWindow) or, when the window gives none (minimized, hidden),
-        from its bridge's screencast."""
+        from its bridge's screencast.
+        v1.0.42: 'running' = its browser is really open (a Multi-View pane, a window / docked window of it, or one of its
+        own Cent processes shows a window). A bridge that checked in a moment ago or Cent left running in the background
+        with no window is NOT running any more: those profiles, and every closed one, go to the Agents tab's Offline
+        list (with an Open button) and never to the Live grid."""
         mv = self._mv()
         tiles = []
         mv_open = bool(mv is not None and mv.isVisible())
@@ -541,6 +546,7 @@ class PhoneLink(QObject):
                     continue
                 seen.add(p.directory)
                 tiles.append(self._tile_rec(p, int(pane.hwnd or 0), True))
+        offline = []
         for p in list(self.ctl.profiles):
             if p.directory in seen:
                 continue
@@ -549,15 +555,27 @@ class PhoneLink(QObject):
             if not hw and wins:
                 vis = [w for w in wins if not w[3]]
                 hw = int((vis or wins)[0][0])
-            if hw or self.ctl.bridge_seen(p, 75) or self._proc_running(p):
+            st = self._proc_state(p)
+            if hw or wins or st == "open":
                 tiles.append(self._tile_rec(p, hw, False))
+            else:
+                offline.append(self._off_rec(p, st))
+        starting = self.__dict__.setdefault("starting", {})
+        for t in tiles:
+            starting.pop(t["id"], None)          # it came up: no longer "Starting…"
         with self.lock:
-            self.snap = {"tiles": tiles, "mv_open": mv_open, "t": time.time()}
+            self.snap = {"tiles": tiles, "offline": offline, "mv_open": mv_open, "t": time.time()}
+
+    def _proc_state(self, p):
+        """v1.0.42: the profile's process state from the last background read: 'open' (a process of its own
+        --user-data-dir shows a window), 'background' (Cent still runs, no window) or '' (closed / not read yet)."""
+        self._proc_running(p)
+        return str((getattr(self, "_procs", None) or {}).get(p.directory) or "")
 
     def _proc_running(self, p):
-        """v1.0.34: the profile's Cent runs (a process with its --user-data-dir): a running profile is Online on the phone
-        even while its bridge is slow and no window of it is seen. The process list is read off the UI thread, at most
-        every 5 s; until the first read finishes the answer is False (the window / bridge checks still apply)."""
+        """v1.0.34: the profile's Cent runs (a process with its --user-data-dir). The process list is read off the UI
+        thread, at most every 5 s; until the first read finishes the answer is False (the window checks still apply).
+        v1.0.42: only 'open' counts (a window of it is up); 'background' (no window) is offline on the phone."""
         now = time.time()
         if now - getattr(self, "_procs_t", 0) > 5.0 and not getattr(self, "_procs_busy", False):
             self._procs_busy, self._procs_t = True, now
@@ -570,16 +588,24 @@ class PhoneLink(QObject):
                     st = {}
                     for q in profs:
                         try:
-                            st[q.directory] = bool(self.ctl.profile_state(q, snap))
+                            st[q.directory] = str(self.ctl.profile_state(q, snap) or "")
                         except Exception:
-                            st[q.directory] = False
+                            st[q.directory] = ""
                     self._procs = st
                 except Exception as e:
                     log(f"phone link: process check failed: {e!r}")
                 finally:
                     self._procs_busy = False
             threading.Thread(target=run, daemon=True, name="phone-link-procs").start()
-        return bool((getattr(self, "_procs", None) or {}).get(p.directory))
+        return (getattr(self, "_procs", None) or {}).get(p.directory) == "open"
+
+    def _off_rec(self, p, st=""):
+        """v1.0.42: one closed profile for the Agents tab's Offline list."""
+        d, m = self.ctl.usage.left(p.tag)
+        t0 = (self.__dict__.get("starting") or {}).get(p.tag, 0)
+        return {"id": p.tag, "dir": p.directory, "name": p.name, "usage": phone_link.usage_pill(d, m),
+                "state": "background" if st == "background" else "closed",
+                "starting": bool(t0 and time.time() - t0 < START_FOR)}
 
     def _tile_rec(self, p, hw, in_mv):
         d, m = self.ctl.usage.left(p.tag)
@@ -716,7 +742,10 @@ class PhoneLink(QObject):
                                               and (not f.get("jpeg") or now - f.get("t", 0) > 8)) else ""
                 out.append({"id": t["id"], "name": t["name"], "usage": t["usage"], "hidden": hidden, "online": True,
                             "checked": t["checked"], "bridge": t["bridge"], "mv": t["mv"]})
-            r = {"ok": True, "mv_open": s["mv_open"], "version": _version(), "tiles": out}
+            off = [{"id": o["id"], "name": o["name"], "usage": o["usage"], "state": o["state"], "starting": o["starting"]}
+                   for o in s.get("offline", [])]
+            r = {"ok": True, "mv_open": s["mv_open"], "version": _version(), "tiles": out, "offline": off,
+                 "counts": {"running": len(out), "offline": len(off)}}
         u = self._update_brief()
         if u:
             r["update"] = u
@@ -992,6 +1021,31 @@ class PhoneLink(QObject):
                 ok = bool(p and self.ctl.focus_profile(p))
             log(f"phone link: Focus {tile} -> {ok}")
             return {"ok": bool(ok), "msg": "Tile focused on PC" if ok else "", "err": "" if ok else "Not found on the PC"}
+        return self.ui(run)
+
+    def start_profile(self, tile):
+        """v1.0.42 Agents > Offline > Open: start a closed profile on the PC through the same path as the Manager's own
+        Play button (Controller.launch). Refused while Allow phone control is OFF (the server already answers 403)."""
+        off = self._control_off()
+        if off:
+            return off
+
+        def run():
+            p = next((q for q in list(self.ctl.profiles) if q.tag == tile), None)
+            if p is None:
+                return {"ok": False, "err": "Profile not found on the PC"}
+            if self._tile(tile) is not None:
+                return {"ok": True, "running": True, "msg": f"{p.name} is already running"}
+            starting = self.__dict__.setdefault("starting", {})
+            if time.time() - starting.get(tile, 0) < 20:
+                return {"ok": True, "starting": True, "msg": f"Starting {p.name}\u2026"}
+            exe = self.ctl.cent_exe() if hasattr(self.ctl, "cent_exe") else "x"
+            if not exe:
+                return {"ok": False, "err": "Cent Browser path is not set on the PC"}
+            self.ctl.launch(p)
+            starting[tile] = time.time()
+            log(f"phone link: Open (start) {p.tag} '{p.name}' from the phone")
+            return {"ok": True, "starting": True, "msg": f"Starting {p.name}\u2026"}
         return self.ui(run)
 
     def usage(self, tile):

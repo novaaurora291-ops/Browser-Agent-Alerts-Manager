@@ -49,7 +49,7 @@ CF_NAME = "cloudflared.exe"
 # 403 control_off and the backend is never called; watching (tiles, frames, streams, Screens, WebRTC video, usage) stays.
 CONTROL_OFF_MSG = "Control is turned off on the PC"
 CONTROL_ROUTES = ("/api/input", "/api/focus", "/api/tile/send", "/api/voice/begin", "/api/voice/upload",
-                  "/api/msg/begin", "/api/msg/file", "/api/msg/send")
+                  "/api/msg/begin", "/api/msg/file", "/api/msg/send", "/api/profile/start")
 STEPS = [
     "Scan with phone camera (or open the link)",
     "Enter the PIN",
@@ -747,6 +747,12 @@ class PhoneServer:
                         if len(txt) > MAX_TEXT:
                             return self._json({"ok": False, "err": f"Message too long ({MAX_TEXT} characters max)"}, 413)
                         return self._json(srv.backend.msg_send(m, txt))
+                    if path == "/api/profile/start" and hasattr(srv.backend, "start_profile"):
+                        # v1.0.42 Agents > Offline > Open: start a closed profile on the PC (Play path); a control route
+                        if not TILE_RE.match(t):
+                            return self._json({"ok": False, "err": "Profile not found"}, 400)
+                        srv.hits["start"] = srv.hits.get("start", 0) + 1
+                        return self._json(srv.backend.start_profile(t))
                     if path == "/api/usage":
                         return self._json(srv.backend.usage(t))
                     if path == "/api/voice/begin":

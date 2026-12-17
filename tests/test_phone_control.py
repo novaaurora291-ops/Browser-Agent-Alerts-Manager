@@ -73,6 +73,7 @@ class FakePL:
     msg_begin = pb.PhoneLink.msg_begin
     msg_file = pb.PhoneLink.msg_file
     msg_send = pb.PhoneLink.msg_send
+    start_profile = pb.PhoneLink.start_profile
 
     def __init__(self, s):
         self.ctl = types.SimpleNamespace(settings=s)
@@ -102,8 +103,8 @@ ph.set_control_allowed(False)
 check("backend: setting the same value again does not write settings.json again", fs.saves == 1, fs.saves)
 outs = [ph.input({"action": "click", "kind": "monitor", "id": 1, "x": .5, "y": .5}), ph.focus("lvA"), ph.tile_send("lvA", "hi"),
         ph.voice_begin("lvA"), ph.voice_upload("abcdef0123456789", b"x", "webm"), ph.msg_begin("lvA"),
-        ph.msg_file("abcdef0123456789", "a.png", "image/png", b"x"), ph.msg_send("abcdef0123456789", "hi")]
-check("backend second line of defence: input / focus / tile_send / voice / phone message (begin, file, send) refuse while OFF, nothing touched",
+        ph.msg_file("abcdef0123456789", "a.png", "image/png", b"x"), ph.msg_send("abcdef0123456789", "hi"), ph.start_profile("lvA")]
+check("backend second line of defence: input / focus / tile_send / voice / phone message (begin, file, send) / v1.0.42 Open (start profile) refuse while OFF, nothing touched",
       all(o.get("ok") is False and o.get("error") == "control_off" and o.get("err") == pl.CONTROL_OFF_MSG for o in outs) and not ph.touched,
       (outs, ph.touched))
 ph.set_control_allowed(True)
@@ -174,6 +175,9 @@ class FB:
     def msg_send(self, m, text):
         self.calls.append(("msg_send", len(text))); return {"ok": True, "state": "queued"}
 
+    def start_profile(self, t):
+        self.calls.append(("start", t)); return {"ok": True, "starting": True}
+
     def thumbs(self):
         self.calls.append("thumbs"); return [{"id": "lvA", "jpeg": b"\xff\xd8A"}, {"id": "lvB", "jpeg": b"\xff\xd8BB"}]
 
@@ -222,13 +226,14 @@ INPUT = [
     ("phone message: begin", "/api/msg/begin", {"tile": "lvA"}),
     ("phone message: attachment upload", "/api/msg/file?mid=abcdef0123456789&name=photo%201.png", b"\x89PNG\r\n" + b"0" * 2048),
     ("phone message: send", "/api/msg/send", {"mid": "abcdef0123456789", "text": "with files"}),
+    ("v1.0.42 Agents > Offline > Open (start profile)", "/api/profile/start", {"tile": "lvA"}),
 ]
 
 # ON (default): everything reaches the backend
 fb.calls.clear()
 on_res = [(name, req("POST", path, body, C)[0]) for name, path, body in INPUT]
 check("ON (default): every input route answers 200", all(s == 200 for _, s in on_res), on_res)
-check("ON: every input reached the backend (14 calls)", len(fb.calls) == len(INPUT), fb.calls)
+check("ON: every input reached the backend (15 calls)", len(fb.calls) == len(INPUT), fb.calls)
 check("ON: the attachment name is URL-decoded and its type passed on", ("msg_file", "photo 1.png", "application/octet-stream", 2054, False) in fb.calls
       or any(c[0] == "msg_file" and c[1] == "photo 1.png" for c in fb.calls if isinstance(c, tuple)), fb.calls)
 # v1.0.34 limits: long text, big files, one answer with every tile's picture
