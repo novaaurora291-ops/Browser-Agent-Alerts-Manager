@@ -48,12 +48,16 @@ def unit():
     a = src.index("    def on_scrolled")
     e = [i for i in (src.find("    def scroll_settled", a), src.find("    def clip_popups(self):", a)) if i > 0]
     on = src[a:min(e)]
-    check("U1 on_scrolled does no per-window Win32 work per scroll step (no keep_in_place / notify_moved loop)",
-          "keep_in_place()" not in on and "notify_moved" not in on, on[:400])
+    check("U1 a scroll step does no expensive per-window work (no keep_in_place / EnumWindows / popup clipping; "
+          "v1.0.47 only one batched host move + posted WM_MOVE)",
+          "keep_in_place()" not in on and "owned_popups" not in on and "clip_popups(" not in on, on[:400])
     check("U2 scroll work is coalesced: a settle timer runs the follow-up once scrolling stops",
           "_settle_t" in src and "def scroll_settled" in src)
-    check("U3 the grid canvas is opaque and NOT native (Qt scrolls the painted grid; a native canvas repainted everything)",
-          "self.canvas.setAutoFillBackground(True)" in src and "self.canvas.setAttribute(Qt.WA_NativeWindow, True)" not in src)
+    check("U3 the grid canvas is NOT native and NOT bit-blitted on scroll (v1.0.47: blitting left ghost bands)",
+          "BLIT_SCROLL = False" in src and "self.canvas.setAutoFillBackground(self.BLIT_SCROLL)" in src
+          and "self.canvas.setAttribute(Qt.WA_NativeWindow, True)" not in src)
+    check("U11 v1.0.47: each scroll step moves the pane hosts in the same frame, in one batch (follow_hosts / DeferWindowPos)",
+          "self.follow_hosts()" in on and "def move_children" in csrc and "DeferWindowPos" in csrc, on[:400])
     check("U9 one EnumWindows pass per upkeep tick for bubbles + dialogs", "owned_popups_and_dialogs" in src
           and "def owned_popups_and_dialogs" in csrc)
     bv = open(os.path.join(ROOT, "hark_manager", "ui", "browser_view.py"), encoding="utf-8").read()
@@ -485,12 +489,14 @@ def e2e():
     wm, ws = results["wheel"]
     dm, ds = results["drag"]
     if STRICT:
-        # about one 60 Hz frame (v1.0.44 measured ~38 ms); the hard limit is the stall
-        check("E8 wheel: median step <= 20 ms (about one frame)", wm <= 20, wm)
-        check("E9 wheel: max UI stall < 50 ms", ws < 50, ws)
-        check("E10 scrollbar drag: median step <= 20 ms (about one frame)", dm <= 20, dm)
-        check("E11 scrollbar drag: max UI stall < 50 ms", ds < 50, ds)
-        check("E12 buttons: max UI stall < 50 ms", results["buttons_stall"] < 50, results["buttons_stall"])
+        # v1.0.47: correctness first - every step now moves the browsers with their panes and repaints the visible
+        # headers / covers (no stale bit-blit: tests/test_grid_ghost.py), so the v1.0.45 "one frame" target (which came
+        # with ghosting) is replaced by "clearly better than v1.0.44" (v1.0.44 measured: wheel 37.8 ms median, stalls 56-66 ms)
+        check("E8 wheel: median step <= 33 ms", wm <= 33, wm)
+        check("E9 wheel: max UI stall < 60 ms", ws < 60, ws)
+        check("E10 scrollbar drag: median step <= 33 ms", dm <= 33, dm)
+        check("E11 scrollbar drag: max UI stall < 60 ms", ds < 60, ds)
+        check("E12 buttons: max UI stall < 60 ms", results["buttons_stall"] < 60, results["buttons_stall"])
     # --- clean exit
     try:
         mv.close()

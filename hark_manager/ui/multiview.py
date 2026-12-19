@@ -1114,6 +1114,7 @@ class GetCoversDialog(QDialog):
 
 class MultiView(QWidget):
     SETTLE_MS = 150            # v1.0.45: the grid counts as "scrolling" until it was still this long
+    BLIT_SCROLL = False        # v1.0.47: never let Qt bit-blit old grid pixels on a scroll step (ghost bands, see above)
 
     def __init__(self, ctl, release_main=None, dock=None):
         super().__init__(None, Qt.Window)
@@ -1237,12 +1238,16 @@ class MultiView(QWidget):
         self.canvas = QWidget()
         self.canvas.setObjectName("mvCanvas")
         # v1.0.45 smooth scrolling: the canvas stays a plain (non-native) widget - measured, a native canvas makes Qt
-        # repaint the whole visible grid on every step and could stall a thumb drag for seconds - and it is opaque, so
-        # Qt scrolls the already painted grid and repaints only the strip that comes into view.
-        self.canvas.setAutoFillBackground(True)
-        _pal = self.canvas.palette()
-        _pal.setColor(self.canvas.backgroundRole(), QColor("#2A303B"))
-        self.canvas.setPalette(_pal)
+        # repaint the whole visible grid on every step and could stall a thumb drag for seconds.
+        # v1.0.47: but it is NOT opaque any more, so Qt never bit-blits ("scrolls") the old pixels of the grid: with the
+        # docked browsers (native windows) above the canvas that copied stale header / cover bands and left stacked
+        # ghost copies on the user's screen. Each step repaints the visible headers / covers (cheap: plain widgets and
+        # the cached cover render); the viewport paints the grid background.
+        self.canvas.setAutoFillBackground(self.BLIT_SCROLL)
+        if self.BLIT_SCROLL:
+            _pal = self.canvas.palette()
+            _pal.setColor(self.canvas.backgroundRole(), QColor("#2A303B"))
+            self.canvas.setPalette(_pal)
         self.cv = QVBoxLayout(self.canvas)
         self.cv.setContentsMargins(0, 0, 0, 0)
         self.scroll.setWidget(self.canvas)
@@ -1473,17 +1478,51 @@ class MultiView(QWidget):
         QTimer.singleShot(0, self.size_canvas)
 
     def on_scrolled(self, *_):
-        """v1.0.45: a scroll step only moves the native canvas (Qt, one window); the docked browsers ride along inside
-        it. Nothing per window happens here (no SetWindowPos / WM_MOVE / EnumWindows / SetWindowRgn per step): that ran
-        for every pane on every wheel notch / thumb move and made the grid hang. It runs once when scrolling stops."""
+        """v1.0.47: every scroll step moves the docked browsers WITH their panes in the same frame: one batched
+        DeferWindowPos of the pane hosts (only the ~12 host windows, each browser is a child of its host and rides
+        along). v1.0.45 left them to Qt / to the settle timer, so on the user's PC the browsers lagged behind their
+        headers mid-scroll and Qt's scrolled pixels left stacked ghost copies of headers / cover strips. The expensive
+        per-browser work (WM_MOVE, EnumWindows for popups, popup regions) still runs once after SETTLE_MS of stillness."""
         self.scrolling = True
         self._clip_t.stop()
+        self.follow_hosts()
         self._settle_t.start()
+
+    def follow_hosts(self):
+        """Put every pane's native host window where Qt's layout has it now (viewport client px), all in one batch."""
+        try:
+            import win32gui
+            vp = self.scroll.viewport()
+            vh = vp.internalWinId()
+            if not vh:
+                return
+            vh = int(vh)
+            k = vp.devicePixelRatioF()
+            moves = []
+            for p in self.panes:
+                hid = p.host.internalWinId()
+                if not hid or not p.host.isVisible():
+                    continue
+                hid = int(hid)
+                pt = p.host.mapTo(vp, QPoint(0, 0))
+                x, y = int(round(pt.x() * k)), int(round(pt.y() * k))
+                l, t, _, _ = win32gui.GetWindowRect(hid)
+                cx, cy = win32gui.ScreenToClient(vh, (l, t))
+                if abs(cx - x) > 1 or abs(cy - y) > 1:
+                    moves.append((hid, x, y))
+            if moves:
+                chrome.move_children(moves)
+            for p in self.panes:
+                if p.hwnd and p.host.isVisible():
+                    chrome.notify_moved(p.hwnd)     # posted (async): the browser re-syncs its surface to the new place
+        except Exception as e:
+            log(f"multiview follow_hosts: {e}")
 
     def scroll_settled(self):
         """The grid stopped scrolling: check each docked window once, let the browsers re-anchor their bubbles to
         where they are now (WM_MOVE), and clip / place popups and dialogs once."""
         self.scrolling = False
+        self.follow_hosts()
         for p in self.panes:
             if p.hwnd:
                 p.keep_in_place()

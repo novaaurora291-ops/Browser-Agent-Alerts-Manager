@@ -958,6 +958,32 @@ def owned_popups_and_dialogs(owners):
     return pops, dlgs
 
 
+_u32m = ctypes.WinDLL("user32")
+_u32m.BeginDeferWindowPos.restype = ctypes.c_void_p
+_u32m.BeginDeferWindowPos.argtypes = [ctypes.c_int]
+_u32m.DeferWindowPos.restype = ctypes.c_void_p
+_u32m.DeferWindowPos.argtypes = [ctypes.c_void_p, wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int,
+                                 ctypes.c_int, ctypes.c_int, ctypes.c_uint]
+_u32m.EndDeferWindowPos.argtypes = [ctypes.c_void_p]
+_u32m.SetWindowPos.argtypes = [wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+                               ctypes.c_uint]
+
+
+def move_children(moves):
+    """v1.0.47: move several child windows [(hwnd, x, y) in their parent's client px] in ONE batch (DeferWindowPos),
+    so they all land in the same frame. Size, z-order and activation are left alone."""
+    flags = 0x0001 | 0x0004 | 0x0010 | 0x0200          # SWP_NOSIZE | NOZORDER | NOACTIVATE | NOOWNERZORDER
+    hdwp = _u32m.BeginDeferWindowPos(len(moves))
+    for h, x, y in moves:
+        if hdwp:
+            hdwp = _u32m.DeferWindowPos(hdwp, h, None, int(x), int(y), 0, 0, flags)
+    if hdwp:
+        if _u32m.EndDeferWindowPos(hdwp):
+            return
+    for h, x, y in moves:                               # the batch failed: one by one
+        _u32m.SetWindowPos(h, None, int(x), int(y), 0, 0, flags)
+
+
 def has_modal(hwnd):
     """A docked window that is blocked by a modal dialog (its owner window is disabled while the dialog is open)."""
     try:
