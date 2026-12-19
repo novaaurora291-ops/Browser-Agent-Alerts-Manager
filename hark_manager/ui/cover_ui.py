@@ -170,12 +170,25 @@ class CoverStrip(QFrame):
 
     def paintEvent(self, e):
         super().paintEvent(e)
-        p = QPainter(self)
-        p.setRenderHint(QPainter.Antialiasing)
-        p.setRenderHint(QPainter.SmoothPixmapTransform)
+        # v1.0.45: the scaled cover + fade + title is rendered once per size / cover / title and then only copied, so
+        # scrolling the Live Multi-View grid never re-scales the cover image on every repaint
         r = QRectF(self.rect()).adjusted(6, 4, -6, -4)
         lim = (self.msg.geometry().left() if self.msg.isVisible() else self.b_get.geometry().left()) - 12
-        _cover_paint(p, r, self.pix, self.title, radius=9.0, dim=self.state == "busy" and not self.pix.isNull(), title_right=lim)
+        dim = self.state == "busy" and not self.pix.isNull()
+        k = self.devicePixelRatioF()
+        key = (self.width(), self.height(), k, self.pix.cacheKey(), self.title, dim, lim)
+        if getattr(self, "_cache_key", None) != key or getattr(self, "_cache", None) is None:
+            img = QPixmap(max(1, int(self.width() * k)), max(1, int(self.height() * k)))
+            img.setDevicePixelRatio(k)
+            img.fill(Qt.transparent)
+            q = QPainter(img)
+            q.setRenderHint(QPainter.Antialiasing)
+            q.setRenderHint(QPainter.SmoothPixmapTransform)
+            _cover_paint(q, r, self.pix, self.title, radius=9.0, dim=dim, title_right=lim)
+            q.end()
+            self._cache, self._cache_key = img, key
+        p = QPainter(self)
+        p.drawPixmap(0, 0, self._cache)
         p.end()
 
 

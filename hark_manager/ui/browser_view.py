@@ -90,12 +90,24 @@ class Host(QWidget):
     """A native child window the browser window is parented to."""
     resized = Signal()
 
-    def __init__(self):
+    def __init__(self, foreign_paint=False):
         super().__init__()
         EmbedFocus.install()
         self.setAttribute(Qt.WA_NativeWindow, True)
         self.setAttribute(Qt.WA_DontCreateNativeAncestors, True)
+        # v1.0.45 (Live Multi-View panes): the docked browser paints this whole window itself, so Qt never paints or
+        # flushes it (no back-buffer copy of every visible pane on each grid scroll step, no Qt paint over the browser)
+        self.foreign_paint = foreign_paint
+        if foreign_paint:
+            self.setAttribute(Qt.WA_PaintOnScreen, True)
+            self.setAttribute(Qt.WA_NoSystemBackground, True)
+            self.setAttribute(Qt.WA_OpaquePaintEvent, True)
         self.setMinimumSize(300, 200)
+
+    def paintEngine(self):
+        if self.foreign_paint:
+            return None
+        return super().paintEngine()
 
     def resizeEvent(self, e):
         super().resizeEvent(e)

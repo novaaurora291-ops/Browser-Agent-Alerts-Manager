@@ -220,6 +220,10 @@ class Startup(QObject):
 
 def main():
     QApplication.setHighDpiScaleFactorRoundingPolicy(Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
+    # v1.0.45: a native browser host must not turn all its sibling widgets into native windows (Qt's default):
+    # in the Live Multi-View that made ~150 native windows (every label / button of every pane) and every scroll
+    # step repainted and moved each of them, so scrolling through the grid hung
+    QApplication.setAttribute(Qt.AA_DontCreateNativeWidgetSiblings, True)
     app = QApplication(sys.argv)
     app.setApplicationName("Hark Browser Manager")
     app.setQuitOnLastWindowClosed(False)

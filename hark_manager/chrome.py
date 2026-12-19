@@ -948,6 +948,16 @@ def owned_dialogs(owners):
     return {o: [w for w in ws if popup_kind(w, o) == "dialog"] for o, ws in _owned_visible(owners).items()}
 
 
+def owned_popups_and_dialogs(owners):
+    """(owned_popups(owners), owned_dialogs(owners)) from a single EnumWindows pass (v1.0.45)."""
+    pops, dlgs = {}, {}
+    for o, ws in _owned_visible(owners).items():
+        kinds = [(w, popup_kind(w, o)) for w in ws]
+        pops[o] = [w for w, k in kinds if k == "bubble"]
+        dlgs[o] = [w for w, k in kinds if k == "dialog"]
+    return pops, dlgs
+
+
 def has_modal(hwnd):
     """A docked window that is blocked by a modal dialog (its owner window is disabled while the dialog is open)."""
     try:

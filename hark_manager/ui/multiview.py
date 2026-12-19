@@ -367,6 +367,7 @@ class GridBar(QFrame):
     """Always visible "Grid" scrollbar on the right edge, outside the panes (▲ / thumb / ▼). It mirrors the grid
     scroll area's own vertical bar (kept hidden): dragging it, ▲ / ▼ (one grid row at a time) and the wheel over
     headers / gaps all move the same value."""
+    FRAME_MS = 0               # v1.0.45: thumb moves queued in one event-loop pass collapse into one grid move
 
     def __init__(self, mv, inner):
         super().__init__()
@@ -411,7 +412,13 @@ class GridBar(QFrame):
             w.setFocusPolicy(Qt.NoFocus)        # keys typed for a pane never land on the Grid controls
         inner.rangeChanged.connect(self.sync_range)
         inner.valueChanged.connect(self._from_inner)
+        # v1.0.45: dragging the thumb can send hundreds of moves a second: moves that pile up while the grid is busy
+        # collapse into one (the newest position wins), so the scroll never queues up behind the mouse
+        self.bar.setTracking(True)
+        self._bar_val = None
+        self._bar_t = QTimer(self, singleShot=True, interval=self.FRAME_MS, timeout=self._apply_bar)
         self.bar.valueChanged.connect(self._from_bar)
+        self.bar.sliderReleased.connect(self._apply_bar)
         self.sync_range(inner.minimum(), inner.maximum())
 
     def sync_range(self, lo, hi):
@@ -428,7 +435,23 @@ class GridBar(QFrame):
             self.bar.setValue(val)
 
     def _from_bar(self, val):
-        if self.inner.value() != val:
+        if self.inner.value() == val:
+            return
+        if not self.bar.isSliderDown():
+            self._bar_val = None
+            self.inner.setValue(val)          # a click in the groove / keys: at once
+            return
+        first = self._bar_val is None and not self._bar_t.isActive()
+        self._bar_val = val
+        if first:
+            self._apply_bar()                 # the first move goes at once, the rest after pending input
+            self._bar_t.start()
+        elif not self._bar_t.isActive():
+            self._bar_t.start()
+
+    def _apply_bar(self):
+        val, self._bar_val = self._bar_val, None
+        if val is not None and self.inner.value() != val:
             self.inner.setValue(val)
 
     def wheelEvent(self, e):
@@ -517,7 +540,7 @@ class Pane(QFrame):
         self.msg = QLabel("")
         self.msg.setAlignment(Qt.AlignCenter)
         self.msg.setStyleSheet("color:#C9CED6;font-size:15px;background:#1E2430;")
-        self.host = Host()
+        self.host = Host(foreign_paint=True)
         self.host.setMinimumSize(120, 80)
         self.host.resized.connect(self.fit)
         v.addWidget(self.msg, 1)
@@ -1090,8 +1113,14 @@ class GetCoversDialog(QDialog):
 
 
 class MultiView(QWidget):
+    SETTLE_MS = 150            # v1.0.45: the grid counts as "scrolling" until it was still this long
+
     def __init__(self, ctl, release_main=None, dock=None):
         super().__init__(None, Qt.Window)
+        # v1.0.45 smooth scrolling: native browser hosts must not make their sibling widgets native too (Qt's default:
+        # ~150 native windows in an 11-pane grid - every header label / button / cover strip - each repainted and moved
+        # on every scroll step). Set here as well so it holds however the app was started.
+        QApplication.setAttribute(Qt.AA_DontCreateNativeWidgetSiblings, True)
         self.ctl = ctl
         self.release_main = release_main or (lambda d: None)
         self.dock = dock
@@ -1207,6 +1236,13 @@ class MultiView(QWidget):
         self.scroll.setStyleSheet("QScrollArea{background:#2A303B;border:none;}")
         self.canvas = QWidget()
         self.canvas.setObjectName("mvCanvas")
+        # v1.0.45 smooth scrolling: the canvas stays a plain (non-native) widget - measured, a native canvas makes Qt
+        # repaint the whole visible grid on every step and could stall a thumb drag for seconds - and it is opaque, so
+        # Qt scrolls the already painted grid and repaints only the strip that comes into view.
+        self.canvas.setAutoFillBackground(True)
+        _pal = self.canvas.palette()
+        _pal.setColor(self.canvas.backgroundRole(), QColor("#2A303B"))
+        self.canvas.setPalette(_pal)
         self.cv = QVBoxLayout(self.canvas)
         self.cv.setContentsMargins(0, 0, 0, 0)
         self.scroll.setWidget(self.canvas)
@@ -1240,6 +1276,10 @@ class MultiView(QWidget):
         self.cover_dialog = None
         self._save_t = QTimer(self, singleShot=True, interval=400, timeout=self.save_splits)
         self._clip_t = QTimer(self, singleShot=True, interval=150, timeout=self.clip_popups)
+        # v1.0.45: per-window follow-up work (position check, WM_MOVE to the browsers, popup clipping, the 700 ms poll)
+        # waits until the grid has been still for SETTLE_MS, then runs once
+        self.scrolling = False
+        self._settle_t = QTimer(self, singleShot=True, interval=self.SETTLE_MS, timeout=self.scroll_settled)
         # keyboard focus: a click in a pane's browser gives that browser the keys (EmbedFocus); the pane that had
         # them last gets them back when this window is activated again (Alt+Tab, taskbar) or after Expand/Collapse
         self.kb_hwnd = None
@@ -1433,18 +1473,29 @@ class MultiView(QWidget):
         QTimer.singleShot(0, self.size_canvas)
 
     def on_scrolled(self, *_):
+        """v1.0.45: a scroll step only moves the native canvas (Qt, one window); the docked browsers ride along inside
+        it. Nothing per window happens here (no SetWindowPos / WM_MOVE / EnumWindows / SetWindowRgn per step): that ran
+        for every pane on every wheel notch / thumb move and made the grid hang. It runs once when scrolling stops."""
+        self.scrolling = True
+        self._clip_t.stop()
+        self._settle_t.start()
+
+    def scroll_settled(self):
+        """The grid stopped scrolling: check each docked window once, let the browsers re-anchor their bubbles to
+        where they are now (WM_MOVE), and clip / place popups and dialogs once."""
+        self.scrolling = False
         for p in self.panes:
             if p.hwnd:
                 p.keep_in_place()
                 chrome.notify_moved(p.hwnd)     # its own bubbles re-anchor to where it is now
-        self._clip_t.start()
+        self.clip_popups()
 
     def clip_popups(self):
         """Chrome's bubbles of the docked windows are top-level windows: keep each inside its pane's visible area."""
         live = [p for p in self.panes if p.hwnd]
         owners = [p.hwnd for p in live]
-        pops = chrome.owned_popups(owners)        # Chrome's own bubbles only (v1.0.44)
-        dlgs = chrome.owned_dialogs(owners)       # Save As / Open / Print ...: never clipped, see Pane.set_dialogs
+        # v1.0.45: one EnumWindows pass for both lists (it was two per tick)
+        pops, dlgs = chrome.owned_popups_and_dialogs(owners)   # bubbles (clipped) / dialogs (never clipped, v1.0.44)
         for p in live:
             p.set_dialogs(dlgs.get(p.hwnd, []))
             p.clip_popups(pops.get(p.hwnd, []))
@@ -1713,6 +1764,8 @@ class MultiView(QWidget):
 
     # ---------- upkeep ----------
     def poll(self):
+        if self.scrolling:
+            return            # v1.0.45: nothing touches the panes mid-scroll; scroll_settled runs the checks once after
         for p in self.panes:
             p.poll()
         pend = getattr(self, "_pending_build", None)
