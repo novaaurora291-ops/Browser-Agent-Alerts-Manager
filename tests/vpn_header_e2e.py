@@ -13,7 +13,7 @@ usage: python tests/vpn_header_e2e.py <code_root> <out_dir>"""
 import json, os, re, shutil, sys, time
 sys.stdout.reconfigure(encoding="utf-8")
 ROOT, OUT = sys.argv[1], sys.argv[2]
-assert "hbm38_test" in OUT.lower() or "hbm39_test" in OUT.lower() or "hbm40_test" in OUT.lower() or "hbm41_test" in OUT.lower() or "hbm42_test" in OUT.lower() or "hbm43_test" in OUT.lower(), "isolated test dir only"
+assert "hbm38_test" in OUT.lower() or "hbm39_test" in OUT.lower() or "hbm40_test" in OUT.lower() or "hbm41_test" in OUT.lower() or "hbm42_test" in OUT.lower() or "hbm43_test" in OUT.lower() or "hbm44_test" in OUT.lower(), "isolated test dir only"
 PORT = 48188
 shutil.rmtree(OUT, ignore_errors=True)
 os.makedirs(OUT)

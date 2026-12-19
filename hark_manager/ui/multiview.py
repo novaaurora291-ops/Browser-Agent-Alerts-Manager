@@ -14,7 +14,7 @@ from PySide6.QtCore import Qt, QTimer, QSettings, QEvent, QPoint, QRect, QRectF,
 from PySide6.QtGui import QKeySequence, QShortcut, QPainter, QPen, QColor, QPixmap, QPainterPath, QIcon
 from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QFrame, QLabel, QComboBox, QSlider, QSplitter,
                                QScrollArea, QScrollBar, QPushButton, QApplication, QDialog, QCheckBox,
-                               QDialogButtonBox, QSizePolicy)
+                               QDialogButtonBox, QSizePolicy, QMessageBox)
 
 from .browser_view import Host, EmbedFocus
 from .widgets import label, button, Dot, VpnBadge, UsageBadge, VpnRefreshButton, RecoveryButton
@@ -598,10 +598,14 @@ class Pane(QFrame):
         self.cover.setAccessibleName(f"Cover {p.name}: {title or 'none'}")
 
     def get_cover(self):
+        """The tile's Get Cover (strip button) and, v1.0.43, each profile of Get Covers…: the same call.
+        Returns CoverRequests.request's (record, error text); (None, 'profile not found') when the profile is gone."""
         p = self.mv.ctl.profile(self.dir)
-        if p:
-            self.mv.ctl.cover.request(p)
-            self.refresh()
+        if not p:
+            return None, "profile not found"
+        res = self.mv.ctl.cover.request(p)
+        self.refresh()
+        return res
 
     def full_view(self):
         p = self.mv.ctl.profile(self.dir)
@@ -1006,6 +1010,56 @@ class GetNotesDialog(QDialog):
         return [c.property("dir") for c in self.boxes if c.isChecked() and c.isEnabled()]
 
 
+class GetCoversDialog(QDialog):
+    """v1.0.43 Get Covers…: the Get Notes checklist for Project Cover. Every open profile (Multi-View pane) is listed
+    and ticked; a profile whose Get Cover is already running is shown greyed out ("cover in progress")."""
+
+    def __init__(self, mv):
+        super().__init__(mv)
+        self.setWindowTitle("Get Covers")
+        self.setMinimumWidth(460)
+        v = QVBoxLayout(self)
+        v.setContentsMargins(18, 16, 18, 14)
+        v.setSpacing(8)
+        v.addWidget(label("Get a Project Cover for these profiles?", size=17, bold=True))
+        self.boxes = []
+        cv = mv.ctl.cover
+        for pane in mv.panes:
+            p = mv.ctl.profile(pane.dir)
+            if not p:
+                continue
+            title, _ = mv.ctl.notes.live_parts(p.tag)
+            cb = QCheckBox(p.name + (f"  \u00b7  {title}" if title else ""))
+            cb.setStyleSheet("font-size:15px;")
+            busy = cv.active_for(p.tag)
+            cb.setEnabled(not busy)
+            cb.setChecked(not busy)                 # all open profiles preselected
+            if busy:
+                cb.setText(cb.text() + "  (cover in progress)")
+            cb.setProperty("dir", p.directory)
+            v.addWidget(cb)
+            self.boxes.append(cb)
+        if not self.boxes:
+            v.addWidget(label("No open profiles in the grid.", size=14))
+        row = QHBoxLayout()
+        b_all = button("Select all", "link")
+        b_all.clicked.connect(lambda: [c.setChecked(True) for c in self.boxes if c.isEnabled()])
+        b_none = button("Clear", "link")
+        b_none.clicked.connect(lambda: [c.setChecked(False) for c in self.boxes])
+        row.addWidget(b_all)
+        row.addWidget(b_none)
+        row.addStretch(1)
+        v.addLayout(row)
+        bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        bb.button(QDialogButtonBox.Ok).setText("Get Covers")
+        bb.accepted.connect(self.accept)
+        bb.rejected.connect(self.reject)
+        v.addWidget(bb)
+
+    def selected(self):
+        return [c.property("dir") for c in self.boxes if c.isChecked() and c.isEnabled()]
+
+
 class MultiView(QWidget):
     def __init__(self, ctl, release_main=None, dock=None):
         super().__init__(None, Qt.Window)
@@ -1091,6 +1145,18 @@ class MultiView(QWidget):
         self.b_notes.setToolTip("Chune hue open profiles ki Hark chats se project ka maqsad lo")
         self.b_notes.clicked.connect(self.get_notes)
         b.addWidget(self.b_notes)
+        # v1.0.43 Get Covers…: Get Cover for every open profile in one go (same path as each tile's Get Cover)
+        self.b_covers = button("Get Covers\u2026", "primary")
+        self.b_covers.setObjectName("primary")
+        self.b_covers.setMinimumHeight(40)
+        self.b_covers.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
+        self.b_covers.setAccessibleName("Get Covers")
+        self.b_covers.setToolTip("Get Cover for all open profiles at once (each tile shows its own progress)")
+        self.b_covers.clicked.connect(self.get_covers)
+        self.b_covers.setVisible(getattr(ctl, "cover", None) is not None)
+        b.addWidget(self.b_covers)
+        self.covers_result = None        # last Get Covers run: {"started": [names], "skipped": [(name, reason)]}
+        self.covers_box = None
         self.b_ref = button("Refresh", "plain")
         self.b_ref.setMinimumSize(110, 40)
         self.b_ref.clicked.connect(self.refresh_all)
@@ -1420,6 +1486,68 @@ class MultiView(QWidget):
             ps = [self.ctl.profile(d) for d in dlg.selected()]
             self.ctl.getnote.request_many([p for p in ps if p])
             self.refresh_status()
+
+    def get_covers(self):
+        """v1.0.43 Get Covers…: checklist of the open profiles (all ticked), then each one's own Get Cover."""
+        if getattr(self.ctl, "cover", None) is None:
+            return None
+        dlg = GetCoversDialog(self)
+        if dlg.exec() != QDialog.Accepted:
+            return None
+        return self.run_get_covers(dlg.selected())
+
+    def run_get_covers(self, dirs):
+        """One Get Cover per profile, through the tile's own get_cover (the strip button's path). A profile that
+        is not ready (no live bridge, active tab not a Hark chat), already generating, gone, or raises is skipped
+        and reported; it never stops the others. Progress shows on each tile's cover strip."""
+        started, skipped = [], []
+        for d in dirs:
+            p = self.ctl.profile(d)
+            name = p.name if p else str(d)
+            pane = self.pane_for(d)
+            if p is None or pane is None:
+                skipped.append((name, "not open"))
+                continue
+            try:
+                res = pane.get_cover()
+            except Exception as e:          # one bad profile never blocks the rest
+                log(f"get covers {name}: error {e!r}")
+                skipped.append((name, f"error: {e}"))
+                continue
+            rec, err = res if isinstance(res, tuple) and len(res) == 2 else (None, "")
+            if err == "duplicate":
+                skipped.append((name, "already generating"))
+            elif err:
+                skipped.append((name, err))
+            else:
+                started.append(name)
+        self.covers_result = {"started": started, "skipped": skipped}
+        log(f"get covers: started {started}, skipped {skipped}")
+        self.refresh_status()
+        tip = f"Last run: {len(started)} started" + (f", {len(skipped)} skipped" if skipped else "")
+        self.b_covers.setToolTip("Get Cover for all open profiles at once (each tile shows its own progress)\n" + tip)
+        if skipped:
+            self.show_covers_report()
+        return self.covers_result
+
+    def show_covers_report(self):
+        """Non-modal summary of the profiles Get Covers… skipped (the started ones show progress on their tiles)."""
+        r = self.covers_result or {"started": [], "skipped": []}
+        if self.covers_box is not None:
+            self.covers_box.close()
+        box = QMessageBox(self)
+        box.setWindowTitle("Get Covers")
+        box.setIcon(QMessageBox.Warning if not r["started"] else QMessageBox.Information)
+        box.setText(f"Get Covers: {len(r['started'])} started, {len(r['skipped'])} skipped")
+        box.setInformativeText("\n".join(f"{n}: {why}" for n, why in r["skipped"]))
+        box.setStandardButtons(QMessageBox.Ok)
+        box.setModal(False)
+        box.setWindowModality(Qt.NonModal)
+        box.setAttribute(Qt.WA_DeleteOnClose, True)
+        box.destroyed.connect(lambda *_: setattr(self, "covers_box", None))
+        self.covers_box = box
+        box.show()                      # show(), not open(): open() would make it window-modal
+        return box
 
     # ---------- Focus / Show Profile: scroll the tile into view (same size) + highlight it ----------
     def pane_for(self, directory):
