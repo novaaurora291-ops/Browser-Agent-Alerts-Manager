@@ -194,6 +194,19 @@ class ProjectNotes:
         r = self.rec(tag)
         return r.get("closed_at") or 0, r.get("closed_src") or ""
 
+    # ---- v1.0.46 last start: when + from where (pc / phone) the profile was last started (Filter: Last used) ----
+    def set_started(self, tag, ts, src="pc"):
+        if not tag:
+            return False
+        r = self.data.setdefault(tag, {})
+        r["started_at"], r["started_src"] = round(ts, 1), src
+        self.save()
+        return True
+
+    def started(self, tag):
+        r = self.rec(tag)
+        return r.get("started_at") or 0, r.get("started_src") or ""
+
     def updated(self, tag):
         r = self.rec(tag)
         return max([r.get("seen") or 0] + [c.get("at") or 0 for c in (r.get("chats") or {}).values()])

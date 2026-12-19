@@ -220,7 +220,7 @@ else:
     page.selection_menu(rows[0].mapToGlobal(QPoint(40, 10))); pump()
     m = page._menu
     labels = m.labels()
-    check("menu (Closed): items + order", labels == ["Select All", "Unselect All", None, "Check Usage", "Check Limit", "Install Hark Bridge", None, "Delete Profile (2)"], labels)
+    check("menu (Closed): items + order", labels == ["Select All", "Unselect All", None, "Check Usage", "Check Limit", "Install Hark Bridge", None, "Add to group…", "Remove from group", None, "Delete Profile (2)"], labels)
     m.items["select_all"].click(); pump()
     check("menu stays open; Delete count follows Select All", page._menu is m and m.items["delete"].accessibleName() == f"Delete Profile ({len(order)})", m.items["delete"].accessibleName())
     m.items["unselect_all"].click(); pump()
@@ -232,7 +232,7 @@ else:
     page.set_selection({order[0]})
     page.selection_menu(page.items[order[0]].mapToGlobal(QPoint(40, 10))); pump()
     lo = page._menu.labels()
-    check("menu (Open): Stop Browser section above Delete", lo == ["Select All", "Unselect All", None, "Check Usage", "Check Limit", "Install Hark Bridge", None, "Stop Browser", None, "Delete Profile (1)"], lo)
+    check("menu (Open): Stop Browser section above Delete", lo == ["Select All", "Unselect All", None, "Check Usage", "Check Limit", "Install Hark Bridge", None, "Stop Browser", None, "Add to group…", "Remove from group", None, "Delete Profile (1)"], lo)
     page._menu.items["select_all"].click(); pump()
     check("Open: Stop Browser (2) with 2 selected", page._menu.items["stop"].accessibleName() == "Stop Browser (2)", page._menu.items["stop"].accessibleName())
     stopped = []

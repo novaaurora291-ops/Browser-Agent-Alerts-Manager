@@ -1043,6 +1043,12 @@ class PhoneLink(QObject):
             if not exe:
                 return {"ok": False, "err": "Cent Browser path is not set on the PC"}
             self.ctl.launch(p)
+            notes = getattr(self.ctl, "notes", None)
+            if notes is not None and hasattr(notes, "set_started"):
+                try:
+                    notes.set_started(p.tag, time.time(), "phone")   # v1.0.46 Filter 'Last used from phone'
+                except Exception as e:
+                    log(f"phone link: set_started {p.tag}: {e}")
             starting[tile] = time.time()
             log(f"phone link: Open (start) {p.tag} '{p.name}' from the phone")
             return {"ok": True, "starting": True, "msg": f"Starting {p.name}\u2026"}

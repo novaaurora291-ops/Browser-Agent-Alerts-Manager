@@ -4,7 +4,7 @@ import time
 import threading
 
 from PySide6.QtCore import Qt, Signal, QTimer, QEvent, QRect, QRectF, QObject, QPointF, QPoint, QSize
-from PySide6.QtGui import QPainter, QPainterPath, QPen, QColor, QBrush, QGuiApplication
+from PySide6.QtGui import QPainter, QPainterPath, QPen, QColor, QBrush, QGuiApplication, QCursor
 from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QLabel, QComboBox, QPushButton,
                                QScrollArea, QFrame, QMenu, QInputDialog, QButtonGroup, QLineEdit, QMessageBox,
                                QSizePolicy, QFileDialog, QRubberBand, QDialog, QGraphicsDropShadowEffect)
@@ -14,6 +14,7 @@ from .widgets import card, label, button, StatusLabel, Toggle, SearchBox, Previe
 from .widgets import RecoveryButton, RecoveryToast, open_recovery_log
 from .style import ORANGE, GREEN, GRAY
 from .. import config, notify, multiselect
+from .. import profile_filter as pf
 from ..project_notes import last_used_text
 from ..usage import usage_colors
 from ..core import EXT_VERSION as EXT_VER
@@ -1129,6 +1130,29 @@ class ProfilesPage(QWidget):
         self.search = SearchBox("Search profiles")
         self.search.textChanged.connect(self.rebuild)
         self.search.setMinimumWidth(160)
+        # v1.0.46 Filter (funnel) next to the search box: popup with checkboxes + Sort by; chips row under the bar
+        try:
+            self.fsel, self.fsort = pf.load_state(ctl.settings)
+        except Exception as e:
+            config.log(f"profile filter state: {e}")
+            self.fsel, self.fsort = [], pf.DEFAULT_SORT
+        self._fpop = None
+        self.fbtn = button("  Filter", "outline", "filter", 20)
+        self.fbtn.setObjectName("filterBtn")
+        self.fbtn.setMinimumHeight(42)
+        self.fbtn.setAccessibleName("Filter")
+        self.fbtn.setToolTip("Filter + sort profiles (usage, last used, project, groups)")
+        self.fbtn.clicked.connect(self.open_filter)
+        self.searchwrap = QWidget()
+        swl = QHBoxLayout(self.searchwrap)
+        swl.setContentsMargins(0, 0, 0, 0)
+        swl.setSpacing(10)
+        swl.addWidget(self.search, 1)
+        swl.addWidget(self.fbtn, 0)
+        from .profile_filter_ui import ChipsRow
+        self.chips = ChipsRow()
+        self.chips.removed.connect(self.remove_filter)
+        self.chips.clear.connect(lambda: self.set_filter([], pf.DEFAULT_SORT))
         self.bfilter = QComboBox()
         self.bfilter.addItem("All browsers")
         self.bfilter.setMinimumHeight(42)
@@ -1193,6 +1217,8 @@ class ProfilesPage(QWidget):
         self._bar_narrow = None
         self._layout_bar(False)
         v.addLayout(self.bar)
+        v.addWidget(self.chips)
+        self._filter_ui()
         self.scroll = QScrollArea()
         self.scroll.setWidgetResizable(True)
         self.holder = QWidget()
@@ -1482,6 +1508,14 @@ class ProfilesPage(QWidget):
             if self.tab == "open" and f != "All statuses" and self.ctl.status(p) != f:
                 continue
             out.append(p)
+        if self.fsel or self.fsort != pf.DEFAULT_SORT:
+            now = time.time()
+            infos = {p.directory: self.filter_info(p, now) for p in out}
+            if self.fsel:
+                out = [p for p in out if pf.matches(self.fsel, infos[p.directory], now)]
+            if self.fsort != pf.DEFAULT_SORT:
+                # v1.0.46 Sort by (Usage left / Name / Last checked); the default 'Last used' keeps the existing order
+                return sorted(out, key=lambda p: pf.sort_key(self.fsort, infos[p.directory], p.name))
         # profiles needing a reply / open first, like the mock-up
         if self.tab == "closed":
             # pinned (continue tomorrow) first, then the most recently worked / noted, then by name
@@ -1497,8 +1531,184 @@ class ProfilesPage(QWidget):
         hid = set(self.ctl.settings["hidden_profiles"] or [])
         ps = [p for p in self.ctl.profiles if p.directory not in hid]
         n = sum(1 for p in ps if self.is_open(p))
-        self.t_open.setText(f"Open ({n})")
-        self.t_closed.setText(f"Closed ({len(ps) - n})")
+        if not self.fsel:
+            self.t_open.setText(f"Open ({n})")
+            self.t_closed.setText(f"Closed ({len(ps) - n})")
+            return
+        # v1.0.46 a filter is on: 'Open (5/12)' = profiles matching the filter / all of that tab
+        now = time.time()
+        fo = fc = 0
+        for p in ps:
+            if pf.matches(self.fsel, self.filter_info(p, now), now):
+                if self.is_open(p):
+                    fo += 1
+                else:
+                    fc += 1
+        self.t_open.setText(f"Open ({fo}/{n})")
+        self.t_closed.setText(f"Closed ({fc}/{len(ps) - n})")
+
+    # ---------- v1.0.46 Filter ----------
+    def filter_info(self, p, now=None):
+        """What the filter / sort look at for one profile (all by its profile ID; nothing is asked from a browser)."""
+        now = now or time.time()
+        tag = p.tag
+        d = m = None
+        checked = 0
+        u = getattr(self.ctl, "usage", None)
+        try:
+            if u is not None and u.has(tag):
+                d, m = u.left(tag)
+                checked = u.get(tag).get("checked") or 0
+        except Exception:
+            pass
+        n = self.ctl.notes
+        closed_ts = st = 0
+        src = ""
+        try:
+            closed_ts = n.closed(tag)[0] or 0
+            if hasattr(n, "started"):
+                st, src = n.started(tag)
+        except Exception:
+            pass
+        last = now if self.is_open(p) else max(closed_ts, st or 0)
+        try:
+            proj = bool(n.latest(tag))
+        except Exception:
+            proj = False
+        try:
+            gr = pf.groups_of(self.ctl.settings, tag)
+        except Exception:
+            gr = set()
+        return {"d": d, "m": m, "checked": checked, "last_used": last, "last_src": src, "has_project": proj, "groups": gr}
+
+    def set_filter(self, sel, sort):
+        sel = list(dict.fromkeys(sel))
+        if (sel, sort) == (list(self.fsel), self.fsort):
+            return
+        self.fsel, self.fsort = sel, sort
+        pf.save_state(self.ctl.settings, sel, sort)
+        self._filter_ui()
+        self.rebuild()
+
+    def remove_filter(self, key):
+        self.set_filter([k for k in self.fsel if k != key], self.fsort)
+        pop = self._fpop
+        try:
+            if pop is not None and key in pop.checks:
+                pop.checks[key].blockSignals(True)
+                pop.checks[key].setChecked(False)
+                pop.checks[key].blockSignals(False)
+        except RuntimeError:
+            pass
+
+    def _filter_ui(self):
+        n = len(self.fsel)
+        self.fbtn.setText(f"  Filter ({n})" if n else "  Filter")
+        self.fbtn.setAccessibleName(f"Filter ({n})" if n else "Filter")
+        self.fbtn.setStyleSheet("QPushButton#filterBtn{font-size:15px;padding:6px 16px;" +
+                                ("background:#F4FCE8;border:1.5px solid #7BD21A;color:#1F2A12;font-weight:600;}" if n else "}"))
+        items = [(k, pf.chip_text(self.ctl.settings, k)) for k in self.fsel]
+        if self.fsort != pf.DEFAULT_SORT:
+            items.append(("sort:" + self.fsort, "Sort: " + dict(pf.SORTS)[self.fsort]))
+        self.chips.set_items(items)
+        for k, c in self.chips.chips.items():
+            if k.startswith("sort:"):
+                try:
+                    c.removed.disconnect()
+                except Exception:
+                    pass
+                c.removed.connect(lambda *_: self.set_filter(self.fsel, pf.DEFAULT_SORT))
+
+    def open_filter(self):
+        from .profile_filter_ui import FilterPopup
+        try:
+            if self._fpop is not None:
+                self._fpop.close()
+        except RuntimeError:
+            pass
+        pop = FilterPopup(self)
+        pop.destroyed.connect(lambda *_: setattr(self, "_fpop", None))
+        self._fpop = pop
+        g = self.fbtn.mapToGlobal(QPoint(0, self.fbtn.height() + 2))
+        pop.adjustSize()
+        scr = QGuiApplication.screenAt(g) or QGuiApplication.primaryScreen()
+        if scr is not None:
+            a = scr.availableGeometry()
+            g.setX(max(a.left(), min(g.x() - 14, a.right() - pop.width())))
+        pop.move(g)
+        pop.show()
+        return pop
+
+    def manage_groups(self):
+        from .profile_filter_ui import GroupsDialog
+        dlg = GroupsDialog(self)
+        self._gdlg = dlg
+        dlg.setAttribute(Qt.WA_DeleteOnClose, True)
+        dlg.open()
+        return dlg
+
+    def filter_groups_changed(self):
+        """A group was made / renamed / deleted / (un)assigned: chips, counts and rows follow."""
+        try:
+            gids = {g["id"] for g in pf.groups(self.ctl.settings)}
+        except Exception:
+            gids = set()
+        sel = [k for k in self.fsel if not k.startswith("group:") or k[6:] in gids]
+        if sel != list(self.fsel):
+            self.fsel = sel
+            pf.save_state(self.ctl.settings, sel, self.fsort)
+        self._filter_ui()
+        self.rebuild()
+
+    def add_to_group(self, gid, dirs=None):
+        dirs = dirs if dirs is not None else [k for k in self.sel.order if k in self.selected]
+        tags = [self.ctl.profile(k).tag for k in dirs if self.ctl.profile(k)]
+        ok = pf.add_members(self.ctl.settings, gid, tags)
+        self.filter_groups_changed()
+        return ok
+
+    def remove_from_group(self, gid, dirs=None):
+        dirs = dirs if dirs is not None else [k for k in self.sel.order if k in self.selected]
+        tags = [self.ctl.profile(k).tag for k in dirs if self.ctl.profile(k)]
+        ok = pf.remove_members(self.ctl.settings, gid, tags)
+        self.filter_groups_changed()
+        return ok
+
+    def group_menu(self, mode, gpos=None):
+        """'Add to group…' / 'Remove from group' from the right-click menu: a small menu of the groups."""
+        dirs = [k for k in self.sel.order if k in self.selected]
+        if not dirs:
+            return None
+        m = QMenu(self)
+        m.setStyleSheet("QMenu{background:white;border:1px solid #E3E6EA;border-radius:10px;padding:6px;font-size:15px;}"
+                        "QMenu::item{padding:6px 18px;border-radius:6px;}QMenu::item:selected{background:#F4FCE8;color:#111418;}")
+        gs = pf.groups(self.ctl.settings)
+        tags = {self.ctl.profile(k).tag for k in dirs if self.ctl.profile(k)}
+        if mode == "add":
+            for g in gs:
+                m.addAction(g["name"], lambda gid=g["id"]: self.add_to_group(gid, dirs))
+            if gs:
+                m.addSeparator()
+
+            def new():
+                name, ok = QInputDialog.getText(self, "New group", "Group name:")
+                if ok and name.strip():
+                    gid = pf.create_group(self.ctl.settings, name)
+                    self.add_to_group(gid, dirs)
+            m.addAction("New group…", new)
+        else:
+            mine = [g for g in gs if tags & set(g.get("members") or [])]
+            for g in mine:
+                m.addAction(g["name"], lambda gid=g["id"]: self.remove_from_group(gid, dirs))
+            if len(mine) > 1:
+                m.addSeparator()
+                m.addAction("All groups", lambda: self.remove_from_group(None, dirs))
+            if not mine:
+                a = m.addAction("Not in any group")
+                a.setEnabled(False)
+        self._gmenu = m
+        m.popup(gpos or QCursor.pos())
+        return m
 
     def rebuild(self):
         clear_layout_widgets(self.grid)   # never setParent(None): see widgets.clear_layout_widgets
@@ -1529,7 +1739,7 @@ class ProfilesPage(QWidget):
             w.refresh()
         self._sel_text()
         if not ps:
-            self.grid.addWidget(label("Koi profile khula nahi. Closed tab se Launch karein." if self.tab == "open" and not self.search.text().strip() else "Koi profile nahi mila.", obj="muted"), 0, 0)
+            self.grid.addWidget(label("Koi profile khula nahi. Closed tab se Launch karein." if self.tab == "open" and not self.search.text().strip() and not self.fsel else "Koi profile nahi mila.", obj="muted"), 0, 0)
         ncols = self.cols if mode == "grid" else 1
         for c in range(8):
             # only real columns stretch (equal widths); empty columns must not eat space
@@ -1623,7 +1833,7 @@ class ProfilesPage(QWidget):
             tv.addWidget(r)
             self.items[p.directory] = r
         if not ps:
-            e = label("Koi band profile nahi mila." if self.search.text().strip() else "Sab profiles khule hain.", obj="muted")
+            e = label("Koi band profile nahi mila." if self.search.text().strip() or self.fsel else "Sab profiles khule hain.", obj="muted")
             e.setContentsMargins(26, 16, 26, 16)
             tv.addWidget(e)
         self.grid.addWidget(tbl, 0, 0)
@@ -1652,12 +1862,12 @@ class ProfilesPage(QWidget):
         if narrow == self._bar_narrow:
             return
         self._bar_narrow = narrow
-        for w in (self.search, self.bfilter, self.filter, self.seg, self.addbtn, self.selbox, self.mvbtn):
+        for w in (self.searchwrap, self.bfilter, self.filter, self.seg, self.addbtn, self.selbox, self.mvbtn):
             self.bar.removeWidget(w)
         for c in range(7):
             self.bar.setColumnStretch(c, 0)
         if narrow:  # two rows: search, then status + view + add
-            self.bar.addWidget(self.search, 0, 0, 1, 5)
+            self.bar.addWidget(self.searchwrap, 0, 0, 1, 5)
             self.bar.addWidget(self.filter, 1, 0)
             self.bar.addWidget(self.seg, 1, 1)
             self.bar.addWidget(self.selbox, 1, 2)
@@ -1666,7 +1876,7 @@ class ProfilesPage(QWidget):
             self.bar.setColumnStretch(0, 1)
             self.bar.setColumnStretch(2, 1)
         else:
-            self.bar.addWidget(self.search, 0, 0, 1, 2)
+            self.bar.addWidget(self.searchwrap, 0, 0, 1, 2)
             self.bar.addWidget(self.filter, 0, 2)
             self.bar.addWidget(self.seg, 0, 3)
             self.bar.addWidget(self.selbox, 0, 4)
@@ -1833,7 +2043,9 @@ class ProfilesPage(QWidget):
         return [k for k in sorted(self.selected) if self.ctl.windows.get(k) or k in self.ctl.embedded]
 
     def menu_entries(self):
-        return multiselect.menu_items(len(self.selected), self.tab, len(self.open_selected()))
+        items = multiselect.menu_items(len(self.selected), self.tab, len(self.open_selected()))
+        # v1.0.46 profile groups (Filter): just above Delete
+        return items[:-1] + [("group_add", "Add to group…", "folder"), ("group_remove", "Remove from group", "folder"), None] + items[-1:]
 
     def selection_menu(self, gpos):
         if not self.selected:
@@ -1869,6 +2081,9 @@ class ProfilesPage(QWidget):
             self.stop_browsers(dirs)
         elif key == "delete":
             self.confirm_delete(dirs)
+        elif key in ("group_add", "group_remove"):
+            self._close_menu()
+            self.group_menu("add" if key == "group_add" else "remove")
 
     # ---------- Check Usage (the existing read-only usage check, per selected profile) ----------
     def run_usage(self, dirs):

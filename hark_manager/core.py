@@ -1063,6 +1063,10 @@ class Controller(QObject):
         return False
 
     def launch(self, p):
+        try:
+            self.notes.set_started(p.tag, time.time(), "pc")     # v1.0.46 Filter 'Last used' (phone_backend marks 'phone')
+        except Exception as e:
+            log(f"set_started {getattr(p, 'tag', '')}: {e}")
         self.open_in(p, new_window=bool(self.windows.get(p.directory)))
         QTimer.singleShot(1500, self.refresh_windows)
 
