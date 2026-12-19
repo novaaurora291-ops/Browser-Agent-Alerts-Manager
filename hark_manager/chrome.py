@@ -517,6 +517,9 @@ user32.GetAncestor.argtypes = [wintypes.HWND, ctypes.c_uint]
 user32.GetForegroundWindow.restype = wintypes.HWND
 user32.SetActiveWindow.restype = wintypes.HWND
 user32.SetActiveWindow.argtypes = [wintypes.HWND]
+user32.IsWindowEnabled.argtypes = [wintypes.HWND]
+user32.GetWindowRgnBox.argtypes = [wintypes.HWND, ctypes.c_void_p]
+user32.SetWindowRgn.argtypes = [wintypes.HWND, ctypes.c_void_p, wintypes.BOOL]
 user32.GetWindow.restype = wintypes.HWND
 user32.GetWindow.argtypes = [wintypes.HWND, ctypes.c_uint]
 user32.GetWindowThreadProcessId.restype = wintypes.DWORD
@@ -830,6 +833,16 @@ def focus_embedded(hwnd):
     if not root or not fg or (fg != root and user32.GetAncestor(fg, 2) != root):
         return False
     tid = user32.GetWindowThreadProcessId(hwnd, None)
+    dlg = modal_dialog_of(hwnd) if has_modal(hwnd) else 0
+    if dlg:
+        # v1.0.44: a Save As / Open / Print dialog of this browser is open: it keeps (gets) the keys, the disabled
+        # browser window behind it is never activated over it
+        if fg != dlg:
+            try:
+                user32.SetForegroundWindow(dlg)
+            except Exception:
+                pass
+        return True
     if is_activatable(hwnd):
         # a Multi-View pane: make THIS browser window the active one (its omnibox, Ctrl+L and typing then work)
         if fg == hwnd:
@@ -873,9 +886,34 @@ def focus_embedded(hwnd):
 _clipped = {}     # popup hwnd -> rect (window coords) it is clipped to, or () for fully hidden
 
 
-def owned_popups(owners):
-    """{owner hwnd: [visible top-level popup hwnds it owns]} for docked Cent windows: Chrome's own bubbles
-    ('Restore pages?', permission prompts, menus) are separate top-level windows owned by the docked window."""
+WS_EX_DLGMODALFRAME = 0x00000001
+WS_EX_LAYERED = 0x00080000
+
+
+def popup_kind(w, owner=None):
+    """'bubble' for Chrome's own small top-level popups of a docked window (permission prompts, 'Restore pages?',
+    menus, the download bubble): Chrome_WidgetWin_* windows without a system caption, which the Live Multi-View clips
+    to their pane. 'dialog' for everything else a docked window owns: the native Windows Save As / Open / Upload /
+    Print dialogs (#32770), any window with a title bar (caption) or a modal frame, any non-Chrome class, and any
+    popup shown while its owner is disabled (a modal dialog is open). A dialog is NEVER clipped, moved, resized,
+    hidden, re-parented or made transparent: the user has to see and use all of it (v1.0.44)."""
+    import win32gui
+    try:
+        cls = win32gui.GetClassName(w) or ""
+    except Exception:
+        return "dialog"
+    st = user32.GetWindowLongPtrW(w, GWL_STYLE) & 0xFFFFFFFF
+    ex = user32.GetWindowLongPtrW(w, GWL_EXSTYLE) & 0xFFFFFFFF
+    if cls == "#32770" or (st & WS_CAPTION) == WS_CAPTION or (ex & WS_EX_DLGMODALFRAME):
+        return "dialog"
+    if not cls.startswith("Chrome_WidgetWin"):
+        return "dialog"
+    if owner and not user32.IsWindowEnabled(owner):
+        return "dialog"
+    return "bubble"
+
+
+def _owned_visible(owners):
     import win32gui
     owners = set(int(h) for h in owners if h)
     out = {h: [] for h in owners}
@@ -897,6 +935,131 @@ def owned_popups(owners):
     return out
 
 
+def owned_popups(owners):
+    """{owner hwnd: [visible top-level BUBBLE hwnds it owns]} for docked Cent windows: Chrome's own bubbles
+    ('Restore pages?', permission prompts, menus) are separate top-level windows owned by the docked window.
+    Dialogs (Save As, Open, Print, ...) are not in this list (see popup_kind / owned_dialogs)."""
+    return {o: [w for w in ws if popup_kind(w, o) == "bubble"] for o, ws in _owned_visible(owners).items()}
+
+
+def owned_dialogs(owners):
+    """{owner hwnd: [visible dialog hwnds it owns]}: the native file / print dialogs and any other captioned or modal
+    window of a docked Cent window. The Live Multi-View leaves these alone (keep_dialog_usable only undoes damage)."""
+    return {o: [w for w in ws if popup_kind(w, o) == "dialog"] for o, ws in _owned_visible(owners).items()}
+
+
+def has_modal(hwnd):
+    """A docked window that is blocked by a modal dialog (its owner window is disabled while the dialog is open)."""
+    try:
+        return bool(hwnd) and is_window(hwnd) and not user32.IsWindowEnabled(hwnd)
+    except Exception:
+        return False
+
+
+def window_region(w):
+    """Region type of a window: 0 = none (whole window shows), 1 empty, 2 simple, 3 complex."""
+    r = wintypes.RECT()
+    try:
+        return int(user32.GetWindowRgnBox(w, ctypes.byref(r)))
+    except Exception:
+        return 0
+
+
+def layered_alpha(w):
+    """Alpha of a layered window (255 = opaque, also for a window that is not layered)."""
+    ex = user32.GetWindowLongPtrW(w, GWL_EXSTYLE) & 0xFFFFFFFF
+    if not ex & WS_EX_LAYERED:
+        return 255
+    key, a, fl = wintypes.DWORD(), ctypes.c_ubyte(), wintypes.DWORD()
+    try:
+        if user32.GetLayeredWindowAttributes(w, ctypes.byref(key), ctypes.byref(a), ctypes.byref(fl)) and fl.value & 2:
+            return int(a.value)
+    except Exception:
+        pass
+    return 255
+
+
+def keep_dialog_usable(w, first=False, center_on=None):
+    """Undo anything that would ghost or cut a docked window's dialog: a window region we put on it (an older Manager
+    clipped it to the pane) is removed; a Windows dialog (#32770) with a region or a layered alpha < 255 is made whole
+    and opaque again. first=True (just appeared): raised above the
+    grid without taking the focus, centred over center_on (its pane's on-screen rect, kept inside the monitor's work
+    area) and moved onto the screen when it is entirely off every monitor. Later the user may move it freely. Its size,
+    owner, parent and style are never changed. Returns a list of what was fixed (for the log / tests)."""
+    import win32gui
+    import win32con
+    fixed = []
+    if not is_window(w):
+        return fixed
+    try:
+        native = win32gui.GetClassName(w) == "#32770"
+    except Exception:
+        native = False
+    # a Windows dialog never has a region / alpha of its own; a Chrome window may (its own rounded frame): there only
+    # what this Manager put on it is undone
+    if w in _clipped or (native and window_region(w)):
+        try:
+            user32.SetWindowRgn(w, None, True)
+            fixed.append("region removed")
+        except Exception:
+            pass
+        _clipped.pop(w, None)
+    if native and layered_alpha(w) < 255:
+        try:
+            user32.SetLayeredWindowAttributes(w, 0, 255, 2)       # LWA_ALPHA
+            fixed.append("alpha 255")
+        except Exception:
+            pass
+    if first:
+        try:
+            win32gui.SetWindowPos(w, win32con.HWND_TOP, 0, 0, 0, 0, win32con.SWP_NOMOVE | win32con.SWP_NOSIZE
+                                  | win32con.SWP_NOACTIVATE | win32con.SWP_NOOWNERZORDER)
+            fixed.append("raised")
+        except Exception:
+            pass
+        if center_on:
+            # centred over its profile's pane, kept inside that monitor's work area (never resized)
+            try:
+                import win32api
+                l, t, r, b = win32gui.GetWindowRect(w)
+                w_, h_ = r - l, b - t
+                cl, ct, cr, cb_ = center_on
+                mi = win32api.GetMonitorInfo(win32api.MonitorFromRect((cl, ct, cr, cb_), 2))      # nearest monitor
+                ml, mt, mr, mb = mi["Work"]
+                x = min(max((cl + cr) // 2 - w_ // 2, ml), max(ml, mr - w_))
+                y = min(max((ct + cb_) // 2 - h_ // 2, mt), max(mt, mb - h_))
+                if (x, y) != (l, t):
+                    win32gui.SetWindowPos(w, 0, x, y, 0, 0, win32con.SWP_NOSIZE | win32con.SWP_NOZORDER
+                                          | win32con.SWP_NOACTIVATE | win32con.SWP_NOOWNERZORDER)
+                    fixed.append(f"centred over its pane at {x},{y}")
+            except Exception:
+                pass
+        try:
+            l, t, r, b = win32gui.GetWindowRect(w)
+            if not user32.MonitorFromRect(ctypes.byref(wintypes.RECT(l, t, r, b)), 0):      # MONITOR_DEFAULTTONULL
+                m = user32.MonitorFromWindow(user32.GetWindow(w, 4) or w, 1)               # nearest to its owner
+                mi = win32gui.GetMonitorInfo(m) if hasattr(win32gui, "GetMonitorInfo") else None
+                if mi is None:
+                    import win32api
+                    mi = win32api.GetMonitorInfo(m)
+                ml, mt, mr, mb = mi["Work"]
+                x, y = ml + max(0, (mr - ml - (r - l)) // 2), mt + max(0, (mb - mt - (b - t)) // 2)
+                win32gui.SetWindowPos(w, 0, x, y, 0, 0, win32con.SWP_NOSIZE | win32con.SWP_NOZORDER | win32con.SWP_NOACTIVATE)
+                fixed.append("moved on screen")
+        except Exception:
+            pass
+    return fixed
+
+
+def modal_dialog_of(hwnd):
+    """The visible, enabled dialog a docked window owns (the one that has to get the keys), or 0."""
+    d = owned_dialogs([hwnd]).get(int(hwnd), []) if hwnd else []
+    for w in d:
+        if user32.IsWindowEnabled(w):
+            return w
+    return 0
+
+
 def notify_moved(hwnd):
     """A docked window moved on screen together with its host (e.g. the grid scrolled): its position relative to
     the host did not change, so the browser was not told. WM_MOVE makes it re-anchor its bubbles to where it is."""
@@ -910,6 +1073,8 @@ def clip_popups(popups, vis):
     """Clip the docked window's popups to vis (screen rect l, t, r, b of the pane area that is on screen; None when
     none is), so no bubble floats over the Manager's header bar, the Grid scrollbar or another pane."""
     import win32gui
+    for w in [w for w in _clipped if not is_window(w)]:
+        _clipped.pop(w, None)          # closed popups: forget them
     for w in popups:
         try:
             l, t, r, b = win32gui.GetWindowRect(w)

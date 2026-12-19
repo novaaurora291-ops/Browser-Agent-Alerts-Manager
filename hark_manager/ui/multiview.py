@@ -455,6 +455,7 @@ class Pane(QFrame):
         self.deadline = time.time() + 25
         self.gone = False         # its browser was closed and the profile has no other window: the grid drops it
         self.lost_at = 0          # when its window closed (a short grace to pick up another window of the profile)
+        self.dialogs = []         # v1.0.44: its open Save As / Open / Print dialogs (left alone by the grid)
         self.setObjectName("pane")
         v = QVBoxLayout(self)
         v.setContentsMargins(0, 0, 0, 0)
@@ -713,6 +714,8 @@ class Pane(QFrame):
                 self.msg.setText("Browser window band ho gayi\u2026")
                 self.msg.show()
                 return
+            if self.modal():
+                return            # a dialog of this browser is open: the grid does not touch the pane until it closes
             if not chrome.is_activatable(self.hwnd):
                 chrome.set_activatable(self.hwnd, True)
             self.keep_in_place()
@@ -743,9 +746,32 @@ class Pane(QFrame):
             self.msg.setText(f"{p.name} ki window dhoond raha hoon…")
         self.msg.show()
 
+    def modal(self):
+        """A Save As / Open / Print (or other) dialog of this pane's browser is open."""
+        return bool(self.hwnd) and (bool(self.dialogs) or chrome.has_modal(self.hwnd))
+
+    def set_dialogs(self, dialogs):
+        """v1.0.44: the dialogs this pane's browser owns right now. They are never clipped, moved, resized, hidden or
+        re-parented by the grid; a new one is raised and centred over this pane once (then the user may move it), and any
+        region / transparency is undone."""
+        new = [d for d in dialogs if d not in self.dialogs]
+        for d in dialogs:
+            fixed = chrome.keep_dialog_usable(d, first=d in new, center_on=self.visible_rect() if d in new else None)
+            if d in new:
+                log(f"multiview {self.dir}: dialog {d} '{chrome.window_title(d)}' open - pane left alone until it closes"
+                    + (f" ({', '.join(fixed)})" if fixed else ""))
+            elif fixed:
+                log(f"multiview {self.dir}: dialog {d}: {', '.join(fixed)}")
+        if self.dialogs and not dialogs:
+            log(f"multiview {self.dir}: dialog closed, pane back to normal")
+            QTimer.singleShot(0, self.keep_in_place)
+        self.dialogs = list(dialogs)
+
     def keep_in_place(self):
         import win32gui
         import win32con
+        if self.modal():
+            return
         try:
             if win32gui.IsIconic(self.hwnd):
                 win32gui.ShowWindow(self.hwnd, win32con.SW_RESTORE)
@@ -773,6 +799,9 @@ class Pane(QFrame):
             return None
 
     def clip_popups(self, popups):
+        if self.modal():
+            chrome.unclip_popups(popups)        # while a dialog is open nothing of this browser is clipped
+            return
         chrome.clip_popups(popups, self.visible_rect())
 
 
@@ -1325,7 +1354,14 @@ class MultiView(QWidget):
         self.rows = []
 
     def build(self, dirs, keep=None):
-        """(Re)build panes for dirs. keep: {dir: hwnd} of windows already hosted, moved across via the park."""
+        """(Re)build panes for dirs. keep: {dir: hwnd} of windows already hosted, moved across via the park.
+        v1.0.44: while a pane's browser has a Save As / Open / Print dialog open the grid is not rebuilt (that would
+        re-dock its window under the dialog); the rebuild runs as soon as the dialog closes."""
+        if self.panes and self.any_modal():
+            self._pending_build = (list(dirs), dict(keep or {}))
+            log(f"multiview: re-tile deferred - a profile's dialog is open ({len(dirs)} panes)")
+            return
+        self._pending_build = None
         keep = keep or {}
         for p in self.panes:
             if p.hwnd:
@@ -1406,9 +1442,15 @@ class MultiView(QWidget):
     def clip_popups(self):
         """Chrome's bubbles of the docked windows are top-level windows: keep each inside its pane's visible area."""
         live = [p for p in self.panes if p.hwnd]
-        pops = chrome.owned_popups([p.hwnd for p in live])
+        owners = [p.hwnd for p in live]
+        pops = chrome.owned_popups(owners)        # Chrome's own bubbles only (v1.0.44)
+        dlgs = chrome.owned_dialogs(owners)       # Save As / Open / Print ...: never clipped, see Pane.set_dialogs
         for p in live:
+            p.set_dialogs(dlgs.get(p.hwnd, []))
             p.clip_popups(pops.get(p.hwnd, []))
+        for p in self.panes:
+            if not p.hwnd and p.dialogs:
+                p.dialogs = []
 
     # ---------- splitter sizes ----------
     def _split_key(self):
@@ -1673,6 +1715,11 @@ class MultiView(QWidget):
     def poll(self):
         for p in self.panes:
             p.poll()
+        pend = getattr(self, "_pending_build", None)
+        if pend and not self.any_modal():
+            log("multiview: dialog closed, running the deferred re-tile")
+            self.build(*pend)
+            return
         if self.drop_closed():
             return
         fg = chrome.foreground()
@@ -1680,7 +1727,7 @@ class MultiView(QWidget):
             self.kb_hwnd = fg            # the pane the user is working in (activated by a click in it)
         self.clip_popups()
         self.sync_bot()
-        if time.time() - getattr(self, "_auto_t", 0) > 2:
+        if time.time() - getattr(self, "_auto_t", 0) > 2 and not self.any_modal():
             self._auto_t = time.time()
             self.auto_add()
 
@@ -1693,11 +1740,14 @@ class MultiView(QWidget):
         except Exception as e:
             log(f"multiview bot sync: {e}")
 
+    def any_modal(self):
+        return any(p.modal() for p in self.panes if p.hwnd)
+
     def drop_closed(self):
         """Panes whose Cent window was closed go at once; the rest re-tile, and the counts update."""
         gone = [p.dir for p in self.panes if p.gone]
-        if not gone:
-            return False
+        if not gone or self.any_modal():
+            return False              # v1.0.44: no re-tiling while a pane's Save As / Open dialog is open
         left = [p.dir for p in self.panes if not p.gone]
         log(f"multiview: closed window(s) dropped {gone}, {len(left)} pane(s) left")
         self.build(left)                       # grid re-arranged for the new count + title "(N Open Profiles)"
