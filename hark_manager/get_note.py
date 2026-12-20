@@ -19,6 +19,7 @@ import uuid
 
 from PySide6.QtCore import QObject, QTimer, Signal
 
+from . import frame_guard
 from .config import log
 from .project_notes import project_of, chat_url, clean_note
 
@@ -52,7 +53,7 @@ class NoteRequests(QObject):
         self.by_did = {}           # dispatch id -> request id
         ctl.verify_done.connect(self.on_verify)
         ctl.dispatch_update.connect(self.on_dispatch)
-        self.t = QTimer(self, interval=1000, timeout=self.tick)
+        self.t = QTimer(self, interval=1000, timeout=frame_guard.later(self.tick, "get_note"))
         self.t.start()
 
     # ---------- public ----------

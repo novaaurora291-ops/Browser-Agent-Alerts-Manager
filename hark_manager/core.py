@@ -10,6 +10,7 @@ ALERT_GRACE = 15  # an alert Hark no longer shows as waiting (live DOM) is clear
 
 from PySide6.QtCore import QObject, QTimer, Signal
 
+from . import frame_guard
 from . import chrome, notify, config, repo_team, multiselect, short_names
 from .alerts import AlertStore
 from .bridge import Bridge
@@ -192,25 +193,25 @@ class Controller(QObject):
         self._prefetched = done           # the next reload_profiles (right after, UI thread) skips these copies
 
     def _init_timers(self):
-        self.t_bridge = QTimer(self, timeout=self.drain_bridge, interval=400)
+        self.t_bridge = QTimer(self, timeout=frame_guard.later(self.drain_bridge, "drain_bridge"), interval=400)
         self.t_bridge.start()
         if not self._staged:
             QTimer.singleShot(1500, self.recover_hosted)   # staged: the splash's last step, once the window exists
         self.t_hosted = QTimer(self, interval=10000, timeout=lambda: self.embedded and self.embedded._save())
         self.t_hosted.start()
-        self.t_windows = QTimer(self, timeout=self.refresh_windows, interval=1500)
+        self.t_windows = QTimer(self, timeout=frame_guard.later(self.refresh_windows, "refresh_windows"), interval=1500)
         self.t_windows.start()
-        self.t_prev = QTimer(self, timeout=self.refresh_previews)
+        self.t_prev = QTimer(self, timeout=frame_guard.later(self.refresh_previews, "refresh_previews"))
         self.apply_preview_interval()
         QTimer.singleShot(300, self.refresh_windows)
         QTimer.singleShot(800, self.refresh_previews)
         QTimer.singleShot(500, self.check_telegram)
-        self.t_dispatch = QTimer(self, timeout=self._dispatch_tick, interval=500)
+        self.t_dispatch = QTimer(self, timeout=frame_guard.later(self._dispatch_tick, "dispatch"), interval=500)
         self.t_dispatch.start()
-        self.t_snap = QTimer(self, timeout=self._write_snapshot, interval=4000)
+        self.t_snap = QTimer(self, timeout=frame_guard.later(lambda: self._write_snapshot(background=True), "write_snapshot"), interval=4000)
         self.t_snap.start()
         # v1.0.36 VPN fallback (hide.me) watcher: every 5 s, per profile, never more than one attempt per 10 min
-        self.t_vpnfb = QTimer(self, timeout=self.vpnfb.tick, interval=5000)
+        self.t_vpnfb = QTimer(self, timeout=frame_guard.later(self.vpnfb.tick, "vpnfb"), interval=5000)
         self.t_vpnfb.start()
         QTimer.singleShot(8000, self.vpnfb.prefetch)
         self.t_usage = QTimer(self, timeout=lambda: self.usage_check_all("monitor"), interval=USAGE_INTERVAL * 1000)
@@ -1993,7 +1994,7 @@ class Controller(QObject):
                 log(f"last used {tag}: closed while the Manager was off, last seen {time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(ts))}")
                 self.changed.emit()
 
-    def _write_snapshot(self):
+    def _write_snapshot(self, background=False):
         """Live tabs per managed profile (no secrets, no page text) for troubleshooting: bridge_state.json."""
         import json
         try:
@@ -2005,9 +2006,27 @@ class Controller(QObject):
                               "tabs": [{"id": t.get("id"), "active": t.get("active"), "url": t.get("url", "")[:200]}
                                        for t in st.get("tabs") or []],
                               "projects": st.get("projects") or []}
-            tmp = os.path.join(config.APPDATA, "bridge_state.json.tmp")
-            with open(tmp, "w", encoding="utf-8") as f:
-                json.dump({"t": time.time(), "ext": EXT_VERSION, "profiles": out}, f, indent=1)
-            os.replace(tmp, os.path.join(config.APPDATA, "bridge_state.json"))
+            data = {"t": time.time(), "ext": EXT_VERSION, "profiles": out}
         except Exception:
-            pass
+            return
+        # v1.0.48: the file write (measured up to 65 ms on the UI thread, every 4 s: a visible hitch in a grid scroll or
+        # while typing) runs on a worker thread; a write still running is not stacked
+        import threading
+        if getattr(self, "_snap_writing", False):
+            return
+        self._snap_writing = True
+
+        def write():
+            try:
+                tmp = os.path.join(config.APPDATA, "bridge_state.json.tmp")
+                with open(tmp, "w", encoding="utf-8") as f:
+                    json.dump(data, f, indent=1)
+                os.replace(tmp, os.path.join(config.APPDATA, "bridge_state.json"))
+            except Exception:
+                pass
+            finally:
+                self._snap_writing = False
+        if background:
+            threading.Thread(target=write, name="hbm-bridge-state", daemon=True).start()
+        else:
+            write()

@@ -14,6 +14,7 @@ import time
 from PySide6.QtCore import QObject, QTimer, Qt
 from PySide6.QtWidgets import QApplication
 
+from .. import frame_guard
 from .browser_view import Host
 from .. import chrome
 from ..config import log
@@ -42,7 +43,7 @@ class Dock(QObject):
         self.origin = {}      # hwnd -> "desktop" (first docked by the Multi-View from the desktop) | "dock"
         self.released = {}    # hwnd -> time given back to the desktop on purpose: auto-docking leaves it there
         self.mv_open = lambda: False
-        self.t = QTimer(self, interval=1500, timeout=self.auto)
+        self.t = QTimer(self, interval=1500, timeout=frame_guard.later(self.auto, "dock_auto"))
         self.t.start()
 
     @property

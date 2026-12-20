@@ -19,6 +19,7 @@ import traceback
 from PySide6.QtCore import QObject, QEvent, QTimer, Qt
 from PySide6.QtWidgets import QApplication, QWidget, QMainWindow, QDialog
 
+from .. import frame_guard
 from ..config import APP_TITLE, log
 
 # classes that are only ever children (grid panes, splitters, cards, rows, labels, native browser hosts)
@@ -55,7 +56,7 @@ class StrayWindowGuard(QObject):
     def __init__(self, parent):
         super().__init__(parent)
         self.hits = []                    # (time, kind, description) of every stray window caught
-        self.t = QTimer(self, interval=400, timeout=self.scan)
+        self.t = QTimer(self, interval=400, timeout=frame_guard.later(self.scan, "stray_guard"))
         self.pid = os.getpid()
 
     # ---------- 1. a parentless Qt child-widget being shown ----------

@@ -20,6 +20,7 @@ import time
 
 from PySide6.QtCore import QObject, QTimer, Signal
 
+from . import frame_guard
 from .config import log
 from .low_usage_prompt import PROMPT
 from .project_notes import chat_url
@@ -60,7 +61,7 @@ class AutoHandoff(QObject):
                 store.set_handoff(tag, status="check", reason="Manager restart: pehle chat check", restarted=True)
         ctl.verify_done.connect(self.on_verify)
         ctl.dispatch_update.connect(self.on_dispatch)
-        self.t = QTimer(self, interval=1500, timeout=self.tick)
+        self.t = QTimer(self, interval=1500, timeout=frame_guard.later(self.tick, "auto_handoff"))
         self.t.start()
 
     # ---------- state ----------

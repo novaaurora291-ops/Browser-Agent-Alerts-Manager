@@ -6,12 +6,14 @@ answered right there. Docked windows have no taskbar button. A Cent profile laun
 added to it automatically. Close (or the window's X): with "Keep Cent windows docked" on (default) every window
 stays docked and running inside the Manager; with it off each returns to its desktop position, size,
 maximised/minimised state and taskbar button. A window whose docking fails is put back on the desktop as it was."""
+import gc
 import json
 import math
 import threading
 import time
 
-from PySide6.QtCore import Qt, QTimer, QSettings, QEvent, QPoint, QRect, QRectF, QElapsedTimer, QVariantAnimation, QSize
+from PySide6.QtCore import (Qt, QTimer, QSettings, QEvent, QPoint, QRect, QRectF, QElapsedTimer, QVariantAnimation, QSize,
+                            QEasingCurve)
 from PySide6.QtGui import QKeySequence, QShortcut, QPainter, QPen, QColor, QPixmap, QPainterPath, QIcon, QImage, QFont
 from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QFrame, QLabel, QComboBox, QSlider, QSplitter,
                                QScrollArea, QScrollBar, QPushButton, QApplication, QDialog, QCheckBox,
@@ -21,11 +23,26 @@ from .browser_view import Host, EmbedFocus
 from .widgets import label, button, Dot, VpnBadge, UsageBadge, VpnRefreshButton, RecoveryButton
 from .style import build_qss, GREEN, LIME
 from . import icons
-from .. import chrome
+from .. import chrome, frame_guard
 from ..config import log
 
 LAYOUTS = ["2 Columns (Portrait)", "3 Columns (Portrait)", "2 Rows (Horizontal)", "2x3 Grid (6 Panels)", "Auto Fit"]
 DEFAULT_LAYOUT = "2x3 Grid (6 Panels)"
+
+
+def anim_off():
+    """Windows "Show animations" off (or HBM_NO_ANIM=1): ▲ / ▼ jump instead of gliding."""
+    import os
+    if os.environ.get("HBM_NO_ANIM") == "1":
+        return True
+    try:
+        import ctypes
+        v = ctypes.c_int(1)
+        if ctypes.windll.user32.SystemParametersInfoW(0x1042, 0, ctypes.byref(v), 0):    # SPI_GETCLIENTAREAANIMATION
+            return not v.value
+    except Exception:
+        pass
+    return False
 
 
 def mv_settings():
@@ -360,24 +377,50 @@ class GridScroll(QScrollArea):
             mv.begin_scroll_mode()
         super().scrollContentsBy(dx, dy)
 
+    FRAME_MS = 15                     # v1.0.48: a fast / free-spinning wheel moves the grid at most once per frame
+
     def wheelEvent(self, e):
         d = e.angleDelta()
         horiz = bool(e.modifiers() & Qt.ShiftModifier) or (d.x() and not d.y())
-        bar = self.horizontalScrollBar() if horiz else self.verticalScrollBar()
         delta = (d.y() or d.x())
         if not delta and not e.pixelDelta().isNull():
-            delta = e.pixelDelta().y() or e.pixelDelta().x()
-            bar.setValue(bar.value() - delta)
+            px = -(e.pixelDelta().y() or e.pixelDelta().x())
         else:
-            bar.setValue(bar.value() - int(delta * self.WHEEL_PX / 120))
+            px = -int(delta * self.WHEEL_PX / 120)
         e.accept()
+        if not px:
+            return
+        key = "h" if horiz else "v"
+        pend = getattr(self, "_wheel_pend", None) or {}
+        pend[key] = pend.get(key, 0) + px
+        self._wheel_pend = pend
+        t = getattr(self, "_wheel_t", None)
+        if t is None:
+            t = self._wheel_t = QTimer(self, singleShot=True, timeout=self._apply_wheel)
+        if t.isActive():
+            return
+        wait = self.FRAME_MS - (time.perf_counter() - getattr(self, "_wheel_last", 0.0)) * 1000
+        if wait <= 0:
+            self._apply_wheel()
+        else:
+            t.start(max(1, int(wait)))
+
+    def _apply_wheel(self):
+        pend, self._wheel_pend = getattr(self, "_wheel_pend", None) or {}, {}
+        self._wheel_last = time.perf_counter()
+        for key, px in pend.items():
+            bar = self.horizontalScrollBar() if key == "h" else self.verticalScrollBar()
+            bar.setValue(bar.value() + px)
 
 
 class GridBar(QFrame):
     """Always visible "Grid" scrollbar on the right edge, outside the panes (▲ / thumb / ▼). It mirrors the grid
     scroll area's own vertical bar (kept hidden): dragging it, ▲ / ▼ (one grid row at a time) and the wheel over
     headers / gaps all move the same value."""
-    FRAME_MS = 0               # v1.0.45: thumb moves queued in one event-loop pass collapse into one grid move
+    # v1.0.45: thumb moves queued in one event-loop pass collapse into one grid move. v1.0.48: and at most one grid move
+    # per display frame (a mouse sends 125-1000 moves/s; pushing frames faster than the screen shows them only makes
+    # the window flush wait for the compositor - the 20-40 ms drag hitches)
+    FRAME_MS = 15
 
     def __init__(self, mv, inner):
         super().__init__()
@@ -451,32 +494,57 @@ class GridBar(QFrame):
             self._bar_val = None
             self.inner.setValue(val)          # a click in the groove / keys: at once
             return
-        first = self._bar_val is None and not self._bar_t.isActive()
         self._bar_val = val
-        if first:
-            self._apply_bar()                 # the first move goes at once, the rest after pending input
-            self._bar_t.start()
-        elif not self._bar_t.isActive():
-            self._bar_t.start()
+        if self._bar_t.isActive():
+            return                            # the newest position goes with the next frame
+        wait = self.FRAME_MS - (time.perf_counter() - getattr(self, "_last_apply", 0.0)) * 1000
+        if wait <= 0:
+            self._apply_bar()                 # a frame has passed since the last move: at once
+        else:
+            self._bar_t.start(max(1, int(wait)))
 
     def _apply_bar(self):
         val, self._bar_val = self._bar_val, None
         if val is not None and self.inner.value() != val:
+            self._last_apply = time.perf_counter()
             self.inner.setValue(val)
 
     def wheelEvent(self, e):
         self.mv.scroll.wheelEvent(e)
 
+    STEP_MS = 150              # v1.0.48: ▲ / ▼ glide to the next row in ~9 frames instead of jumping a whole screen
+
     def step(self, direction):
-        """One grid row up / down: the next row starts at the top of the view (the last stop is the bottom)."""
-        cur, hi = self.inner.value(), self.inner.maximum()
+        """One grid row up / down: the next row starts at the top of the view (the last stop is the bottom).
+        v1.0.48: it glides there (a jump repainted the whole grid in one frame - a visible hitch); a click during the
+        glide continues from where the glide is going."""
+        anim = getattr(self, "_anim", None)
+        going = anim is not None and anim.state() == QVariantAnimation.Running
+        cur, hi = (self._anim_to if going else self.inner.value()), self.inner.maximum()
         tops = sorted({r.mapTo(self.mv.canvas, QPoint(0, 0)).y() for r in self.mv.rows if r.isVisible()})
         if direction > 0:
             nxt = [t for t in tops if t > cur + 2]
-            self.inner.setValue(min(hi, nxt[0]) if nxt else hi)
+            to = min(hi, nxt[0]) if nxt else hi
         else:
             prv = [t for t in tops if t < cur - 2]
-            self.inner.setValue(prv[-1] if prv else 0)
+            to = prv[-1] if prv else 0
+        self.glide(to)
+
+    def glide(self, to):
+        if anim_off() or self.STEP_MS <= 0:
+            self.inner.setValue(to)
+            return
+        if getattr(self, "_anim", None) is None:
+            self._anim = QVariantAnimation(self)
+            self._anim.setEasingCurve(QEasingCurve.OutCubic)
+            self._anim.valueChanged.connect(lambda v: self.inner.setValue(int(v)))
+        a = self._anim
+        a.stop()
+        self._anim_to = int(to)
+        a.setStartValue(int(self.inner.value()))
+        a.setEndValue(int(to))
+        a.setDuration(self.STEP_MS)
+        a.start()
 
 
 
@@ -703,7 +771,7 @@ class Pane(QFrame):
         super().resizeEvent(e)
         px = getattr(self, "proxy", None)
         if px is not None and px.isVisible():
-            px.setGeometry(self.host.geometry())
+            px.setGeometry(self.browser_rect())
         t = getattr(self.mv, "_veil_t", None)
         if t is not None:
             t.start()
@@ -967,6 +1035,17 @@ class Pane(QFrame):
         except Exception:
             pass
 
+    def browser_rect(self):
+        """v1.0.48: where the browser area of this pane is, from the layout of the plain (non-native) header and cover
+        strip. The native host's own Qt geometry is not used for placing: while the grid scrolls Qt does not move native
+        windows, and a window message can make Qt re-read a host's stale native position into its geometry."""
+        top = 0
+        if self.head.isVisible():
+            top = self.head.geometry().bottom() + 1
+        if self.cover.isVisible():
+            top = max(top, self.cover.geometry().bottom() + 1)
+        return QRect(0, top, self.width(), max(1, self.height() - top))
+
     def set_veil(self, on):
         """v1.0.48: host (with its docked browser) drawn (False) or not drawn (True); see chrome.veil."""
         on = bool(on)
@@ -983,7 +1062,8 @@ class Pane(QFrame):
         if not self.isVisible() or not self.host.isVisible() and not self.proxy.isVisible():
             return False
         vp = self.mv.scroll.viewport()
-        r = QRect(self.host.mapTo(vp, QPoint(0, 0)), self.host.size())
+        b = self.browser_rect()
+        r = QRect(self.mapTo(vp, b.topLeft()), b.size())
         return r.adjusted(-margin, -margin, margin, margin).intersects(vp.rect())
 
     def visible_rect(self):
@@ -1301,6 +1381,16 @@ class GridCanvas(QWidget):
         super().__init__()
         self.setAttribute(Qt.WA_OpaquePaintEvent, MultiView.BLIT_SCROLL)
 
+    def keep_opaque(self):
+        if MultiView.BLIT_SCROLL and not self.testAttribute(Qt.WA_OpaquePaintEvent):
+            self.setAttribute(Qt.WA_OpaquePaintEvent, True)
+
+    def event(self, e):
+        r = super().event(e)
+        if e.type() in (QEvent.Polish, QEvent.StyleChange, QEvent.Show):
+            self.keep_opaque()
+        return r
+
     def paintEvent(self, e):
         q = QPainter(self)
         q.fillRect(e.rect(), self.BG)
@@ -1448,6 +1538,7 @@ class MultiView(QWidget):
         self.cv = QVBoxLayout(self.canvas)
         self.cv.setContentsMargins(0, 0, 0, 0)
         self.scroll.setWidget(self.canvas)
+        self.canvas.keep_opaque()        # setWidget / style sheet polish reset it
         body = QHBoxLayout()
         body.setContentsMargins(0, 0, 0, 0)
         body.setSpacing(0)
@@ -1469,8 +1560,9 @@ class MultiView(QWidget):
         self.layout_box.currentTextChanged.connect(self.change_layout)
         self.zoom.valueChanged.connect(self.change_zoom)
 
-        self.tick = QTimer(self, interval=700, timeout=self.poll)
-        self.t_status = QTimer(self, interval=3000, timeout=self.refresh_status)
+        self.tick = QTimer(self, interval=700, timeout=self._poll_tick)
+        self.t_status = QTimer(self, interval=3000, timeout=self._status_tick)
+        self._gens = {}                 # v1.0.48: upkeep running as steps (poll / settle / status), see _steps
         ctl.changed.connect(self.refresh_status)
         ctl.getnote.changed.connect(lambda _tag: self.refresh_status())
         if getattr(ctl, "cover", None) is not None:
@@ -1490,6 +1582,7 @@ class MultiView(QWidget):
         self._last_pops = {}            # hwnd -> its bubbles at the last upkeep (hidden at once when scrolling starts)
         self._status_pending = False
         self._building = False
+        self._reveal_q = []             # panes whose browser is drawn again one per event-loop pass after a scroll
         self._snap_after = 0.0
         self.grabber = SnapGrabber()
         self.snap_t = QTimer(self, interval=self.SNAP_MS, timeout=self.snap_tick)
@@ -1730,6 +1823,14 @@ class MultiView(QWidget):
         self.smode = True
         self.scrolling = True
         self.snap_gen += 1
+        self.canvas.keep_opaque()
+        # no background upkeep tick (window scans, bridge drain, ...) and no garbage-collection pass inside a scroll frame
+        frame_guard.set_busy(True)
+        self._reveal_q = []                # browsers not drawn back yet simply stay snapshots
+        self._follow_rest = []
+        if gc.isenabled():
+            self._gc_off = True
+            gc.disable()
         self.grabber.cancel()              # no new snapshot while the panes move (one already running is discarded)
         self._clip_t.stop()
         self.live, snaps = [], []
@@ -1743,7 +1844,7 @@ class MultiView(QWidget):
             else:
                 snaps.append(p)
         for p in snaps:
-            p.proxy.setGeometry(p.host.geometry())
+            p.proxy.setGeometry(p.browser_rect())
             p.proxy.show()
             p.proxy.raise_()
         # their bubbles (menus, extension popups) are top-level windows: hidden until the browsers are back
@@ -1766,36 +1867,79 @@ class MultiView(QWidget):
                                                    f"{(time.perf_counter() - t0) * 1000:.1f} ms"))
         del self.mode_log[:-40]
 
-    def end_scroll_mode(self):
+    def end_scroll_mode(self, immediate=True):
         """Back to the real browsers (scroll idle, a click on a snapshot, resize, re-tile, close): every host is put where
         its pane is now in ONE batched move while still undrawn, then the ones on screen are drawn again (the browser's
-        own last frame shows at once) and the snapshots go away underneath them."""
+        own last frame shows at once) and the snapshots go away underneath them. At scroll idle (immediate False) the
+        browsers come back one per event-loop pass (~3 ms each), so the return never shows up as a hitch."""
         if not self.smode:
+            if immediate and (self._reveal_q or getattr(self, "_follow_rest", None)):
+                while self._reveal_q:
+                    self._reveal_one()
+                rest, self._follow_rest = [p for p in self._follow_rest if p in self.panes], []
+                if rest:
+                    self.follow_hosts(rest)
             return
         t0 = time.perf_counter()
         self.smode = False
         self._settle_t.stop()
-        self.follow_hosts()
-        shown = 0
+        q, rest = [], []
         for p in self.panes:
             if p.proxy.isVisible() or p.veiled:
                 if p.hwnd and p.host.isVisible() and p.on_screen():
-                    p.set_veil(False)
-                    shown += 1
-        for p in self.panes:
-            if p.proxy.isVisible():
-                p.proxy.hide()
-                if p.on_screen():
-                    p.snap_due = True
+                    q.append(p)
+                    continue
+                if p.proxy.isVisible():
+                    p.proxy.hide()             # off screen: stays undrawn (sync_veils), nothing to show
+            rest.append(p)
+        if immediate:
+            self.follow_hosts()                # every host where its pane is now, one batch
+            self._follow_rest = []
+        else:
+            # the on-screen hosts first (each moved right before it is drawn again), the off-screen ones afterwards
+            self._follow_rest = rest
         self.live = []
         self._snap_after = time.time() + 0.35        # let the browsers draw at their new place before a snapshot
-        self.mode_log.append((time.time(), "exit", f"{shown} shown, {(time.perf_counter() - t0) * 1000:.1f} ms"))
+        self._reveal_q = q
+        self._reveal_one()
+        if immediate:
+            while self._reveal_q:
+                self._reveal_one()
+        self.mode_log.append((time.time(), "exit", f"{len(q)} shown, {(time.perf_counter() - t0) * 1000:.1f} ms"
+                                                  + ("" if immediate else " (first, rest one per pass)")))
         del self.mode_log[:-40]
+
+    def _reveal_one(self):
+        """Draw the next browser of the queue again and drop its snapshot; when the queue is empty, normal upkeep resumes."""
+        while self._reveal_q:
+            p = self._reveal_q.pop(0)
+            if p not in self.panes:
+                continue
+            self.follow_hosts([p])             # moved while still undrawn, then drawn
+            p.set_veil(False)
+            p.proxy.hide()
+            p.snap_due = True
+            break
+        if self._reveal_q:
+            QTimer.singleShot(0, self._reveal_one)
+            return
+        if self.smode:
+            return
+        rest = [p for p in getattr(self, "_follow_rest", []) if p in self.panes]
+        if rest:
+            self._follow_rest = rest[3:]
+            self.follow_hosts(rest[:3])        # off-screen hosts: three per pass
+            QTimer.singleShot(0, self._reveal_one)
+            return
+        if getattr(self, "_gc_off", False):
+            self._gc_off = False
+            gc.enable()
+        frame_guard.set_busy(False)                  # held upkeep ticks run now, one after another
 
     def sync_veils(self):
         """Idle: a host whose pane is entirely outside the grid viewport stays undrawn (it is clipped away anyway), so a
         scroll start only has to switch the few browsers that are on screen. Any host on screen is always drawn."""
-        if self.smode:
+        if self.smode or self._reveal_q:
             return
         for p in self.panes:
             if p.hwnd and p.host.isVisible():
@@ -1819,7 +1963,7 @@ class MultiView(QWidget):
                 if not hid or not p.host.isVisible():
                     continue
                 hid = int(hid)
-                pt = p.host.mapTo(vp, QPoint(0, 0))
+                pt = p.mapTo(vp, p.browser_rect().topLeft())
                 x, y = int(round(pt.x() * k)), int(round(pt.y() * k))
                 l, t, _, _ = win32gui.GetWindowRect(hid)
                 cx, cy = win32gui.ScreenToClient(vh, (l, t))
@@ -1836,18 +1980,28 @@ class MultiView(QWidget):
     def scroll_settled(self):
         """The grid stopped scrolling: real browsers back (end_scroll_mode), check each docked window once, let the
         browsers re-anchor their bubbles to where they are now (WM_MOVE), and clip / place popups and dialogs once."""
-        self.end_scroll_mode()
+        self.end_scroll_mode(immediate=False)
         self.scrolling = False
-        for p in self.panes:
-            if p.hwnd:
+        self._steps("settle", self._settle_steps())
+
+    def _settle_steps(self):
+        """After a scroll, a few panes per event-loop pass (v1.0.48: in one go it was a 20 ms hitch right when the grid
+        stops)."""
+        panes = list(self.panes)
+        for i, p in enumerate(panes):
+            if p in self.panes and p.hwnd:
                 p.keep_in_place()
                 if not p.veiled:
                     chrome.notify_moved(p.hwnd)     # its own bubbles re-anchor to where it is now
+            if i % 4 == 3:
+                yield
+        yield
         self.sync_veils()
         self.clip_popups()
         if self._status_pending:
             self._status_pending = False
-            QTimer.singleShot(0, self.refresh_status)
+            yield
+            self._status_tick()
 
     # ---------- v1.0.48 snapshots (worker thread) ----------
     def snap_tick(self):
@@ -2180,8 +2334,18 @@ class MultiView(QWidget):
     def poll(self):
         if self.scrolling:
             return            # v1.0.45: nothing touches the panes mid-scroll; scroll_settled runs the checks once after
-        for p in self.panes:
-            p.poll()
+        for _ in self._poll_steps():
+            pass
+
+    def _poll_steps(self):
+        """The grid's upkeep, as steps: v1.0.48 the 700 ms timer runs them a few panes per event-loop pass (the whole
+        upkeep took 20-35 ms in one go with 12 panes - a hitch every 700 ms); poll() runs them all at once."""
+        panes = list(self.panes)
+        for i, p in enumerate(panes):
+            if p in self.panes:
+                p.poll()
+            if i % 4 == 3:
+                yield
         pend = getattr(self, "_pending_build", None)
         if pend and not self.any_modal():
             log("multiview: dialog closed, running the deferred re-tile")
@@ -2192,12 +2356,59 @@ class MultiView(QWidget):
         fg = chrome.foreground()
         if fg and any(p.hwnd == fg for p in self.panes):
             self.kb_hwnd = fg            # the pane the user is working in (activated by a click in it)
+        yield
         self.clip_popups()
+        yield
         self.sync_veils()
         self.sync_bot()
         if time.time() - getattr(self, "_auto_t", 0) > 2 and not self.any_modal():
             self._auto_t = time.time()
+            yield
             self.auto_add()
+
+    def _steps(self, name, gen):
+        """v1.0.48: run a step generator one step per event-loop pass (dropped when scrolling starts or it is restarted)."""
+        self._gens[name] = gen
+        self._step(name, gen)
+
+    def _step(self, name, gen):
+        if self._gens.get(name) is not gen:
+            return
+        if self.scrolling:
+            self._gens.pop(name, None)
+            if name == "status":
+                self._status_pending = True
+            return
+        try:
+            next(gen)
+        except StopIteration:
+            self._gens.pop(name, None)
+            return
+        except Exception as e:
+            self._gens.pop(name, None)
+            log(f"multiview {name}: {e}")
+            return
+        QTimer.singleShot(0, lambda: self._step(name, gen))
+
+    def _poll_tick(self):
+        if self.scrolling or "poll" in self._gens:
+            return
+        self._steps("poll", self._poll_steps())
+
+    def _status_tick(self):
+        """t_status / after a scroll: header refresh three panes per event-loop pass (12 panes in one go took ~13 ms)."""
+        if self.scrolling:
+            self._status_pending = True
+            return
+
+        def steps():
+            panes = list(self.panes)
+            for i in range(0, len(panes), 3):
+                for p in panes[i:i + 3]:
+                    if p in self.panes:
+                        p.refresh()
+                yield
+        self._steps("status", steps())
 
     def sync_bot(self):
         """v1.0.18: the running bot is enabled for exactly the profiles shown as tiles right now."""

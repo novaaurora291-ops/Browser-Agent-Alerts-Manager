@@ -9,6 +9,7 @@ from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, Q
                                QScrollArea, QFrame, QMenu, QInputDialog, QButtonGroup, QLineEdit, QMessageBox,
                                QSizePolicy, QFileDialog, QRubberBand, QDialog, QGraphicsDropShadowEffect)
 
+from .. import frame_guard
 from . import icons
 from .widgets import card, label, button, StatusLabel, Toggle, SearchBox, Preview, IconLabel, Dot, VpnBadge, AlertPulse, clear_layout_widgets, UsageBadge, VpnRefreshButton
 from .widgets import RecoveryButton, RecoveryToast, open_recovery_log
@@ -2493,7 +2494,7 @@ class AlertsPage(QWidget):
         tv.addWidget(self.scroll, 1)
         v.addWidget(self.table, 1)
         ctl.changed.connect(self.rebuild)
-        self.t = QTimer(self, timeout=self.rebuild, interval=30000)
+        self.t = QTimer(self, timeout=frame_guard.later(self.rebuild, "pages_rebuild"), interval=30000)
         self.t.start()
         self.rebuild()
 

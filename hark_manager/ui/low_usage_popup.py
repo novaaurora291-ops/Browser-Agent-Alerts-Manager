@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QFrame, QLabel
                                QPlainTextEdit, QWidget, QGridLayout, QGraphicsDropShadowEffect)
 from PySide6.QtGui import QColor
 
+from .. import frame_guard
 from .widgets import label, button
 from . import icons
 from .. import clipboard
@@ -191,7 +192,7 @@ class LowUsagePopup(QDialog):
         h.addWidget(self.copy_b)
         v.addLayout(h)
         self._copied_t = QTimer(self, singleShot=True, interval=self.COPIED_MS, timeout=self._copy_reset)
-        self._t = QTimer(self, interval=2000, timeout=self.refresh)       # Auto Handoff status / fresh reading
+        self._t = QTimer(self, interval=2000, timeout=frame_guard.later(self.refresh, "low_usage_popup"))       # Auto Handoff status / fresh reading
         self.set_tab(0)
         self.set_info(info)
         self.setMinimumWidth(640)

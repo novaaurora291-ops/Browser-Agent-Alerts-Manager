@@ -280,8 +280,11 @@ def e2e():
             if not p.hwnd or not p.host.isVisible():
                 continue
             k = p.host.devicePixelRatioF()
-            x, y = gpos(p.host, 0, 0)
-            out.append((p, x, y, int(round(p.host.width() * k)), int(round(p.host.height() * k)), gpos(p.head, 0, 0)[1]))
+            # where Qt's layout puts the browser area NOW (through the non-native pane: a native host's own
+            # mapToGlobal reports where its window was last placed, not where its pane is)
+            br = p.browser_rect() if hasattr(p, "browser_rect") else p.host.geometry()
+            x, y = gpos(p, br.x(), br.y())
+            out.append((p, x, y, int(round(br.width() * k)), int(round(br.height() * k)), gpos(p.head, 0, 0)[1]))
         return out
 
     def sample():
@@ -291,9 +294,21 @@ def e2e():
         for p, x, y, w, h, hy in exp:
             if y + h < VT or y > VT + VH:
                 continue                      # not on screen
-            l, t, r, b = win32gui.GetWindowRect(p.hwnd)
-            if abs(l - x) > 2 or abs(t - y) > 2:
-                mis.append((p.dir[-5:], "browser", (l, t), "expected", (x, y), "header_y", hy))
+            px = getattr(p, "proxy", None)
+            if not getattr(p, "veiled", False):
+                l, t, r, b = win32gui.GetWindowRect(p.hwnd)
+                if abs(l - x) > 2 or abs(t - y) > 2:
+                    mis.append((p.dir[-5:], "browser", (l, t), "expected", (x, y), "header_y", hy))
+            else:
+                # v1.0.48 scroll mode: what is drawn there is the browser's snapshot, so IT must be under the header
+                if px is None or not px.isVisible():
+                    mis.append((p.dir[-5:], "browser undrawn and no snapshot shown"))
+                else:
+                    sx, sy = gpos(px, 0, 0)
+                    if abs(sx - x) > 2 or abs(sy - y) > 2:
+                        mis.append((p.dir[-5:], "snapshot", (sx, sy), "expected", (x, y), "proxy/host geo",
+                                    px.geometry().getRect(), p.host.geometry().getRect(), "smode", mv.smode,
+                                    "reveal", len(getattr(mv, "_reveal_q", []))))
         img = grab(VL, VT, VW, VH)
         return {"v": vb.value(), "mis": mis, "img": img, "exp": [(x, y, w, h) for _, x, y, w, h, _ in exp]}
 

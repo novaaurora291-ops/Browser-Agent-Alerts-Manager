@@ -18,6 +18,7 @@ import time
 
 from PySide6.QtCore import QObject, QTimer, Signal
 
+from . import frame_guard
 from . import config
 from .config import log
 from .project_notes import chat_url
@@ -45,7 +46,7 @@ class HelloSender(QObject):
         self.load()
         ctl.verify_done.connect(self.on_verify)
         ctl.dispatch_update.connect(self.on_dispatch)
-        self.t = QTimer(self, interval=1500, timeout=self.tick)
+        self.t = QTimer(self, interval=1500, timeout=frame_guard.later(self.tick, "hello"))
         self.t.start()
 
     # ---------- state ----------

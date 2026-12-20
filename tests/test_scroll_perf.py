@@ -53,11 +53,14 @@ def unit():
           "keep_in_place()" not in on and "owned_popups" not in on and "clip_popups(" not in on, on[:400])
     check("U2 scroll work is coalesced: a settle timer runs the follow-up once scrolling stops",
           "_settle_t" in src and "def scroll_settled" in src)
-    check("U3 the grid canvas is NOT native and NOT bit-blitted on scroll (v1.0.47: blitting left ghost bands)",
-          "BLIT_SCROLL = False" in src and "self.canvas.setAutoFillBackground(self.BLIT_SCROLL)" in src
+    check("U3 the grid canvas is NOT native; v1.0.48: opaque (pixel move + exposed strip) because no native browser is "
+          "drawn while scrolling (scroll mode)",
+          "BLIT_SCROLL = True" in src and "class GridCanvas" in src and "WA_OpaquePaintEvent" in src
           and "self.canvas.setAttribute(Qt.WA_NativeWindow, True)" not in src)
-    check("U11 v1.0.47: each scroll step moves the pane hosts in the same frame, in one batch (follow_hosts / DeferWindowPos)",
-          "self.follow_hosts()" in on and "def move_children" in csrc and "DeferWindowPos" in csrc, on[:400])
+    check("U11 v1.0.48: a scroll step moves no browser window (scroll mode); only a pane kept live for a dialog follows, "
+          "in one batch (follow_hosts / DeferWindowPos); the hosts are placed in one batch when scrolling ends",
+          "self.follow_hosts(self.live)" in on and "begin_scroll_mode" in on and "def move_children" in csrc
+          and "DeferWindowPos" in csrc and "self.follow_hosts()" in src[src.index("    def end_scroll_mode"):], on[:400])
     check("U9 one EnumWindows pass per upkeep tick for bubbles + dialogs", "owned_popups_and_dialogs" in src
           and "def owned_popups_and_dialogs" in csrc)
     bv = open(os.path.join(ROOT, "hark_manager", "ui", "browser_view.py"), encoding="utf-8").read()
@@ -197,7 +200,7 @@ def e2e():
                 return f(*a, **k)
             finally:
                 d = now() - t0
-                if d > 25:
+                if d > 8:
                     SLOW.append((round(t0), name, round(d, 1)))
         setattr(cls, name, w)
     for c, n in ((M.MultiView, "scroll_settled"), (M.MultiView, "poll"), (M.MultiView, "clip_popups"),
@@ -207,6 +210,21 @@ def e2e():
                  (M.MultiView, "end_scroll_mode"), (M.MultiView, "snap_tick"), (M.MultiView, "merge_snap"),
                  (M.MultiView, "sync_veils"), (M.MultiView, "follow_hosts")):
         timed(c, n)
+    try:
+        from hark_manager import frame_guard as _fg
+        _orig_run = _fg._run
+
+        def _timed_run(fn):
+            t0 = now()
+            try:
+                return _orig_run(fn)
+            finally:
+                d = now() - t0
+                if d > 8:
+                    SLOW.append((round(t0), "held:" + getattr(fn, "__qualname__", "?"), round(d, 1)))
+        _fg._run = _timed_run
+    except Exception:
+        pass
     ctl.refresh_windows()
     win.open_multiview()
     pump(3)
@@ -266,6 +284,8 @@ def e2e():
         except Exception:
             return False
 
+    WIN_INFO = []
+
     def pct(v, q):
         v = sorted(v)
         return v[min(len(v) - 1, max(0, int(round(len(v) * q)) - 1))] if v else -1
@@ -281,6 +301,8 @@ def e2e():
         # v1.0.48 report: frame stall percentiles (heartbeat gaps) next to the step percentiles
         print(f"METRIC {LABEL} {name} PCT: step p50={med:.1f} p95={p95:.1f} max={max(steps) if steps else -1:.1f} | "
               f"stall p50={pct(gaps, 0.5):.1f} p95={pct(gaps, 0.95):.1f} max={mx:.1f} ms", flush=True)
+        print(f"METRIC {LABEL} {name} worst gaps (ms, ends at ms after the last input; <0 = during input): {WIN_INFO} "
+              f"| slow: {[(t, n, d) for t, n, d in SLOW if d > 8][-10:]}", flush=True)
         ml = getattr(mv, "mode_log", None)
         if ml is not None:
             print(f"METRIC {LABEL} {name} scroll mode: {ml[-6:]} | snapshots: {getattr(mv.grabber, 'stats', [])[-4:]}", flush=True)
@@ -295,10 +317,14 @@ def e2e():
         a = len(beats)
         fn()
         b = len(beats)
+        t_in = now()
         pump(0.6)                     # include anything that runs after the input stopped (settle work)
         hb.stop()
         seq = beats[max(0, a - 1):]
-        return [y - x for x, y in zip(seq, seq[1:])], b - a
+        gaps = [y - x for x, y in zip(seq, seq[1:])]
+        top = sorted(range(len(gaps)), key=lambda i: -gaps[i])[:4]
+        WIN_INFO[:] = [(round(gaps[i], 1), round(seq[i + 1] - t_in)) for i in top]   # (gap ms, ends at ms after input end)
+        return gaps, b - a
 
     if os.environ.get("HBM_SCROLL_DIAG"):
         import cProfile

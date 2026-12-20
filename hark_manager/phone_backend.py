@@ -25,6 +25,7 @@ import time
 from PySide6.QtCore import QObject, QTimer, Qt, Signal
 from PySide6.QtWidgets import QApplication
 
+from . import frame_guard
 from . import config, ngrok_link, phone_link, phone_rtc, phone_screens
 from .config import log
 
@@ -138,7 +139,7 @@ class PhoneLink(QObject):
         self._dl_done.connect(self._on_dl, Qt.QueuedConnection)
         self._ngerr.connect(self._on_ngerr, Qt.QueuedConnection)
         self._verified.connect(self._on_verified, Qt.QueuedConnection)
-        self.t_snap = QTimer(self, interval=700, timeout=self._snapshot)
+        self.t_snap = QTimer(self, interval=700, timeout=frame_guard.later(self._snapshot, "phone_snapshot"))
         self.t_voice = QTimer(self, interval=1000, timeout=self._voice_tick)
         self.t_url = QTimer(self, singleShot=True, timeout=self._url_timeout)
         app = QApplication.instance()

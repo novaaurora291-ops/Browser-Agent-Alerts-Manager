@@ -12,6 +12,7 @@ import time
 
 from PySide6.QtCore import QObject, QTimer, Qt, Signal
 
+from . import frame_guard
 from . import config, updater
 from .config import log
 
@@ -45,7 +46,7 @@ class UpdateManager(QObject):
         self._quit_asked = False
         self._checked.connect(self._on_checked, Qt.QueuedConnection)
         self.t_check = QTimer(self, timeout=self.check_now)
-        self.t_poll = QTimer(self, interval=1000, timeout=self._poll)
+        self.t_poll = QTimer(self, interval=1000, timeout=frame_guard.later(self._poll, "update_poll"))
         self._startup()
         every = float(os.environ.get("HBM_UPDATE_CHECK_S") or CHECK_EVERY)
         self.t_check.start(int(every * 1000))
