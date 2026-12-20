@@ -13,8 +13,9 @@ import threading
 import time
 
 from PySide6.QtCore import (Qt, QTimer, QSettings, QEvent, QPoint, QRect, QRectF, QElapsedTimer, QVariantAnimation, QSize,
-                            QEasingCurve)
-from PySide6.QtGui import QKeySequence, QShortcut, QPainter, QPen, QColor, QPixmap, QPainterPath, QIcon, QImage, QFont
+                            QEasingCurve, QObject)
+from PySide6.QtGui import (QKeySequence, QShortcut, QPainter, QPen, QColor, QPixmap, QPainterPath, QIcon, QImage, QFont,
+                           QRegion)
 from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QFrame, QLabel, QComboBox, QSlider, QSplitter,
                                QScrollArea, QScrollBar, QPushButton, QApplication, QDialog, QCheckBox,
                                QDialogButtonBox, QSizePolicy, QMessageBox)
@@ -512,7 +513,7 @@ class GridBar(QFrame):
     def wheelEvent(self, e):
         self.mv.scroll.wheelEvent(e)
 
-    STEP_MS = 150              # v1.0.48: ▲ / ▼ glide to the next row in ~9 frames instead of jumping a whole screen
+    STEP_MS = 180              # v1.0.48: ▲ / ▼ glide to the next row in ~11 even frames instead of jumping a whole screen
 
     def step(self, direction):
         """One grid row up / down: the next row starts at the top of the view (the last stop is the bottom).
@@ -536,7 +537,7 @@ class GridBar(QFrame):
             return
         if getattr(self, "_anim", None) is None:
             self._anim = QVariantAnimation(self)
-            self._anim.setEasingCurve(QEasingCurve.OutCubic)
+            self._anim.setEasingCurve(QEasingCurve.Linear)     # even steps: no frame paints a big strip
             self._anim.valueChanged.connect(lambda v: self.inner.setValue(int(v)))
         a = self._anim
         a.stop()
@@ -562,11 +563,15 @@ class SnapProxy(QWidget):
 
     def paintEvent(self, e):
         q = QPainter(self)
-        img = self.pane.snap
+        img = self.pane.snap_pm if self.pane.snap_pm is not None else self.pane.snap
         r = e.rect()
         if img is not None and not img.isNull():
-            q.drawImage(QRectF(r), img, QRectF(r.x() * img.devicePixelRatio(), r.y() * img.devicePixelRatio(),
-                                       r.width() * img.devicePixelRatio(), r.height() * img.devicePixelRatio()))
+            k = img.devicePixelRatio()
+            src = QRectF(r.x() * k, r.y() * k, r.width() * k, r.height() * k)
+            if isinstance(img, QPixmap):
+                q.drawPixmap(QRectF(r), img, src)          # screen format: a plain copy
+            else:
+                q.drawImage(QRectF(r), img, src)
             w, h = img.width() / img.devicePixelRatio(), img.height() / img.devicePixelRatio()
             if w < self.width() - 1 or h < self.height() - 1:          # pane grew since the snapshot
                 q.fillRect(QRect(int(w), 0, self.width(), self.height()), QColor("#1E2430"))
@@ -586,6 +591,48 @@ class SnapProxy(QWidget):
         # a click lands on the snapshot only while the grid is scrolling: give the real browsers back at once
         self.pane.mv.end_scroll_mode()
         e.accept()
+
+
+class HeadProxy(QWidget):
+    """v1.0.48 scroll mode: the pane's header + cover strip as one cached picture (rendered while idle), so a scroll step
+    that brings a header into view draws one pixmap instead of a dozen styled widgets with Python paint code."""
+
+    def __init__(self, pane):
+        super().__init__(pane)
+        self.pane = pane
+        self.setAttribute(Qt.WA_OpaquePaintEvent, True)
+        self.setFocusPolicy(Qt.NoFocus)
+        self.hide()
+
+    def paintEvent(self, e):
+        pm = self.pane.head_pix
+        q = QPainter(self)
+        if pm is not None and not pm.isNull():
+            k = pm.devicePixelRatio()
+            r = e.rect()
+            q.drawPixmap(QRectF(r), pm, QRectF(r.x() * k, r.y() * k, r.width() * k, r.height() * k))
+        else:
+            q.fillRect(e.rect(), QColor("#FFFFFF"))
+        q.end()
+
+    def mousePressEvent(self, e):
+        self.pane.mv.end_scroll_mode()
+        e.accept()
+
+
+class HeadWatch(QObject):
+    """Any repaint of a pane's header / cover widgets outside scroll mode (new text, badge, cover, hover) makes the
+    cached header picture stale; it is rendered again at the next idle moment."""
+
+    def __init__(self, pane):
+        super().__init__(pane)
+        self.pane = pane
+
+    def eventFilter(self, o, e):
+        if e.type() == QEvent.Paint and not self.pane._grabbing and not self.pane.mv.smode \
+                and time.time() > self.pane._expose_until:
+            self.pane.head_pix = None
+        return False
 
 
 class SnapGrabber:
@@ -762,9 +809,18 @@ class Pane(QFrame):
         self.host.hide()
         # v1.0.48 scroll mode: the browser's snapshot (device px, size of its window) + the widget that shows it
         self.snap = None
+        self.snap_pm = None            # the same snapshot as a QPixmap (screen format, fastest to draw)
         self.snap_t = 0.0
         self.veiled = False            # its host has an empty window region (not drawn): scroll mode / off screen
         self.proxy = SnapProxy(self)
+        self.head_pix = None           # header + cover rendered while idle (HeadProxy), None = stale
+        self.head_key = None
+        self.headp = HeadProxy(self)
+        self._grabbing = False
+        self._expose_until = 0.0       # repaints right after scroll mode only re-expose the same header (cache stays)
+        self._headwatch = HeadWatch(self)
+        for w in [self.head, self.cover] + self.head.findChildren(QWidget) + self.cover.findChildren(QWidget):
+            w.installEventFilter(self._headwatch)
         self.refresh()
 
     def resizeEvent(self, e):
@@ -772,6 +828,10 @@ class Pane(QFrame):
         px = getattr(self, "proxy", None)
         if px is not None and px.isVisible():
             px.setGeometry(self.browser_rect())
+        if getattr(self, "headp", None) is not None:
+            self.head_pix = None
+            if self.headp.isVisible():
+                self.headp.hide()
         t = getattr(self.mv, "_veil_t", None)
         if t is not None:
             t.start()
@@ -1034,6 +1094,22 @@ class Pane(QFrame):
                 self.fit()
         except Exception:
             pass
+
+    def cache_head(self):
+        """Render header + cover strip into head_pix (idle only; ~2-4 ms)."""
+        top = self.browser_rect().top()
+        if top <= 0 or self.width() < 50 or not self.isVisible():
+            return False
+        key = (self.width(), top)
+        if self.head_pix is not None and self.head_key == key:
+            return False
+        self._grabbing = True
+        try:
+            self.head_pix = self.grab(QRect(0, 0, self.width(), top))
+        finally:
+            self._grabbing = False
+        self.head_key = key
+        return True
 
     def browser_rect(self):
         """v1.0.48: where the browser area of this pane is, from the layout of the plain (non-native) header and cover
@@ -1583,6 +1659,8 @@ class MultiView(QWidget):
         self._status_pending = False
         self._building = False
         self._reveal_q = []             # panes whose browser is drawn again one per event-loop pass after a scroll
+        self._lazy = []                 # scroll mode: panes whose snapshot is shown when they come near the viewport
+        self._lazy_heads = []
         self._snap_after = 0.0
         self.grabber = SnapGrabber()
         self.snap_t = QTimer(self, interval=self.SNAP_MS, timeout=self.snap_tick)
@@ -1806,6 +1884,8 @@ class MultiView(QWidget):
             self.begin_scroll_mode()
         self.scrolling = True
         self._clip_t.stop()
+        if self.smode:
+            self.show_near()
         if self.live:
             self.follow_hosts(self.live)
             self.canvas.update()          # no blit next to a live native window: repaint the visible grid
@@ -1843,10 +1923,13 @@ class MultiView(QWidget):
                     p.set_veil(False)
             else:
                 snaps.append(p)
-        for p in snaps:
-            p.proxy.setGeometry(p.browser_rect())
-            p.proxy.show()
-            p.proxy.raise_()
+        t1 = time.perf_counter()
+        # snapshots (and the cached header pictures) only for panes on or near the screen now; the others get theirs
+        # on the step that brings them near (show_near), so starting a scroll costs the same with 6 or 20 panes
+        self._lazy = list(snaps)
+        self._lazy_heads = [p for p in self.panes if p.isVisible()]
+        self.show_near()
+        t2 = time.perf_counter()
         # their bubbles (menus, extension popups) are top-level windows: hidden until the browsers are back
         pops = [w for p in snaps for w in self._last_pops.get(p.hwnd, [])]
         if pops:
@@ -1857,15 +1940,49 @@ class MultiView(QWidget):
         if on:
             # paint the snapshots where the browsers were, now (not on the next event loop pass)
             vp = self.scroll.viewport()
-            reg = QRect()
+            reg = QRegion()
             for p in on:
-                reg = reg.united(QRect(p.proxy.mapTo(vp, QPoint(0, 0)), p.proxy.size()))
-            reg = reg.intersected(vp.rect())
+                reg = reg.united(QRect(p.proxy.mapTo(vp, QPoint(0, 0)), p.proxy.size()).intersected(vp.rect()))
             if not reg.isEmpty():
-                vp.repaint(reg)
+                vp.repaint(reg)               # only the snapshot rects (not the headers between them)
+        t3 = time.perf_counter()
         self.mode_log.append((time.time(), "enter", f"{len(snaps)} snapshot, {len(self.live)} live, "
-                                                   f"{(time.perf_counter() - t0) * 1000:.1f} ms"))
+                                                   f"{(t3 - t0) * 1000:.1f} ms (setup {(t1 - t0) * 1000:.1f}, "
+                                                   f"proxies {(t2 - t1) * 1000:.1f}, veil+paint {(t3 - t2) * 1000:.1f})"))
         del self.mode_log[:-40]
+
+    def show_near(self):
+        """Scroll mode: show the snapshot / cached header of every pane within one screen height of the viewport."""
+        if not self._lazy and not self._lazy_heads:
+            return
+        vp = self.scroll.viewport()
+        h = vp.height()
+        near = vp.rect().adjusted(0, -h, 0, h)
+
+        def close(p):
+            return QRect(p.mapTo(vp, QPoint(0, 0)), p.size()).intersects(near)
+        keep = []
+        for p in self._lazy:
+            if p in self.panes and close(p):
+                p.proxy.setGeometry(p.browser_rect())
+                p.proxy.show()
+                p.proxy.raise_()
+            elif p in self.panes:
+                keep.append(p)
+        self._lazy = keep
+        keep = []
+        for p in self._lazy_heads:
+            if p not in self.panes:
+                continue
+            if not close(p):
+                keep.append(p)
+                continue
+            top = p.browser_rect().top()
+            if p.head_pix is not None and p.head_key == (p.width(), top):
+                p.headp.setGeometry(0, 0, p.width(), top)
+                p.headp.show()
+                p.headp.raise_()
+        self._lazy_heads = keep
 
     def end_scroll_mode(self, immediate=True):
         """Back to the real browsers (scroll idle, a click on a snapshot, resize, re-tile, close): every host is put where
@@ -1883,6 +2000,7 @@ class MultiView(QWidget):
         t0 = time.perf_counter()
         self.smode = False
         self._settle_t.stop()
+        self._lazy, self._lazy_heads = [], []
         q, rest = [], []
         for p in self.panes:
             if p.proxy.isVisible() or p.veiled:
@@ -1892,6 +2010,10 @@ class MultiView(QWidget):
                 if p.proxy.isVisible():
                     p.proxy.hide()             # off screen: stays undrawn (sync_veils), nothing to show
             rest.append(p)
+        for p in self.panes:
+            if p.headp.isVisible():
+                p._expose_until = time.time() + 0.08
+                p.headp.hide()                 # the live header / cover again (same pixels)
         if immediate:
             self.follow_hosts()                # every host where its pane is now, one batch
             self._follow_rest = []
@@ -2009,6 +2131,10 @@ class MultiView(QWidget):
             self.merge_snap(r)
         if self.smode or self.scrolling or not self.isVisible() or self.isMinimized() or time.time() < self._snap_after:
             return
+        for p in self.panes:
+            if p.head_pix is None and p.isVisible():
+                p.cache_head()                 # one header picture per tick (~2-4 ms)
+                break
         if not self.grabber.idle():
             return
         import win32gui
@@ -2048,6 +2174,7 @@ class MultiView(QWidget):
         q.end()
         img.setDevicePixelRatio(p.host.devicePixelRatioF())
         p.snap = img
+        p.snap_pm = QPixmap.fromImage(img)
         p.snap_t = time.time()
         p.snap_due = False
 
