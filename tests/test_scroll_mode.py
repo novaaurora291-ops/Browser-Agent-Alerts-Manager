@@ -56,7 +56,9 @@ def unit():
     bg = section(src, "    def begin_scroll_mode", ["\n    def "])
     check("U2 scroll start: panes with an open dialog stay live (v1.0.44), the rest show snapshots, hosts veiled, "
           "their bubbles hidden, snapshots painted at once",
-          "p.modal()" in bg and "self.live.append(p)" in bg and "proxy.show()" in bg and "set_veil(True)" in bg
+          "p.modal()" in bg and "self.live.append(p)" in bg
+          and ("proxy.show()" in bg or ("self.show_near()" in bg and "p.proxy.show()" in section(src, "    def show_near", ["\n    def "])))
+          and "set_veil(True)" in bg
           and "clip_popups(pops, None)" in bg and ".repaint(" in bg, bg[:600])
     en = section(src, "    def end_scroll_mode", ["\n    def sync_veils"])
     i_f, i_u, i_h = en.find("self.follow_hosts()"), en.find("p.set_veil(False)"), en.find("p.proxy.hide()\n            p.snap_due")

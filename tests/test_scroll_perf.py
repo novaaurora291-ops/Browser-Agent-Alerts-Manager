@@ -46,7 +46,8 @@ def unit():
     src = open(os.path.join(ROOT, "hark_manager", "ui", "multiview.py"), encoding="utf-8").read()
     csrc = open(os.path.join(ROOT, "hark_manager", "chrome.py"), encoding="utf-8").read()
     a = src.index("    def on_scrolled")
-    e = [i for i in (src.find("    def scroll_settled", a), src.find("    def clip_popups(self):", a)) if i > 0]
+    e = [i for i in (src.find("    def scroll_settled", a), src.find("    def clip_popups(self):", a),
+                     src.find("\n    def ", a + 10)) if i > 0]   # v1.0.48: on_scrolled body only (begin_scroll_mode follows)
     on = src[a:min(e)]
     check("U1 a scroll step does no expensive per-window work (no keep_in_place / EnumWindows / popup clipping; "
           "v1.0.47 only one batched host move + posted WM_MOVE)",
