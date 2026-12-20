@@ -629,7 +629,7 @@ class HeadWatch(QObject):
         self.pane = pane
 
     def eventFilter(self, o, e):
-        if e.type() == QEvent.Paint and not self.pane._grabbing and not self.pane.mv.smode \
+        if e.type() == QEvent.Paint and not self.pane._grabbing and not getattr(self.pane.mv, "smode", False) \
                 and time.time() > self.pane._expose_until:
             self.pane.head_pix = None
         return False
