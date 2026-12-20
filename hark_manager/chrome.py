@@ -984,6 +984,83 @@ def move_children(moves):
         _u32m.SetWindowPos(h, None, int(x), int(y), 0, 0, flags)
 
 
+def veil(hwnd, on):
+    """v1.0.48 scroll mode: hide (on) / show one of OUR pane host windows by giving it an empty window region. The host
+    and its docked browser stay "shown" for Windows (same visibility, same keyboard focus, the browser keeps its last
+    frame and goes on rendering), they only stop being drawn and hit-tested, so showing them again is instant. No redraw
+    is forced (the grid paints its snapshot there in the same frame)."""
+    try:
+        if on:
+            gdi = ctypes.windll.gdi32
+            gdi.CreateRectRgn.restype = ctypes.c_void_p
+            rgn = gdi.CreateRectRgn(0, 0, 0, 0)
+            if rgn and not user32.SetWindowRgn(hwnd, ctypes.c_void_p(rgn), False):
+                gdi.DeleteObject(ctypes.c_void_p(rgn))
+                return False
+            return bool(rgn)
+        return bool(user32.SetWindowRgn(hwnd, None, False))
+    except Exception:
+        return False
+
+
+_pw_lock = None
+
+
+def snapshot(hwnd):
+    """v1.0.48: the docked browser's current picture as (width, height, BGRX bytes) via PrintWindow(PW_RENDERFULLCONTENT),
+    which reads the window's own (GPU) content even where other windows cover it. Safe to call from a worker thread
+    (plain GDI on our own memory DC; ~25 ms on a 1440p pane, so it never runs on the UI thread). None when the window
+    is gone, too small or printed black (not on screen)."""
+    import threading
+    global _pw_lock
+    if _pw_lock is None:
+        _pw_lock = threading.Lock()
+    u = ctypes.WinDLL("user32")
+    g = ctypes.WinDLL("gdi32")
+    u.GetDC.restype = ctypes.c_void_p
+    u.GetDC.argtypes = [wintypes.HWND]
+    u.ReleaseDC.argtypes = [wintypes.HWND, ctypes.c_void_p]
+    u.PrintWindow.argtypes = [wintypes.HWND, ctypes.c_void_p, ctypes.c_uint]
+    u.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+    g.CreateCompatibleDC.restype = ctypes.c_void_p
+    g.CreateCompatibleDC.argtypes = [ctypes.c_void_p]
+    g.CreateCompatibleBitmap.restype = ctypes.c_void_p
+    g.CreateCompatibleBitmap.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int]
+    g.SelectObject.restype = ctypes.c_void_p
+    g.SelectObject.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+    g.GetDIBits.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint, ctypes.c_uint, ctypes.c_void_p,
+                            ctypes.c_void_p, ctypes.c_uint]
+    g.DeleteObject.argtypes = [ctypes.c_void_p]
+    g.DeleteDC.argtypes = [ctypes.c_void_p]
+    r = wintypes.RECT()
+    if not hwnd or not u.IsWindow(hwnd) or not u.GetWindowRect(hwnd, ctypes.byref(r)):
+        return None
+    w, h = r.right - r.left, r.bottom - r.top
+    if w < 50 or h < 50 or w > 8000 or h > 8000:
+        return None
+    with _pw_lock:
+        sdc = u.GetDC(None)
+        mdc = g.CreateCompatibleDC(sdc)
+        bmp = g.CreateCompatibleBitmap(sdc, w, h)
+        old = g.SelectObject(mdc, bmp)
+        try:
+            ok = u.PrintWindow(hwnd, mdc, 2)
+            buf = ctypes.create_string_buffer(w * h * 4)
+            bi = (ctypes.c_uint32 * 10)(40, w, (-h) & 0xFFFFFFFF, 1 | (32 << 16), 0, 0, 0, 0, 0, 0)
+            n = g.GetDIBits(mdc, bmp, 0, h, buf, bi, 0) if ok else 0
+        finally:
+            g.SelectObject(mdc, old)
+            g.DeleteObject(bmp)
+            g.DeleteDC(mdc)
+            u.ReleaseDC(None, sdc)
+    if not ok or n != h:
+        return None
+    data = buf.raw
+    if max(data[::4093]) < 10:
+        return None                      # printed black: not rendered (off screen)
+    return w, h, data
+
+
 def has_modal(hwnd):
     """A docked window that is blocked by a modal dialog (its owner window is disabled while the dialog is open)."""
     try:

@@ -8,10 +8,11 @@ stays docked and running inside the Manager; with it off each returns to its des
 maximised/minimised state and taskbar button. A window whose docking fails is put back on the desktop as it was."""
 import json
 import math
+import threading
 import time
 
 from PySide6.QtCore import Qt, QTimer, QSettings, QEvent, QPoint, QRect, QRectF, QElapsedTimer, QVariantAnimation, QSize
-from PySide6.QtGui import QKeySequence, QShortcut, QPainter, QPen, QColor, QPixmap, QPainterPath, QIcon
+from PySide6.QtGui import QKeySequence, QShortcut, QPainter, QPen, QColor, QPixmap, QPainterPath, QIcon, QImage, QFont
 from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QFrame, QLabel, QComboBox, QSlider, QSplitter,
                                QScrollArea, QScrollBar, QPushButton, QApplication, QDialog, QCheckBox,
                                QDialogButtonBox, QSizePolicy, QMessageBox)
@@ -350,6 +351,15 @@ class GridScroll(QScrollArea):
     the browser would hand back, so a chat scrolls only itself."""
     WHEEL_PX = 110                    # pixels per wheel notch (120 units)
 
+    def scrollContentsBy(self, dx, dy):
+        # v1.0.48: every way of scrolling (wheel, Grid thumb drag, ▲ / ▼, keys, Focus scrolling a tile into view) ends
+        # here BEFORE Qt moves the canvas: the browsers switch to their snapshots first, so not one frame shows a real
+        # browser window somewhere other than under its own header
+        mv = getattr(self, "mv", None)
+        if mv is not None and (dx or dy):
+            mv.begin_scroll_mode()
+        super().scrollContentsBy(dx, dy)
+
     def wheelEvent(self, e):
         d = e.angleDelta()
         horiz = bool(e.modifiers() & Qt.ShiftModifier) or (d.x() and not d.y())
@@ -469,6 +479,142 @@ class GridBar(QFrame):
             self.inner.setValue(prv[-1] if prv else 0)
 
 
+
+class SnapProxy(QWidget):
+    """v1.0.48 scroll mode: stands in for a pane's docked browser while the grid scrolls. A plain (non-native) widget
+    that paints the browser's last snapshot, so a scroll step moves only Qt pixels (no native window is moved, no
+    browser repaints, nothing can lag behind its header). Shown only while scrolling, exactly where the browser is."""
+
+    def __init__(self, pane):
+        super().__init__(pane)
+        self.pane = pane
+        self.setAttribute(Qt.WA_OpaquePaintEvent, True)
+        self.setFocusPolicy(Qt.NoFocus)
+        self.hide()
+
+    def paintEvent(self, e):
+        q = QPainter(self)
+        img = self.pane.snap
+        r = e.rect()
+        if img is not None and not img.isNull():
+            q.drawImage(QRectF(r), img, QRectF(r.x() * img.devicePixelRatio(), r.y() * img.devicePixelRatio(),
+                                       r.width() * img.devicePixelRatio(), r.height() * img.devicePixelRatio()))
+            w, h = img.width() / img.devicePixelRatio(), img.height() / img.devicePixelRatio()
+            if w < self.width() - 1 or h < self.height() - 1:          # pane grew since the snapshot
+                q.fillRect(QRect(int(w), 0, self.width(), self.height()), QColor("#1E2430"))
+                q.fillRect(QRect(0, int(h), self.width(), self.height()), QColor("#1E2430"))
+        else:
+            # never shown on screen yet (it was below the fold since the grid opened): a calm placeholder
+            q.fillRect(r, QColor("#1E2430"))
+            q.setPen(QColor("#5B6472"))
+            f = QFont(self.font())
+            f.setPixelSize(22)
+            f.setBold(True)
+            q.setFont(f)
+            q.drawText(self.rect(), Qt.AlignCenter, self.pane.name.text())
+        q.end()
+
+    def mousePressEvent(self, e):
+        # a click lands on the snapshot only while the grid is scrolling: give the real browsers back at once
+        self.pane.mv.end_scroll_mode()
+        e.accept()
+
+
+class SnapGrabber:
+    """v1.0.48: keeps each visible pane's browser snapshot fresh from a worker thread (PrintWindow takes ~25 ms per
+    pane on a 1440p screen, far too long for the UI thread). PrintWindow returns only the part of a docked browser
+    that is inside the grid viewport; that band is merged into the pane's snapshot (the rest keeps what was seen
+    before). Results are picked up on the UI thread by MultiView.snap_tick."""
+
+    def __init__(self):
+        self.jobs = []
+        self.done = []
+        self.cv = threading.Condition()
+        self.busy = False
+        self.stop = False
+        self.t = None
+        self.stats = []           # (start time, ms, ok) of the last jobs (tests / diagnostics)
+
+    def submit(self, job):
+        with self.cv:
+            if self.t is None or not self.t.is_alive():
+                self.t = threading.Thread(target=self.run, name="hbm-snap", daemon=True)
+                self.t.start()
+            self.jobs = [j for j in self.jobs if j["pane"] is not job["pane"]] + [job]
+            self.cv.notify()
+
+    def cancel(self):
+        with self.cv:
+            self.jobs = []
+
+    def idle(self):
+        with self.cv:
+            return not self.jobs and not self.busy
+
+    def take(self):
+        with self.cv:
+            out, self.done = self.done, []
+        return out
+
+    def shutdown(self):
+        with self.cv:
+            self.stop = True
+            self.jobs = []
+            self.cv.notify()
+
+    def run(self):
+        while True:
+            with self.cv:
+                while not self.jobs and not self.stop:
+                    self.cv.wait(5)
+                if self.stop:
+                    return
+                job = self.jobs.pop(0)
+                self.busy = True
+            t0 = time.time()
+            try:
+                res = self.grab(job)
+            except Exception as e:
+                log(f"multiview snapshot: {e}")
+                res = None
+            with self.cv:
+                self.stats.append((t0, round((time.time() - t0) * 1000, 1), res is not None))
+                del self.stats[:-60]
+                self.busy = False
+                if res is not None:
+                    self.done.append(res)
+
+    @staticmethod
+    def grab(job):
+        snap = chrome.snapshot(job["hwnd"])
+        if not snap:
+            return None
+        w, h, data = snap
+        top, bot = job["band"]                      # the visible rows of the window (window px) at request time
+        if w != job["w"] or h != job["h"] or bot - top < 8:
+            return None
+        bh = bot - top
+        img = QImage(data, w, h, w * 4, QImage.Format_RGB32)
+
+        def lit(y0):
+            # how many sample pixels of the band starting at row y0 are not black
+            n = 0
+            for fy in (0.25, 0.5, 0.75):
+                y = min(h - 1, y0 + int(bh * fy))
+                for fx in (0.1, 0.3, 0.5, 0.7, 0.9):
+                    c = img.pixel(int(w * fx), y) & 0xFFFFFF
+                    n += 1 if c > 0x0A0A0A and (c & 0xF0F0F0) else 0
+            return n
+        # PrintWindow puts a docked window's visible band either where it is in the window or at the top
+        src = top
+        if top > 0 and lit(top) < 3 and lit(0) >= 8:
+            src = 0
+        if lit(src) < 3:
+            return None                             # printed black (moved / veiled meanwhile)
+        band = img.copy(QRect(0, src, w, bh))
+        return {"pane": job["pane"], "gen": job["gen"], "w": w, "h": h, "top": top, "band": band}
+
+
 class Pane(QFrame):
     def __init__(self, mv, directory):
         super().__init__()
@@ -546,7 +692,21 @@ class Pane(QFrame):
         v.addWidget(self.msg, 1)
         v.addWidget(self.host, 1)
         self.host.hide()
+        # v1.0.48 scroll mode: the browser's snapshot (device px, size of its window) + the widget that shows it
+        self.snap = None
+        self.snap_t = 0.0
+        self.veiled = False            # its host has an empty window region (not drawn): scroll mode / off screen
+        self.proxy = SnapProxy(self)
         self.refresh()
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        px = getattr(self, "proxy", None)
+        if px is not None and px.isVisible():
+            px.setGeometry(self.host.geometry())
+        t = getattr(self.mv, "_veil_t", None)
+        if t is not None:
+            t.start()
 
     def set_expanded(self, on):
         self.b_exp.setIcon(icons.icon("collapse" if on else "expand", 20))
@@ -672,6 +832,7 @@ class Pane(QFrame):
         """Dock this Cent window into the pane (from the desktop, or moved over from where it is docked)."""
         self.host.show()
         self.msg.hide()
+        self.set_veil(False)
         hid = int(self.host.winId())
         dock = self.mv.dock
         origin = "dock" if dock.has(hwnd) else "desktop"
@@ -805,6 +966,25 @@ class Pane(QFrame):
                 self.fit()
         except Exception:
             pass
+
+    def set_veil(self, on):
+        """v1.0.48: host (with its docked browser) drawn (False) or not drawn (True); see chrome.veil."""
+        on = bool(on)
+        if on == self.veiled:
+            return
+        hid = self.host.internalWinId()
+        if hid and chrome.veil(int(hid), on):
+            self.veiled = on
+        elif not on:
+            self.veiled = False
+
+    def on_screen(self, margin=0):
+        """The browser area intersects the grid viewport (Qt geometry, logical px)."""
+        if not self.isVisible() or not self.host.isVisible() and not self.proxy.isVisible():
+            return False
+        vp = self.mv.scroll.viewport()
+        r = QRect(self.host.mapTo(vp, QPoint(0, 0)), self.host.size())
+        return r.adjusted(-margin, -margin, margin, margin).intersects(vp.rect())
 
     def visible_rect(self):
         """Screen rect (device pixels) of this pane's browser area that is on screen: host ∩ grid viewport."""
@@ -1112,9 +1292,30 @@ class GetCoversDialog(QDialog):
         return [c.property("dir") for c in self.boxes if c.isChecked() and c.isEnabled()]
 
 
+class GridCanvas(QWidget):
+    """v1.0.48: the grid's canvas. Opaque (it fills what its children leave uncovered), so a scroll step is a pixel move
+    plus the newly exposed strip instead of a repaint of every visible header, cover and snapshot."""
+    BG = QColor("#2A303B")
+
+    def __init__(self):
+        super().__init__()
+        self.setAttribute(Qt.WA_OpaquePaintEvent, MultiView.BLIT_SCROLL)
+
+    def paintEvent(self, e):
+        q = QPainter(self)
+        q.fillRect(e.rect(), self.BG)
+        q.end()
+
+
 class MultiView(QWidget):
-    SETTLE_MS = 150            # v1.0.45: the grid counts as "scrolling" until it was still this long
-    BLIT_SCROLL = False        # v1.0.47: never let Qt bit-blit old grid pixels on a scroll step (ghost bands, see above)
+    SETTLE_MS = 120            # v1.0.48: scroll mode ends (real browsers back) after the grid was still this long
+    # v1.0.48: the canvas is opaque again, so Qt scrolls it by moving its pixels and paints only the strip that comes into
+    # view. Safe now: while the grid scrolls no native browser window is drawn over it (scroll mode: snapshots), which is
+    # what made v1.0.45's blit leave ghost bands. A pane whose browser has a dialog open stays live and forces a full
+    # repaint on each step (the v1.0.47 way).
+    BLIT_SCROLL = True
+    SNAP_MS = 300              # v1.0.48: how often an idle grid may refresh one pane's snapshot (worker thread)
+    SNAP_MAX_AGE = 3.0         # a visible pane's snapshot is refreshed when it is older than this (s)
 
     def __init__(self, ctl, release_main=None, dock=None):
         super().__init__(None, Qt.Window)
@@ -1228,6 +1429,7 @@ class MultiView(QWidget):
         v.addWidget(bar)
 
         self.scroll = GridScroll()
+        self.scroll.mv = self
         self.scroll.setWidgetResizable(False)
         # the vertical bar is the "Grid" column on the right (GridBar); the area's own one stays hidden
         self.scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
@@ -1235,19 +1437,14 @@ class MultiView(QWidget):
         # a native viewport clips the hosted browser windows to the visible area while scrolling
         self.scroll.viewport().setAttribute(Qt.WA_NativeWindow, True)
         self.scroll.setStyleSheet("QScrollArea{background:#2A303B;border:none;}")
-        self.canvas = QWidget()
+        self.canvas = GridCanvas()
         self.canvas.setObjectName("mvCanvas")
         # v1.0.45 smooth scrolling: the canvas stays a plain (non-native) widget - measured, a native canvas makes Qt
         # repaint the whole visible grid on every step and could stall a thumb drag for seconds.
-        # v1.0.47: but it is NOT opaque any more, so Qt never bit-blits ("scrolls") the old pixels of the grid: with the
-        # docked browsers (native windows) above the canvas that copied stale header / cover bands and left stacked
-        # ghost copies on the user's screen. Each step repaints the visible headers / covers (cheap: plain widgets and
-        # the cached cover render); the viewport paints the grid background.
-        self.canvas.setAutoFillBackground(self.BLIT_SCROLL)
-        if self.BLIT_SCROLL:
-            _pal = self.canvas.palette()
-            _pal.setColor(self.canvas.backgroundRole(), QColor("#2A303B"))
-            self.canvas.setPalette(_pal)
+        # v1.0.47 made it non-opaque (no bit-blit) because the docked browsers above it left stale header / cover bands.
+        # v1.0.48: opaque again (GridCanvas paints its own background, WA_OpaquePaintEvent - a style sheet resets
+        # autoFillBackground): while the grid scrolls no native browser is drawn (scroll mode), so Qt can move the grid's
+        # pixels and paint only the strip coming into view (measured 14 -> 4 ms per step at 2560x1440).
         self.cv = QVBoxLayout(self.canvas)
         self.cv.setContentsMargins(0, 0, 0, 0)
         self.scroll.setWidget(self.canvas)
@@ -1285,6 +1482,18 @@ class MultiView(QWidget):
         # waits until the grid has been still for SETTLE_MS, then runs once
         self.scrolling = False
         self._settle_t = QTimer(self, singleShot=True, interval=self.SETTLE_MS, timeout=self.scroll_settled)
+        # v1.0.48 scroll mode (snapshots while scrolling, real browsers when still), see begin_scroll_mode
+        self.smode = False
+        self.live = []                  # panes that stay real windows during this scroll (a dialog is open)
+        self.snap_gen = 0
+        self.mode_log = []              # (time, "enter" / "exit", detail) for tests / diagnostics
+        self._last_pops = {}            # hwnd -> its bubbles at the last upkeep (hidden at once when scrolling starts)
+        self._status_pending = False
+        self._building = False
+        self._snap_after = 0.0
+        self.grabber = SnapGrabber()
+        self.snap_t = QTimer(self, interval=self.SNAP_MS, timeout=self.snap_tick)
+        self._veil_t = QTimer(self, singleShot=True, interval=30, timeout=self.sync_veils)
         # keyboard focus: a click in a pane's browser gives that browser the keys (EmbedFocus); the pane that had
         # them last gets them back when this window is activated again (Alt+Tab, taskbar) or after Expand/Collapse
         self.kb_hwnd = None
@@ -1300,6 +1509,7 @@ class MultiView(QWidget):
     def open(self):
         # activated again by Alt+Tab / the taskbar: the keys go back to the pane that had them (a click decides itself)
         EmbedFocus.install().activated[int(self.winId())] = self.focus_pane
+        self.snap_t.start()
         if self.isVisible():
             self.showMaximized()
             self.raise_()
@@ -1356,6 +1566,8 @@ class MultiView(QWidget):
     def closeEvent(self, e):
         if self.highlight is not None:
             self.highlight.stop()
+        self.end_scroll_mode()
+        self.snap_t.stop()
         self.release_all()
         fn = getattr(self.ctl, "set_bot_dirs", None)
         if fn:
@@ -1365,6 +1577,9 @@ class MultiView(QWidget):
         super().closeEvent(e)
 
     def release_all(self):
+        self.end_scroll_mode()
+        for pane in self.panes:
+            pane.set_veil(False)        # windows leaving the grid are drawn again wherever they go
         self.save_splits()
         chrome.unclip_popups()          # bubbles of windows leaving the grid get their whole area back
         for pane in self.panes:
@@ -1378,6 +1593,7 @@ class MultiView(QWidget):
 
     # ---------- building ----------
     def _clear_layout(self):
+        self.end_scroll_mode()
         # Never detach a pane with setParent(None). Its Host is a native child window (WA_NativeWindow): taking its
         # ancestor out of the grid makes Qt turn that still-visible HWND into a top-level window with a caption and
         # the app's name as its title -> the blank "Hark Browser Manager" popup that flashed over the grid (and over
@@ -1407,6 +1623,15 @@ class MultiView(QWidget):
             log(f"multiview: re-tile deferred - a profile's dialog is open ({len(dirs)} panes)")
             return
         self._pending_build = None
+        self.end_scroll_mode()
+        self._building = True
+        try:
+            self._build(dirs, keep)
+        finally:
+            self._building = False
+        self._veil_t.start()
+
+    def _build(self, dirs, keep):
         keep = keep or {}
         for p in self.panes:
             if p.hwnd:
@@ -1423,12 +1648,12 @@ class MultiView(QWidget):
         self.outer = QSplitter(Qt.Vertical)
         self.outer.setHandleWidth(6)
         self.outer.setChildrenCollapsible(False)
-        self.outer.splitterMoved.connect(lambda *_: self._save_t.start())
+        self.outer.splitterMoved.connect(lambda *_: (self._save_t.start(), self._veil_t.start()))
         for i in range(0, max(1, len(dirs)), cols):
             row = QSplitter(Qt.Horizontal)
             row.setHandleWidth(6)
             row.setChildrenCollapsible(False)
-            row.splitterMoved.connect(lambda *_: self._save_t.start())
+            row.splitterMoved.connect(lambda *_: (self._save_t.start(), self._veil_t.start()))
             for d in dirs[i:i + cols]:
                 if d in self.ctl.embedded and d not in keep:
                     self.release_main(d)       # the single live view had it: take it over
@@ -1472,23 +1697,113 @@ class MultiView(QWidget):
         if abs(h - vh) < 4:
             h = vh
         self.canvas.setFixedSize(max(200, w), max(150, h))
+        self._veil_t.start()
 
     def resizeEvent(self, e):
+        self.end_scroll_mode()           # v1.0.48: a resize / maximise re-lays the grid with the real browsers
         super().resizeEvent(e)
         QTimer.singleShot(0, self.size_canvas)
+        self._veil_t.start()
 
     def on_scrolled(self, *_):
-        """v1.0.47: every scroll step moves the docked browsers WITH their panes in the same frame: one batched
-        DeferWindowPos of the pane hosts (only the ~12 host windows, each browser is a child of its host and rides
-        along). v1.0.45 left them to Qt / to the settle timer, so on the user's PC the browsers lagged behind their
-        headers mid-scroll and Qt's scrolled pixels left stacked ghost copies of headers / cover strips. The expensive
-        per-browser work (WM_MOVE, EnumWindows for popups, popup regions) still runs once after SETTLE_MS of stillness."""
+        """v1.0.48: a scroll step. The grid is in scroll mode (begin_scroll_mode ran just before Qt moved the canvas):
+        the browsers are snapshots that move with their panes as plain Qt pixels, so nothing else has to happen here
+        except for a pane kept live because its browser has a dialog open (moved in the same frame, v1.0.47 way)."""
+        if not self.smode:
+            self.begin_scroll_mode()
         self.scrolling = True
         self._clip_t.stop()
-        self.follow_hosts()
+        if self.live:
+            self.follow_hosts(self.live)
+            self.canvas.update()          # no blit next to a live native window: repaint the visible grid
         self._settle_t.start()
 
-    def follow_hosts(self):
+    def begin_scroll_mode(self):
+        """v1.0.48 scroll mode, entered on the first scroll step. Every docked browser on (or coming onto) the screen
+        is replaced by its snapshot (SnapProxy, a plain Qt widget at exactly the browser's place) and its host window
+        stops being drawn (chrome.veil: empty window region; the browser stays alive, shown and focused). Scrolling then
+        moves only Qt pixels: no native window move, no browser repaint, no WM_MOVE, nothing that can lag behind its
+        header. A pane whose browser has a Save As / Open / Print dialog open stays a real window (v1.0.44)."""
+        if self.smode or self._building or not self.panes or not self.isVisible():
+            return
+        t0 = time.perf_counter()
+        self.smode = True
+        self.scrolling = True
+        self.snap_gen += 1
+        self.grabber.cancel()              # no new snapshot while the panes move (one already running is discarded)
+        self._clip_t.stop()
+        self.live, snaps = [], []
+        for p in self.panes:
+            if not p.hwnd or not p.isVisible() or not p.host.isVisible():
+                continue
+            if p.modal():
+                self.live.append(p)
+                if p.veiled:
+                    p.set_veil(False)
+            else:
+                snaps.append(p)
+        for p in snaps:
+            p.proxy.setGeometry(p.host.geometry())
+            p.proxy.show()
+            p.proxy.raise_()
+        # their bubbles (menus, extension popups) are top-level windows: hidden until the browsers are back
+        pops = [w for p in snaps for w in self._last_pops.get(p.hwnd, [])]
+        if pops:
+            chrome.clip_popups(pops, None)
+        on = [p for p in snaps if not p.veiled]
+        for p in on:
+            p.set_veil(True)
+        if on:
+            # paint the snapshots where the browsers were, now (not on the next event loop pass)
+            vp = self.scroll.viewport()
+            reg = QRect()
+            for p in on:
+                reg = reg.united(QRect(p.proxy.mapTo(vp, QPoint(0, 0)), p.proxy.size()))
+            reg = reg.intersected(vp.rect())
+            if not reg.isEmpty():
+                vp.repaint(reg)
+        self.mode_log.append((time.time(), "enter", f"{len(snaps)} snapshot, {len(self.live)} live, "
+                                                   f"{(time.perf_counter() - t0) * 1000:.1f} ms"))
+        del self.mode_log[:-40]
+
+    def end_scroll_mode(self):
+        """Back to the real browsers (scroll idle, a click on a snapshot, resize, re-tile, close): every host is put where
+        its pane is now in ONE batched move while still undrawn, then the ones on screen are drawn again (the browser's
+        own last frame shows at once) and the snapshots go away underneath them."""
+        if not self.smode:
+            return
+        t0 = time.perf_counter()
+        self.smode = False
+        self._settle_t.stop()
+        self.follow_hosts()
+        shown = 0
+        for p in self.panes:
+            if p.proxy.isVisible() or p.veiled:
+                if p.hwnd and p.host.isVisible() and p.on_screen():
+                    p.set_veil(False)
+                    shown += 1
+        for p in self.panes:
+            if p.proxy.isVisible():
+                p.proxy.hide()
+                if p.on_screen():
+                    p.snap_due = True
+        self.live = []
+        self._snap_after = time.time() + 0.35        # let the browsers draw at their new place before a snapshot
+        self.mode_log.append((time.time(), "exit", f"{shown} shown, {(time.perf_counter() - t0) * 1000:.1f} ms"))
+        del self.mode_log[:-40]
+
+    def sync_veils(self):
+        """Idle: a host whose pane is entirely outside the grid viewport stays undrawn (it is clipped away anyway), so a
+        scroll start only has to switch the few browsers that are on screen. Any host on screen is always drawn."""
+        if self.smode:
+            return
+        for p in self.panes:
+            if p.hwnd and p.host.isVisible():
+                p.set_veil(not p.on_screen(margin=2))
+            elif p.veiled:
+                p.set_veil(False)
+
+    def follow_hosts(self, panes=None):
         """Put every pane's native host window where Qt's layout has it now (viewport client px), all in one batch."""
         try:
             import win32gui
@@ -1499,7 +1814,7 @@ class MultiView(QWidget):
             vh = int(vh)
             k = vp.devicePixelRatioF()
             moves = []
-            for p in self.panes:
+            for p in (self.panes if panes is None else panes):
                 hid = p.host.internalWinId()
                 if not hid or not p.host.isVisible():
                     continue
@@ -1512,22 +1827,75 @@ class MultiView(QWidget):
                     moves.append((hid, x, y))
             if moves:
                 chrome.move_children(moves)
-            for p in self.panes:
-                if p.hwnd and p.host.isVisible():
+            for p in (self.panes if panes is None else panes):
+                if p.hwnd and p.host.isVisible() and not p.veiled:
                     chrome.notify_moved(p.hwnd)     # posted (async): the browser re-syncs its surface to the new place
         except Exception as e:
             log(f"multiview follow_hosts: {e}")
 
     def scroll_settled(self):
-        """The grid stopped scrolling: check each docked window once, let the browsers re-anchor their bubbles to
-        where they are now (WM_MOVE), and clip / place popups and dialogs once."""
+        """The grid stopped scrolling: real browsers back (end_scroll_mode), check each docked window once, let the
+        browsers re-anchor their bubbles to where they are now (WM_MOVE), and clip / place popups and dialogs once."""
+        self.end_scroll_mode()
         self.scrolling = False
-        self.follow_hosts()
         for p in self.panes:
             if p.hwnd:
                 p.keep_in_place()
-                chrome.notify_moved(p.hwnd)     # its own bubbles re-anchor to where it is now
+                if not p.veiled:
+                    chrome.notify_moved(p.hwnd)     # its own bubbles re-anchor to where it is now
+        self.sync_veils()
         self.clip_popups()
+        if self._status_pending:
+            self._status_pending = False
+            QTimer.singleShot(0, self.refresh_status)
+
+    # ---------- v1.0.48 snapshots (worker thread) ----------
+    def snap_tick(self):
+        for r in self.grabber.take():
+            self.merge_snap(r)
+        if self.smode or self.scrolling or not self.isVisible() or self.isMinimized() or time.time() < self._snap_after:
+            return
+        if not self.grabber.idle():
+            return
+        import win32gui
+        now = time.time()
+        due = []
+        for p in self.panes:
+            if not p.hwnd or p.veiled or not p.isVisible() or not p.host.isVisible() or p.modal():
+                continue
+            flag = getattr(p, "snap_due", False)
+            age = now - p.snap_t
+            if age < self.SNAP_MAX_AGE and not flag:
+                continue
+            vr = p.visible_rect()
+            if vr:
+                due.append((age + (1000 if flag else 0) + (5000 if p.snap is None else 0), p, vr))
+        for _, p, vr in sorted(due, key=lambda x: -x[0]):
+            try:
+                l, t, r, b = win32gui.GetWindowRect(p.hwnd)
+            except Exception:
+                continue
+            self.grabber.submit({"pane": p, "hwnd": p.hwnd, "w": r - l, "h": b - t, "band": (vr[1] - t, vr[3] - t),
+                                 "gen": self.snap_gen})
+
+    def merge_snap(self, r):
+        p = r["pane"]
+        if p not in self.panes or r["gen"] != self.snap_gen or self.smode:
+            return
+        w, h = p.host_size()
+        if (w, h) != (r["w"], r["h"]):
+            return                          # resized meanwhile
+        img = p.snap
+        if img is None or img.width() != w or img.height() != h:
+            img = QImage(w, h, QImage.Format_RGB32)
+            img.fill(QColor("#1E2430"))
+        q = QPainter(img)
+        q.drawImage(0, r["top"], r["band"])
+        q.end()
+        img.setDevicePixelRatio(p.host.devicePixelRatioF())
+        p.snap = img
+        p.snap_t = time.time()
+        p.snap_due = False
 
     def clip_popups(self):
         """Chrome's bubbles of the docked windows are top-level windows: keep each inside its pane's visible area."""
@@ -1535,6 +1903,7 @@ class MultiView(QWidget):
         owners = [p.hwnd for p in live]
         # v1.0.45: one EnumWindows pass for both lists (it was two per tick)
         pops, dlgs = chrome.owned_popups_and_dialogs(owners)   # bubbles (clipped) / dialogs (never clipped, v1.0.44)
+        self._last_pops = pops
         for p in live:
             p.set_dialogs(dlgs.get(p.hwnd, []))
             p.clip_popups(pops.get(p.hwnd, []))
@@ -1743,11 +2112,15 @@ class MultiView(QWidget):
         self.title.setText(f"Live Multi-View Grid ({n} Open Profile{'s' if n != 1 else ''})")
 
     def refresh_status(self):
+        if self.scrolling:
+            self._status_pending = True      # v1.0.48: header updates wait until the grid is still (runs at settle)
+            return
         for p in self.panes:
             p.refresh()
 
     # ---------- expand / swap ----------
     def toggle_expand(self, pane):
+        self.end_scroll_mode()
         self.expanded = None if self.expanded is pane else pane
         for r in self.rows:
             show_row = self.expanded is None or self.expanded.parent() is r
@@ -1759,6 +2132,7 @@ class MultiView(QWidget):
         if self.expanded is None:
             self.restore_splits()
         QTimer.singleShot(50, lambda: [p.fit() for p in self.panes])
+        self._veil_t.start()
         # the keys go to the pane just expanded / collapsed (its browser was hidden or moved meanwhile)
         QTimer.singleShot(120, lambda: self.focus_pane(pane) if pane in self.panes else None)
 
@@ -1784,6 +2158,7 @@ class MultiView(QWidget):
 
     def swap(self, a, b):
         """Swap two panes: their browser windows trade hosts (no window is closed or re-created)."""
+        self.end_scroll_mode()
         ha, hb = a.hwnd, b.hwnd
         if ha:
             chrome.reparent(ha, self.dock.park_id)
@@ -1818,6 +2193,7 @@ class MultiView(QWidget):
         if fg and any(p.hwnd == fg for p in self.panes):
             self.kb_hwnd = fg            # the pane the user is working in (activated by a click in it)
         self.clip_popups()
+        self.sync_veils()
         self.sync_bot()
         if time.time() - getattr(self, "_auto_t", 0) > 2 and not self.any_modal():
             self._auto_t = time.time()

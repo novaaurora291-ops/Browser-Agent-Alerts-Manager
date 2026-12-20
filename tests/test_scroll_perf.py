@@ -203,7 +203,9 @@ def e2e():
     for c, n in ((M.MultiView, "scroll_settled"), (M.MultiView, "poll"), (M.MultiView, "clip_popups"),
                  (M.MultiView, "on_scrolled"), (M.Pane, "keep_in_place"), (M.Pane, "poll"), (M.Pane, "fit"),
                  (M.GridBar, "_from_bar"), (M.GridBar, "_apply_bar"), (M.MultiView, "refresh_status"),
-                 (M.MultiView, "auto_add"), (M.MultiView, "sync_bot")):
+                 (M.MultiView, "auto_add"), (M.MultiView, "sync_bot"), (M.MultiView, "begin_scroll_mode"),
+                 (M.MultiView, "end_scroll_mode"), (M.MultiView, "snap_tick"), (M.MultiView, "merge_snap"),
+                 (M.MultiView, "sync_veils"), (M.MultiView, "follow_hosts")):
         timed(c, n)
     ctl.refresh_windows()
     win.open_multiview()
@@ -264,14 +266,25 @@ def e2e():
         except Exception:
             return False
 
+    def pct(v, q):
+        v = sorted(v)
+        return v[min(len(v) - 1, max(0, int(round(len(v) * q)) - 1))] if v else -1
+
     def stats(name, steps, gaps):
         med = statistics.median(steps) if steps else -1
-        p95 = sorted(steps)[int(len(steps) * 0.95) - 1] if len(steps) > 2 else (max(steps) if steps else -1)
+        p95 = pct(steps, 0.95)
         mx = max(gaps) if gaps else -1
         gi = max(range(len(gaps)), key=lambda i: gaps[i]) if gaps else -1
         print(f"METRIC {LABEL} {name}: worst gap ends at t={beats[gi + 1] if gaps and gi + 1 < len(beats) else -1:.0f}ms; slow calls: {SLOW[-12:]}", flush=True)
         print(f"METRIC {LABEL} {name}: steps={len(steps)} median_step={med:.1f}ms p95_step={p95:.1f}ms "
               f"max_step={max(steps) if steps else -1:.1f}ms max_stall={mx:.1f}ms", flush=True)
+        # v1.0.48 report: frame stall percentiles (heartbeat gaps) next to the step percentiles
+        print(f"METRIC {LABEL} {name} PCT: step p50={med:.1f} p95={p95:.1f} max={max(steps) if steps else -1:.1f} | "
+              f"stall p50={pct(gaps, 0.5):.1f} p95={pct(gaps, 0.95):.1f} max={mx:.1f} ms", flush=True)
+        ml = getattr(mv, "mode_log", None)
+        if ml is not None:
+            print(f"METRIC {LABEL} {name} scroll mode: {ml[-6:]} | snapshots: {getattr(mv.grabber, 'stats', [])[-4:]}", flush=True)
+        SLOW.clear()
         return med, mx
 
     def stall_window(fn):
@@ -497,6 +510,13 @@ def e2e():
         check("E10 scrollbar drag: median step <= 33 ms", dm <= 33, dm)
         check("E11 scrollbar drag: max UI stall < 60 ms", ds < 60, ds)
         check("E12 buttons: max UI stall < 60 ms", results["buttons_stall"] < 60, results["buttons_stall"])
+    if os.environ.get("HBM_SCROLL_TARGET", "48") == "48":
+        # v1.0.48 target (user: "no lag at all, totally smooth"): one frame or less per step, never a visible hitch
+        check("E13 wheel: median step <= 10 ms", wm <= 10, wm)
+        check("E14 wheel: max frame stall < 20 ms", ws < 20, ws)
+        check("E15 scrollbar drag: median step <= 10 ms", dm <= 10, dm)
+        check("E16 scrollbar drag: max frame stall < 20 ms", ds < 20, ds)
+        check("E17 buttons: max frame stall < 20 ms", results["buttons_stall"] < 20, results["buttons_stall"])
     # --- clean exit
     try:
         mv.close()

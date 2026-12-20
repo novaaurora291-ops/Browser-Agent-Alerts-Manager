@@ -381,6 +381,7 @@ def e2e():
             S.append(sample())
     smp_hold = S
     mouse(0x0004)
+    pump_ms(400)                              # v1.0.48: let the release land first (it applies the last thumb position)
     judge("drag", smp_hold)
 
     # ---- 3. the down / up buttons
